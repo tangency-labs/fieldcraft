@@ -518,3 +518,78 @@ fn implicit_solves_refuse_contact_by_name() {
         "{e}"
     );
 }
+
+/// A point coupled to one side of a block whose end is clamped: the two faces share an edge, so the point and the side can
+/// only turn about it. Turned against the axes, with nodes placed to six decimals as in a file, they still can, as far as
+/// along the axes. (The third node on the edge says nothing new, but for its last digits.)
+#[test]
+fn a_coupling_that_meets_a_clamped_edge_keeps_its_hinge() {
+    for kind in [ElementKind::Hex8, ElementKind::Hex20, ElementKind::Tet10] {
+        let turned = |r: [[f64; 3]; 3], round: bool| {
+            let place = |x: [f64; 3]| {
+                let y: [f64; 3] = std::array::from_fn(|i| (0..3).map(|j| r[i][j] * x[j]).sum());
+                if round { y.map(|v| (v * 1e6).round() * 1e-6) } else { y }
+            };
+            let mut g = grid([3, 2, 3], kind, |q| place([3.0 * q[0], 1.2 * q[1], 0.8 * q[2]]));
+            g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+            g.fixed("end", |q| near(q[0], 0.0));
+            g.couple("RP", place([1.0, 2.0, 0.3]), CouplingKind::Kinematic, &ALL, |q| near(q[1], 1.0));
+            // About the edge: the block's third axis.
+            g.load("turn", moment(rp("RP"), [r[0][2], r[1][2], r[2][2]]));
+            let p = &solve(&g).reference_points[0];
+            (0..3).map(|k| p.displacement[3 + k] * r[k][2]).sum::<f64>()
+        };
+        let along = turned([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], false);
+        assert!(along.abs() > 1e-4, "{kind:?}: {along}");
+        for r in turns() {
+            let angle = turned(r, true);
+            assert!((angle / along - 1.0).abs() < 1e-4, "{kind:?}: turns by {angle}, along the axes by {along}");
+        }
+    }
+}
+
+/// The same side coupled to a point, the end on an inclined symmetry plane and the bottom on a frictionless support, whose
+/// directions come from the faces' nodes: the block moves as it does along the axes.
+#[test]
+fn a_coupling_that_meets_inclined_planes_moves_as_along_the_axes() {
+    let moved = |r: [[f64; 3]; 3], round: bool| {
+        let turn = |x: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| (0..3).map(|j| r[i][j] * x[j]).sum()) };
+        let place = |x: [f64; 3]| if round { turn(x).map(|v| (v * 1e6).round() * 1e-6) } else { turn(x) };
+        let mut g = grid([2, 1, 2], ElementKind::Hex20, |q| place([3.0 * q[0], 1.2 * q[1] + 0.1 * q[0] * q[1], 0.8 * q[2]]));
+        g.define(iso(1000.0, 0.3), None, full(), Procedure::Static {});
+        g.symmetry("end", Symmetry::Normal(turn([1.0, 0.0, 0.0])), |q| near(q[0], 0.0));
+        g.face_set("low", |q| near(q[2], 0.0));
+        g.bc("low", BoundaryCondition::Frictionless { target: Target::Set("low".into()) });
+        g.node_set("corner", |q| near(q[0], 0.0) && near(q[1], 0.0) && near(q[2], 0.0));
+        g.bc("corner", BoundaryCondition::Fixed { target: Target::Set("corner".into()) });
+        g.couple("RP", place([1.0, 2.0, 0.3]), CouplingKind::Kinematic, &ALL, |q| near(q[1], 1.0));
+        g.load("push", force(rp("RP"), turn([0.3, 1.0, -0.2])));
+        let u = solve(&g).displacement;
+        u.iter().map(|u| std::array::from_fn(|i| (0..3).map(|j| r[j][i] * u[j]).sum())).collect::<Vec<[f64; 3]>>()
+    };
+    let along = moved([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], false);
+    let most = along.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    for r in turns() {
+        for (u, v) in moved(r, true).iter().zip(&along) {
+            assert!((0..3).all(|k| (u[k] - v[k]).abs() < 1e-3 * most), "{u:?}, along the axes {v:?}");
+        }
+    }
+}
+
+/// A few turns against the axes.
+fn turns() -> Vec<[[f64; 3]; 3]> {
+    [([1.0, 2.0, 3.0], 1.3f64), ([3.0, -1.0, 2.0], 2.4), ([1.0, 0.0, 0.0], 0.5), ([-2.0, 1.0, 0.5], 0.9)]
+        .into_iter()
+        .map(|(axis, angle)| {
+            let l = axis.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let n = axis.map(|v| v / l);
+            let (s, c) = angle.sin_cos();
+            std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    let skew = [[0.0, -n[2], n[1]], [n[2], 0.0, -n[0]], [-n[1], n[0], 0.0]];
+                    (if i == j { c } else { 0.0 }) + n[i] * n[j] * (1.0 - c) + s * skew[i][j]
+                })
+            })
+        })
+        .collect()
+}

@@ -737,21 +737,29 @@ fn combine(mut terms: Vec<(usize, f64)>) -> Vec<(usize, f64)> {
     out
 }
 
-/// The tie rows of nodes on inclined planes and frictionless supports, written along those: the row
+/// The rows of tied and coupled nodes on inclined planes and frictionless supports, written along those: the row
 /// of the direction the plane takes becomes Σ cᵢ (row of uᵢ) for its Σ cᵢ uᵢ = v. Together with the
-/// node's other rows it says the same, but the secondary node drops out of it as it does on a plane
-/// along an axis, and what is left constrains main nodes across the plane only. One axis at a time
-/// the rows mix both, a main degree of freedom may be eliminated in the secondary one's place, and a
-/// turned model is no longer the same model. `None` when no tie meets a plane.
+/// node's other rows it says the same, but the node drops out of it as it does on a plane
+/// along an axis, and what is left constrains what it follows across the plane only. One axis at a time
+/// the rows mix both, what the node follows may be eliminated in the node's place, divided by a small
+/// number, and a turned model is no longer the same model. `None` when none of them meets a plane.
 fn along_planes<'m>(rows: &[Row<'m>], state: &[State], layout: &DofLayout) -> Option<Vec<Row<'m>>> {
     let free = |d: usize| state.get(d) == Some(&State::Free);
     let coefficient = |terms: &[(usize, f64)], d: usize| terms.iter().find(|t| t.0 == d).map_or(0.0, |t| t.1);
-    let ties: BTreeMap<usize, usize> = rows.iter().enumerate().filter(|(_, r)| r.source == Source::Tie).map(|(i, r)| (r.pivot, i)).collect();
+    // The one row each degree of freedom of a mesh node depends by. (Two, a tie and a coupling, are a conflict to report.)
+    let mut follows: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut twice: BTreeSet<usize> = BTreeSet::new();
+    for (i, r) in rows.iter().enumerate().filter(|(_, r)| matches!(r.source, Source::Tie | Source::Coupling) && r.pivot < layout.node_dofs()) {
+        if follows.insert(r.pivot, i).is_some() {
+            twice.insert(r.pivot);
+        }
+    }
+    follows.retain(|d, _| !twice.contains(d));
     // Per node, the planes so far: the degree of freedom each takes, and its terms without the earlier ones'.
     let mut planes: BTreeMap<usize, Vec<(usize, Vec<(usize, f64)>)>> = BTreeMap::new();
     let mut out: Option<Vec<Row<'m>>> = None;
     for row in rows.iter().filter(|r| matches!(r.source, Source::Symmetry | Source::Support)) {
-        if !row.terms.iter().all(|t| !free(t.0) || ties.contains_key(&t.0)) {
+        if !row.terms.iter().all(|t| !free(t.0) || follows.contains_key(&t.0)) {
             continue;
         }
         let Some((node, _)) = layout.locate(row.pivot) else { continue };
@@ -767,9 +775,9 @@ fn along_planes<'m>(rows: &[Row<'m>], state: &[State], layout: &DofLayout) -> Op
         let largest =
             terms.iter().fold(None, |best: Option<&(usize, f64)>, t| if best.is_some_and(|b| b.1.abs() >= t.1.abs()) { best } else { Some(t) });
         let Some(&(taken, c)) = terms.iter().find(|t| t.0 == row.pivot).or(largest) else { continue };
-        let parts: Vec<(f64, &Row)> = terms.iter().filter_map(|t| Some((t.1 / c, rows.get(*ties.get(&t.0)?)?))).collect();
+        let parts: Vec<(f64, &Row)> = terms.iter().filter_map(|t| Some((t.1 / c, rows.get(*follows.get(&t.0)?)?))).collect();
         let all = out.get_or_insert_with(|| rows.to_vec());
-        if let Some(tie) = ties.get(&taken).and_then(|i| all.get_mut(*i)) {
+        if let Some(tie) = follows.get(&taken).and_then(|i| all.get_mut(*i)) {
             tie.terms = combine(parts.iter().flat_map(|(a, r)| r.terms.iter().map(move |t| (t.0, a * t.1))).collect());
             tie.value = parts.iter().map(|(a, r)| a * r.value).sum();
         }
@@ -797,6 +805,8 @@ struct Dropped {
     /// The size of what was added up to give `rhs`, for the same reason: the constants of the
     /// dependent ones and the starting displacements' part.
     carried: f64,
+    /// The share of those sizes the row may be off by.
+    tolerance: f64,
 }
 
 impl Dropped {
@@ -821,6 +831,7 @@ impl Dropped {
             coupling: row.coupling.to_string(),
             terms: terms.iter().filter(held).copied().collect(),
             rhs: rhs + free,
+            tolerance: CONSISTENT,
             gross: combine(expanded.iter().filter(held).map(|t| (t.0, t.1.abs())).collect()),
             carried: carried + expanded.iter().chain(&row.terms).map(|t| moved(t).abs()).sum::<f64>(),
         }
@@ -832,7 +843,7 @@ impl Dropped {
         let part = |t: &(usize, f64)| t.1 * value(t.0);
         let residual: f64 = self.terms.iter().map(part).sum::<f64>() - self.rhs;
         let size: f64 = self.gross.iter().map(|t| part(t).abs()).sum::<f64>() + self.rhs.abs() + self.carried;
-        residual.abs() > CONSISTENT * size.max(f64::MIN_POSITIVE) && residual.abs() > 0.0
+        residual.abs() > self.tolerance * size.max(f64::MIN_POSITIVE) && residual.abs() > 0.0
     }
 }
 
@@ -1463,6 +1474,25 @@ impl Reduction {
                 Some(b) if b.1.abs() >= t.1.abs() => Some(b),
                 _ => Some(t),
             });
+            // A coupling whose node is held already says something of its reference point alone, and for
+            // a third node on one line, or a fourth on one plane, nothing new: its coefficients cancel,
+            // but for the last digits of the nodes' places. Taken for a constraint, those would hold the
+            // point where it is free to turn, or give motions divided by round-off. A coefficient counts
+            // against all that was added up to give it, so that arms are measured against arms. What is
+            // dropped holds to that share of the motion, as its values need to.
+            let cancelled = |t: &(usize, f64)| t.1.abs() < NEARLY_REPEATED * expanded.iter().filter(|e| e.0 == t.0).map(|e| e.1.abs()).sum::<f64>();
+            if row.source == Source::Coupling && intended.is_none() && terms.iter().filter(candidate).all(cancelled) {
+                let left = Dropped { tolerance: NEARLY_REPEATED, ..Dropped::new(row, &terms, &expanded, (rhs, carried), &state, start) };
+                if left.broken_by(|d| values.get(d).copied().unwrap_or(0.0)) {
+                    return Err(Error::Invalid(format!(
+                        "{} `{}` contradicts the prescribed values (boundary conditions or couplings hold its nodes in a way it cannot follow)",
+                        row.source.what(),
+                        row.coupling
+                    )));
+                }
+                dropped.push(left);
+                continue;
+            }
             // A tie whose secondary node is held already: what is left of the row must be a
             // constraint of its own, not the difference of two near copies of one.
             let nearly_repeated = row.source == Source::Tie && intended.is_none() && largest.is_some_and(|t| t.1.abs() < NEARLY_REPEATED * gross);
