@@ -967,6 +967,17 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
             "step `{step}` is not a static step: reactions are kept for static steps (explicit steps keep the constraint force history, solve.history)"
         )));
     };
+    // A result of another mesh: its reactions are at nodes the model no longer has, or the
+    // elements now use nodes it was not solved with, so no sum over today's sets means anything.
+    // (A node no element uses is in neither, whether or not the mesh changed.)
+    let solved_on = |label: &u32| r.nodes.binary_search(label).is_ok();
+    let remeshed =
+        !r.nodes.iter().all(|l| s.model.node(*l).is_some()) || s.model.elements().values().flat_map(|e| e.nodes.iter()).any(|l| !solved_on(l));
+    if !current && remeshed {
+        return Err(EngineError::Params(format!(
+            "the mesh changed since step `{step}` was solved: its reactions are of the old nodes; solve it again"
+        )));
+    }
     let frame = match frame_index {
         None => None,
         Some(k) => Some(nonlinear_frame(&step, r, k)?),
@@ -2373,6 +2384,27 @@ mod tests {
         assert_eq!(empty["sets"][0]["set"], "root", "an empty list sums the step's boundary-condition sets: {empty}");
         assert!(s.execute("results.reactions", &json!({"step": "Modes"})).is_err());
         assert!(s.execute("results.reactions", &json!({"sets": ["nope"]})).is_err());
+    }
+
+    /// A stale result's reactions are summed while the mesh is the one solved (a changed load:
+    /// marked stale), and refused once the nodes changed, where the sets are of other nodes.
+    #[test]
+    fn a_result_of_another_mesh_gives_no_reaction_sums() {
+        let mut s = solved();
+        let load = s.model.loads().keys().next().cloned().unwrap();
+        s.execute("model.rename", &json!({"kind": "load", "from": load, "to": "renamed"})).unwrap();
+        let r = s.execute("results.reactions", &json!({})).unwrap();
+        assert_eq!(r["stale"], json!(true), "{r}");
+        // A node no element uses is no change of the mesh: the sums stay, marked stale.
+        let next = s.model.nodes().keys().next_back().copied().unwrap() + 1;
+        s.execute("mesh.node.add", &json!({"label": next, "xyz": [0, 0, 100]})).unwrap();
+        assert_eq!(s.execute("results.reactions", &json!({})).unwrap()["stale"], json!(true));
+        // An element on it is: the elements use a node the result was not solved with.
+        let first = s.model.nodes().keys().next().copied().unwrap();
+        let label = s.model.elements().keys().next_back().copied().unwrap() + 1;
+        s.execute("mesh.element.add", &json!({"label": label, "kind": "rod2", "nodes": [first, next]})).unwrap();
+        let e = s.execute("results.reactions", &json!({})).unwrap_err().to_string();
+        assert!(e.contains("the mesh changed since step"), "{e}");
     }
 
     #[test]
