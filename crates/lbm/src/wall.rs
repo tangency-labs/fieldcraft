@@ -49,6 +49,34 @@
 //! moving wall is taken relative to its velocity (the paper's walls are still and flat). A wall
 //! cell whose second cell is not fluid inside the box keeps the bounce-back alone.
 //!
+//! **The first link** ([`crate::Flow::set_musker_first_link`], off by default). The model sets u₁ on Musker's profile,
+//! but the lattice, not the law, decides what stress the step to u₂ carries. For steady flow along a plane wall with
+//! body acceleration a along it, repeat the steady link identity of [`crate::sa_layer`] (its a_j, b_j, Π and Q,
+//! ρ = 1, ν₁ = ν + ν_t of x₁) with the rebuilt cell: x₁'s Π is twice the non-equilibrium part of the population from
+//! x₂, `Π₁ = −(u₂ − u₁)/3 − a/3 + Π*₂` (the a/3 from the stored velocity u₁ − a/2 of the rebuild and Guo's a/6 in
+//! Q*₂), where `Π*₂ = −T₂ (1 − 1/(6 ν₂))`. The momentum flux through the plane between the cells,
+//! `−(u₂ − u₁)/6 + ½ ((1 − ω₁) Π₁ + Π*₂)`, is minus the stress there, u_τ² − a. Solved for the step:
+//!
+//! ```text
+//! u₂ − u₁ = ½ ((u_τ² − 5a/6) / ν₁ + T₂ / ν₂) + a
+//! ```
+//!
+//! the trapezoid rule on the shear at the two nodes (to O(a)). On a log profile with y₂ = 3 y₁ that is 4/(3κ) u_τ
+//! against the law's ln 3/κ u_τ, so with the mixing length's ν₁ the u_τ read at x₂ comes out above the wall's, by an
+//! amount refinement does not remove while x₁ lies above the sublayer. With the first link on, x₁ relaxes with the ν₁
+//! for which the identity's step is the law's, `Δ = ũ(y₂) − ũ(y₁)`, when the shear at x₂ is the law's `∂ũ/∂y`:
+//!
+//! ```text
+//! ν₁* = (u_τ² − 5a/6) / (2 (Δ − a) − ∂ũ/∂y(y₂))
+//! ```
+//!
+//! ([`first_link_viscosity`]). No constant enters but Musker's. The hybrid collision ([`crate::hrr`]) would blend into
+//! Π₁ a finite-difference flux of the one-sided difference u₂ − u₁, which is not the shear at x₁; the part of Π that
+//! carries stress is 1 − ω₁/2 ≈ 6 ν₁ of it, so even 1 − σ = 0.01 is not small beside it. The wall cells keep σ = 1, as
+//! they do with dynamic σ. Away from its premises (an unsteady flow, whose resolved fluctuations carry stress too) the
+//! rule is a closure, not an identity. A cell whose wall is not a lattice plane half a cell away, or where the rule
+//! gives no viscosity ≥ ν, keeps the mixing length.
+//!
 //! **Wall force.** The force reported on a modelled wall is the momentum the flow hands to it,
 //! the drag the simulation carries, not the stress ρ u_τ² the law infers at x₂. It has two
 //! parts: the bounce-back's momentum exchange on the wall cell's links, taken from the
@@ -366,8 +394,9 @@ impl Walls {
 
     /// The wall model's sample before a collision: from `velocity(cell)`, the fluid velocity of
     /// each wall cell's second cell (lattice units, with the half force), every wall cell's
-    /// velocity and relaxation rate ([`wall_law`]), in parallel: each wall cell's is its own.
-    pub fn sample(&mut self, velocity: impl Fn(usize) -> [f64; 3] + Sync) {
+    /// velocity and relaxation rate ([`wall_law`]), in parallel: each wall cell's is its own. Where `first_link(cell)`
+    /// gives the wall cell's body acceleration, the rate is the first link's ([`first_link_viscosity`]).
+    pub fn sample(&mut self, velocity: impl Fn(usize) -> [f64; 3] + Sync, first_link: impl Fn(usize) -> Option<[f64; 3]> + Sync) {
         let nu = self.nu;
         parallel::for_each_mut(&mut self.walls, |_, w| {
             if w.second == NONE {
@@ -381,7 +410,11 @@ impl Walls {
             let (u1, nu_t) = wall_law(speed, w.distance, 3.0 * w.distance, nu);
             let scale = if speed > 0.0 && u1.is_finite() { u1 / speed } else { 0.0 };
             w.boundary = [0, 1, 2].map(|a| w.velocity[a] + scale * t[a]);
-            w.rate = 1.0 / (3.0 * (nu + nu_t) + 0.5);
+            let viscosity = first_link(w.cell as usize)
+                .filter(|_| w.distance == 0.5 && speed > 0.0)
+                .and_then(|a| first_link_viscosity(speed, dot(a, t) / speed, nu))
+                .unwrap_or(nu + nu_t);
+            w.rate = 1.0 / (3.0 * viscosity + 0.5);
         });
     }
 
@@ -512,6 +545,22 @@ pub fn wall_law(speed: f64, y1: f64, y2: f64, nu: f64) -> (f64, f64) {
     let l = MIXING_KAPPA * y1 * (1.0 - libm::exp(-y_plus / MIXING_A_PLUS));
     let nu_t = l * l * dudy.abs();
     if (ut * u_plus).is_finite() && nu_t.is_finite() { (ut * u_plus, nu_t) } else { (0.0, 0.0) }
+}
+
+/// The wall cell's viscosity ν₁* = (u_τ² − 5a/6) / (2 (Δ − a) − ∂ũ/∂y(y₂)) for which the lattice steps the velocity from
+/// x₁ to x₂ by Musker's own difference Δ (module docs, "The first link"; lattice units, y₁ = ½, y₂ = 3/2): `speed` the
+/// speed parallel to the wall at x₂, relative to it, `along` the body acceleration a along it, `nu` the fluid's
+/// viscosity. `None` at rest, for numbers that are not usable, and where the rule gives no viscosity ≥ ν.
+pub fn first_link_viscosity(speed: f64, along: f64, nu: f64) -> Option<f64> {
+    let ut = musker_friction(speed, 1.5, nu);
+    if !(ut > 0.0) {
+        return None;
+    }
+    let ((u1, _), (u2, slope)) = (musker(0.5 * ut / nu), musker(1.5 * ut / nu));
+    let stress = ut * ut - 5.0 / 6.0 * along;
+    let shear = 2.0 * (ut * (u2 - u1) - along) - ut * ut / nu * slope;
+    let viscosity = stress / shear;
+    (stress > 0.0 && shear > 0.0 && viscosity.is_finite() && viscosity >= nu).then_some(viscosity)
 }
 
 /// Musker's profile u⁺(y⁺) and its slope du⁺/dy⁺ (A. J. Musker, *Explicit expression for the
@@ -735,6 +784,28 @@ mod tests {
             let got = friction_velocity(0.03 * up, y_plus * 1e-4 / 0.03, 1e-4);
             assert!((got / 0.03 - 1.0).abs() < 1e-9, "y⁺ {y_plus}: {got}");
         }
+    }
+
+    /// The first link's viscosity closes the identity it is derived from on the law's own step, without a and with it,
+    /// and hostile numbers give none.
+    #[test]
+    fn the_first_link_viscosity_makes_the_lattice_step_the_laws() {
+        for (ut, nu) in [(0.01, 1e-5), (0.01, 1e-4), (0.05, 1e-3)] {
+            for along in [0.0, ut * ut / 32.0] {
+                let ((u1, _), (u2, slope)) = (musker(0.5 * ut / nu), musker(1.5 * ut / nu));
+                let v = first_link_viscosity(ut * u2, along, nu).unwrap();
+                let step = 0.5 * ((ut * ut - 5.0 / 6.0 * along) / v + ut * ut / nu * slope) + along;
+                assert!((step / (ut * (u2 - u1)) - 1.0).abs() < 1e-9, "u_τ {ut}, ν {nu}, a {along}: {step}");
+                assert!(v > nu);
+            }
+        }
+        // A drive that leaves no stress on the link, and numbers that are not usable.
+        assert!(first_link_viscosity(0.1, 1.0, 1e-5).is_none());
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(first_link_viscosity(bad, 0.0, 1e-5).is_none());
+            assert!(first_link_viscosity(0.1, 0.0, bad).is_none());
+        }
+        assert!(first_link_viscosity(0.1, f64::NAN, 1e-5).is_none());
     }
 
     /// Musker's profile is the sublayer's u⁺ = y⁺ near the wall and the log law above; the wall

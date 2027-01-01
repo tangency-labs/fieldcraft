@@ -238,3 +238,25 @@ fn the_window_recovers_poiseuille_shear_bulk_and_wall_units() {
         assert_eq!(w.u_plus(&setup, u_tau, 0.25 * dx * u_tau / nu), None);
     }
 }
+
+/// What the device does not do with the Musker wall is refused before a device is asked for.
+#[test]
+fn the_musker_walls_cpu_only_modes_are_refused() {
+    let mut d = domain([0.0; 3], [1.0, 2.0, 1.0], 0.25);
+    for f in [&mut d.faces.x_min, &mut d.faces.x_max, &mut d.faces.z_min, &mut d.faces.z_max] {
+        *f = FaceCondition::Periodic {};
+    }
+    let mut p = collide(1.0, 0.01, None, Collision::Regularized);
+    if let Procedure::Fluid { turbulence, .. } = &mut p {
+        *turbulence =
+            Some(Turbulence::Smagorinsky { constant: 0.1, prandtl: 0.9, van_driest: None, wall_model: Some(fieldcraft_model::WallModel::Musker) });
+    }
+    let (_, flow) = prepare(&model(1.0, 1e-3, d, p), &[]);
+    let refusal = |flow: &Flow| GpuFlow::new(flow, Policy::Auto).err().map(|e| e.to_string()).unwrap_or_default();
+    let mut held = flow.clone();
+    held.hold_eddy_viscosity(vec![0.0; held.grid().len()]).unwrap();
+    assert!(refusal(&held).contains("eddy viscosity held"), "{}", refusal(&held));
+    let mut linked = flow;
+    linked.set_musker_first_link(true).unwrap();
+    assert!(refusal(&linked).contains("first link"), "{}", refusal(&linked));
+}
