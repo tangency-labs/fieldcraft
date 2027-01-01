@@ -83,7 +83,7 @@
 //! elastic one its linear stiffness (K u). Incompatible-mode elements keep their enhanced modes
 //! after the material history and solve them element by element at every evaluation, so the
 //! solver's history contract is unchanged. Springs act along their fixed directions. Elastic quad4 and
-//! tri3 shells ([`fieldcraft_fem::finite_shell`]) and beams ([`fieldcraft_fem::finite_beam`]) take
+//! tri3 shells ([`fieldcraft_fem::finite_shell`]) and beams ([`fieldcraft_fem::finite_beam`], with released ends too) take
 //! finite rotations with nonlinear geometry; both without it or with contact, beams in 2D models,
 //! pipe pressures, trusses, axisymmetric shells, plane stress and
 //! centrifugal loads are refused by name.
@@ -523,10 +523,11 @@ enum FiniteKernel {
 }
 
 impl FiniteKernel {
-    fn response(&self, u: &[[f64; 3]], q: &[Mat3], tangent: bool) -> fieldcraft_fem::Result<FiniteResponse> {
+    /// Under the force per volume `body`, which only a beam with released ends takes itself: any other has it at its nodes.
+    fn response(&self, u: &[[f64; 3]], q: &[Mat3], body: [f64; 3], tangent: bool) -> fieldcraft_fem::Result<FiniteResponse> {
         match self {
             FiniteKernel::Shell(s) => s.response(u, q, tangent),
-            FiniteKernel::Beam(b) => b.response(u, q, tangent),
+            FiniteKernel::Beam(b) => b.response_under(u, q, body, tangent),
         }
     }
 }
@@ -862,7 +863,7 @@ impl Problem<'_> {
     }
 
     /// Adds the shells' and beams' internal forces to `internal` and their tangents to `k`.
-    fn evaluate_structural(&self, u: &[f64], internal: &mut [f64], mut k: Option<&mut Csr>) -> Result<()> {
+    fn evaluate_structural(&self, u: &[f64], lambda: f64, internal: &mut [f64], mut k: Option<&mut Csr>) -> Result<()> {
         if self.structural.is_empty() {
             return Ok(());
         }
@@ -875,7 +876,7 @@ impl Problem<'_> {
             let computed: Vec<FiniteResponse> = parallel::map_grained(round.len(), GRAIN, |i| -> Result<FiniteResponse> {
                 let (kernel, element) = self.structural_element(first + i)?;
                 let (x, q) = self.structural_motion(first + i, u);
-                kernel.response(&x, &q, tangent).map_err(|err| Error::element(element.label, err))
+                kernel.response(&x, &q, self.body_force(first + i, lambda), tangent).map_err(|err| Error::element(element.label, err))
             })
             .into_iter()
             .collect::<Result<_>>()?;
@@ -1036,7 +1037,7 @@ impl Problem<'_> {
                 }
             }
         }
-        self.evaluate_structural(u, &mut internal, k.as_mut())?;
+        self.evaluate_structural(u, lambda, &mut internal, k.as_mut())?;
         // Evaluating `(Σ_e K_e)·u` via CSR `mul_add` changes the floating-point summation order
         // relative to element-by-element `Σ_e (K_e u_e)` (differing only within summation
         // rounding), while remaining bit-identical across thread counts because each CSR row sums
@@ -1072,12 +1073,27 @@ impl Problem<'_> {
         Ok(Evaluation { internal, external, tangent: k, history, contact: states })
     }
 
-    /// ∂f_ext/∂λ at displacements `u` (dead loads and follower pressures on the current faces).
-    fn reference_load(&self, u: &[f64]) -> Result<Vec<f64>> {
+    /// ∂f_ext/∂λ at displacements `u` and load factor λ (dead loads and follower pressures on the current faces).
+    fn reference_load(&self, u: &[f64], lambda: f64) -> Result<Vec<f64>> {
         let mut external: Vec<f64> = self.dead_end.iter().zip(&self.dead_start).map(|(b, a)| b - a).collect();
         for f in &self.followers {
             let (force, _) = self.follower_at(f, u, f.end_magnitude - f.start_magnitude)?;
             for (d, v) in f.dofs.iter().zip(&force) {
+                if let Some(x) = external.get_mut(*d) {
+                    *x += v;
+                }
+            }
+        }
+        // What a load along a beam with released ends does beside its dead halves (the loads have no paths of their own here).
+        for (i, (kernel, dofs)) in self.structural.iter().zip(&self.structural_dofs).enumerate() {
+            let FiniteKernel::Beam(beam) = kernel else { continue };
+            if !beam.is_released() {
+                continue;
+            }
+            let (x, q) = self.structural_motion(i, u);
+            let (_, element) = self.structural_element(i)?;
+            let rate = beam.load_rate(&x, &q, self.body_force(i, 1.0), lambda).map_err(|err| Error::element(element.label, err))?;
+            for (d, v) in dofs.iter().zip(rate) {
                 if let Some(x) = external.get_mut(*d) {
                     *x += v;
                 }
@@ -1300,7 +1316,8 @@ impl Run<'_> {
         let start = self.problem.start_displacement();
         let mut e = self.problem.evaluate(&start, 0.0, true, &self.problem.committed0, &self.problem.contact0, &start, 0.0)?;
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
-        let [kff] = self.problem.red.reduce([&k])?;
+        let [mut kff] = self.problem.red.reduce([&k])?;
+        crate::joint::hold_loose(self.problem.mesh, &self.problem.red, &mut kff, [None, None], &[])?;
         // A state inherited from an earlier step is an equilibrium, possibly past a limit point:
         // its tangent may be indefinite, and only a singular one is a model that can move freely.
         let u = if self.problem.u0.is_empty() {
@@ -1357,6 +1374,8 @@ impl Run<'_> {
             self.problem.couplings.geometric_stiffness(&state.couplings, &self.problem.red, &out_of_balance, &eval.external);
         let [mut kff] = self.problem.red.reduce([&k])?;
         drop(k);
+        let external = self.problem.red.restrict(&eval.external);
+        crate::joint::hold_loose(self.problem.mesh, &self.problem.red, &mut kff, [None, None], &[&external])?;
         crate::sparse::add_entries_expanding(&mut kff, &sym_entries)?;
         if first {
             self.seed_force_floor(&kff);
@@ -1390,6 +1409,8 @@ impl Run<'_> {
             self.problem.couplings.geometric_stiffness(&state0.couplings, &self.problem.red, &out_of_balance, &e.external);
         let [mut kff] = self.problem.red.reduce([&k])?;
         drop(k);
+        let external = self.problem.red.restrict(&e.external);
+        crate::joint::hold_loose(self.problem.mesh, &self.problem.red, &mut kff, [None, None], &[&external])?;
         crate::sparse::add_entries_expanding(&mut kff, &sym_entries)?;
         let chol = match factor_raw(&kff, self.limits) {
             Ok(chol) => chol,
@@ -1747,7 +1768,9 @@ fn finite_structural(mesh: &Mesh) -> Result<(Vec<FiniteKernel>, Vec<Vec<usize>>)
     for s in &mesh.structural {
         let kernel = match s.section {
             Section::Shell(section) => FiniteShell::new(s.kind, &s.xyz, section).map(|e| FiniteKernel::Shell(Box::new(e))),
-            Section::Beam { section, orientation } => FiniteBeam::new(s.kind, &s.xyz, orientation, section).map(|b| FiniteKernel::Beam(Box::new(b))),
+            Section::Beam { section, orientation, releases } => {
+                FiniteBeam::new(s.kind, &s.xyz, orientation, section).and_then(|b| b.with_releases(releases)).map(|b| FiniteKernel::Beam(Box::new(b)))
+            }
             Section::AxiShell(_) => return Err(Error::Internal("an axisymmetric shell in a nonlinear step".into())),
         };
         kernels.push(kernel.map_err(|e| Error::element(s.label, e))?);
@@ -1769,6 +1792,45 @@ fn body_loads(model: &Model, resolved: &fieldcraft_model::Resolved, mesh: &Mesh,
         out.push(BodyLoad { path: Some(path.clone()), forces: structural_body_forces(model, resolved, mesh, &alone)? });
     }
     Ok(out)
+}
+
+/// The loads along beams with released ends as their elements take them ([`FiniteBeam::response_under`]): what stays at the
+/// nodes is a dead half at each, in place of the condensed loads of the linear element, which [`loads`] put there. Changes
+/// the step's own loads in `dead` and adds the change of each load on its own path to `scheduled`; no total force changes.
+fn halve_released_loads(
+    mesh: &Mesh,
+    kernels: &[FiniteKernel],
+    dofs: &[Vec<usize>],
+    body_loads: &[BodyLoad],
+    dead: &mut [f64],
+    scheduled: &mut Vec<Scheduled>,
+) -> Result<()> {
+    for load in body_loads {
+        let mut change = Vec::new();
+        for (((kernel, element), dofs), body) in kernels.iter().zip(&mesh.structural).zip(dofs).zip(&load.forces) {
+            let FiniteKernel::Beam(beam) = kernel else { continue };
+            if !beam.is_released() || body.iter().all(|b| *b == 0.0) {
+                continue;
+            }
+            let condensed = element.kernel()?.body_force(*body).map_err(|err| Error::element(element.label, err))?;
+            let [x, y, z] = beam.half_load(*body);
+            for (d, (half, was)) in dofs.iter().zip([x, y, z, 0.0, 0.0, 0.0].into_iter().cycle().zip(condensed)) {
+                change.push((*d, half - was));
+            }
+        }
+        match &load.path {
+            Some(path) if !change.is_empty() => scheduled.push(Scheduled { path: path.clone(), force: change }),
+            Some(_) => {}
+            None => {
+                for (d, v) in change {
+                    if let Some(x) = dead.get_mut(d) {
+                        *x += v;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuse the plasticity a static step cannot take, and warn about what it leaves out, for the
@@ -2140,9 +2202,10 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let prev_mags = prev_state.map_or(&empty_mags, |es| &es.follower_mags);
     let (follower_loads, dead_step) =
         if settings.nonlinear_geometry { followers(model, &resolved, &mesh, step, prev_mags)? } else { (Vec::new(), step.clone()) };
-    let (scheduled, dead_step) = scheduled(model, &resolved, &mesh, step, settings, dead_step, &red.active)?;
+    let (mut scheduled, dead_step) = scheduled(model, &resolved, &mesh, step, settings, dead_step, &red.active)?;
     let mut dead_end = loads(model, &resolved, &mesh, &dead_step, &red.active)?;
     let body_loads = body_loads(model, &resolved, &mesh, settings, &dead_step)?;
+    halve_released_loads(&mesh, &structural, &structural_dofs, &body_loads, &mut dead_end, &mut scheduled)?;
     let mut table_ranges = Vec::new();
     let field = temperatures(model, &resolved, &mesh, step, limits, &mut warnings, &mut table_ranges)?;
     let springs = if mesh.discrete.has_stiffness() {
@@ -2726,7 +2789,11 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
         match kernel {
             FiniteKernel::Shell(shell) => shell.stresses(&x, &q).map(StructuralStress::Shell).map_err(at),
             FiniteKernel::Beam(beam) => {
-                let loads = element.kernel()?.body_force(problem.body_force(i, lambda)).map_err(at)?;
+                let body = problem.body_force(i, lambda);
+                if beam.is_released() {
+                    return beam.released_forces(&x, &q, body).map(|f| StructuralStress::Beam(Box::new(f))).map_err(at);
+                }
+                let loads = element.kernel()?.body_force(body).map_err(at)?;
                 beam.forces(&x, &q, &loads).map(|f| StructuralStress::Beam(Box::new(f))).map_err(at)
             }
         }
@@ -2859,9 +2926,10 @@ impl Run<'_> {
         e: &mut Evaluation,
         state: &NonlinearState,
         u: &[f64],
+        lambda: f64,
         first: bool,
     ) -> std::result::Result<(Symmetric, TangentPrep, Vec<f64>), Failure> {
-        let mut g = self.problem.red.restrict(&self.problem.reference_load(u)?);
+        let mut g = self.problem.red.restrict(&self.problem.reference_load(u, lambda)?);
         let k = e.tangent.take().ok_or_else(|| Failure::Fatal(Error::Internal("tangent".into())))?;
         if self.problem.red.largest_prescribed() > 0.0 {
             g.iter_mut().zip(prescribed_force(&self.problem.red, &k, 1.0)).for_each(|(a, b)| *a -= b);
@@ -2877,7 +2945,7 @@ impl Run<'_> {
     fn arc_start(&mut self, e: &mut Evaluation, state: &NonlinearState, lambda: f64, first: bool) -> std::result::Result<ArcStart, Failure> {
         self.problem.couplings.sync_reduction(&state.couplings, &mut self.problem.red);
         let u = self.problem.expand_state(state, lambda);
-        let (factor, prep, mut g) = self.arc_tangent(e, state, &u, first)?;
+        let (factor, prep, mut g) = self.arc_tangent(e, state, &u, lambda, first)?;
         prep.solve(&factor, &mut g)?;
         if g.iter().any(|v| !v.is_finite()) || norm_inf(&g) == 0.0 {
             return Err(Failure::Fatal(Error::Invalid("the step's loads do not move the model, so an arc length cannot be measured".into())));
@@ -2939,7 +3007,7 @@ impl Run<'_> {
             }
             self.iterations += 1;
             let u = self.problem.expand_state(&current, lambda0 + dlam);
-            let (factor, prep, mut dqg) = self.arc_tangent(&mut e, &current, &u, false)?;
+            let (factor, prep, mut dqg) = self.arc_tangent(&mut e, &current, &u, lambda0 + dlam, false)?;
             let mut dqr = r.clone();
             prep.solve(&factor, &mut dqr)?;
             prep.solve(&factor, &mut dqg)?;

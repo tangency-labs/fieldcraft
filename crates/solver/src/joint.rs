@@ -11,6 +11,11 @@
 //! stiffness is read off the Cholesky factorization of the block with complete pivoting, which ends at the rank
 //! (N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002, §10.3).
 //!
+//! **Past a limit point** the tangent of a nonlinear step is indefinite: a motion with a negative stiffness has one, and is not
+//! free. So pivots are taken by their magnitude, whatever their sign, and a motion is free only where nothing at all is
+//! left of its rows. Nor is a motion that carries the joint away ever one of the pins, should the springs above happen to
+//! cancel its negative stiffness.
+//!
 //! **In dynamics** the element's released ends bring the node no inertia (`fieldcraft_fem::beam`), so the motion has no
 //! mass either and its acceleration is as undetermined as its displacement: an implicit dynamic step gives it both
 //! ([`Held::weigh`]). Where the node has an inertia of its own, a point mass's, or a dashpot ties it to another, the
@@ -120,10 +125,12 @@ pub(crate) fn hold_loose(mesh: &Mesh, reduction: &Reduction, k: &mut Csr, [mass,
         // D: the stiffness a motion of each equation is measured by.
         let unit: Vec<f64> = followed.iter().map(|e| if translates(*e) { spring } else { stiffness }).collect();
         let mut block = block_of(k, &followed);
-        for along in &moves {
-            let along: Vec<(usize, f64)> = along.iter().filter_map(|(e, c)| Some((followed.binary_search(e).ok()?, *c))).collect();
-            for &(i, a) in &along {
-                for &(j, b) in &along {
+        let carried = moves
+            .each_ref()
+            .map(|along| -> Vec<(usize, f64)> { along.iter().filter_map(|(e, c)| Some((followed.binary_search(e).ok()?, *c))).collect() });
+        for along in &carried {
+            for &(i, a) in along {
+                for &(j, b) in along {
                     block[i * n + j] += spring * a * b;
                 }
             }
@@ -141,6 +148,11 @@ pub(crate) fn hold_loose(mesh: &Mesh, reduction: &Reduction, k: &mut Csr, [mass,
                 *x *= s;
             }
         }
+        // The springs' share of what a motion meets: without stiffness, next to none.
+        found.retain(|x| {
+            let moved = |along: &Vec<(usize, f64)>| along.iter().map(|&(i, c)| c * x[i]).sum::<f64>();
+            spring * carried.iter().map(moved).map(|d| d * d).sum::<f64>() <= 2.0 * FREE
+        });
         let others: Vec<Vec<f64>> = [mass, damping].into_iter().flatten().map(|a| block_of(a, &followed)).collect();
         for x in idle(orthonormal(found, &unit), &unit, &others) {
             for (load, most) in &loads {
@@ -226,29 +238,32 @@ fn block_of(a: &Csr, of: &[usize]) -> Vec<f64> {
     out
 }
 
-/// The vectors y with A y = 0 of the positive semi-definite n × n matrix `a` with a diagonal of one at most, by its
-/// Cholesky factorization Rᵀ R with complete pivoting: where no pivot above [`FREE`] is left the rank is reached, and
-/// each column left over gives one, 1 in its own place and −R₁₁⁻¹ R₁₂ in the pivots'.
+/// The vectors y with A y = 0 of the symmetric n × n matrix `a` with a diagonal of one at most in magnitude, by its
+/// factorization Rᵀ S R, S the signs of the pivots, with diagonal pivoting: where no pivot above [`FREE`] in magnitude is left,
+/// each column left over whose rows are as empty gives one, 1 in its own place and −R₁₁⁻¹ R₁₂ in the pivots'. Of a positive
+/// semi-definite matrix it is the Cholesky factorization with complete pivoting, and every column left over is one.
 fn without_stiffness(mut a: Vec<f64>, n: usize) -> Vec<Vec<f64>> {
     let mut left: Vec<usize> = (0..n).collect();
     let mut rows: Vec<(usize, Vec<f64>)> = Vec::new();
-    while let Some((at, pivot)) = left.iter().map(|&i| a[i * n + i]).enumerate().reduce(|m, d| if d.1 > m.1 { d } else { m })
-        && pivot > FREE
+    while let Some((at, pivot)) = left.iter().map(|&i| a[i * n + i]).enumerate().reduce(|m, d| if d.1.abs() > m.1.abs() { d } else { m })
+        && pivot.abs() > FREE
     {
         let p = left.remove(at);
-        let root = pivot.sqrt();
+        let (root, sign) = (pivot.abs().sqrt(), pivot.signum());
         let mut row = vec![0.0; n];
         row[p] = root;
         for &j in &left {
-            row[j] = a[p * n + j] / root;
+            row[j] = sign * a[p * n + j] / root;
         }
         for &i in &left {
             for &j in &left {
-                a[i * n + j] -= row[i] * row[j];
+                a[i * n + j] -= sign * row[i] * row[j];
             }
         }
         rows.push((p, row));
     }
+    // Two motions may have a stiffness between them and none of their own, where the matrix is indefinite.
+    let empty = |i: usize| left.iter().all(|&j| a[i * n + j].abs() <= 2.0 * FREE);
     let solve = |free: usize| {
         let mut y = vec![0.0; n];
         y[free] = 1.0;
@@ -259,7 +274,7 @@ fn without_stiffness(mut a: Vec<f64>, n: usize) -> Vec<Vec<f64>> {
         }
         y
     };
-    left.iter().map(|&free| solve(free)).collect()
+    left.iter().filter(|&&free| empty(free)).map(|&free| solve(free)).collect()
 }
 
 #[cfg(test)]
@@ -278,6 +293,9 @@ mod tests {
         assert!(without_stiffness(vec![1.0, 0.5, 0.5, 1.0], 2).is_empty());
         assert_eq!(without_stiffness(vec![0.0; 4], 2), [[1.0, 0.0], [0.0, 1.0]]);
         assert!(without_stiffness(Vec::new(), 0).is_empty());
+        // A negative stiffness is one, and so is one between two motions that have none alone.
+        assert_eq!(without_stiffness(vec![-0.5, 0.0, 0.0, 0.0], 2), [[0.0, 1.0]]);
+        assert!(without_stiffness(vec![0.0, 0.5, 0.5, 0.0], 2).is_empty());
     }
 
     #[test]

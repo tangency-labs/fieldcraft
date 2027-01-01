@@ -1,7 +1,8 @@
 //! Geometrically exact beams in nonlinear static steps against closed forms: the cantilever rolled
 //! into a circle by an end moment, the elastica under an end force, a round bar wound into a helix
 //! by an oblique end moment, a shallow arch's snap-through by arc length; the independence of the
-//! load path; section forces under a distributed load; and what these steps refuse.
+//! load path; section forces under a distributed load; released ends against supports that turn and the von Mises
+//! truss; and what these steps refuse.
 //!
 //! Every expected value is a closed form or a quadrature of one; nothing comes from another program.
 
@@ -272,6 +273,147 @@ fn section_forces_leave_out_the_distributed_load() {
         assert!((root[4].abs() - 50.0 * q).abs() < 1e-3 * 50.0 * q, "{kind:?}: {root:?}");
         assert!(tip[2].abs() < 1e-3 * 10.0 * q && tip[4].abs() < 1e-3 * 50.0 * q, "{kind:?}: {tip:?}");
     }
+}
+
+/// A bar on a pin and a roller, its supports free to turn, or held against it with the bar's own ends pinned to them.
+fn supported(n: u32, pinned: bool) -> Bar {
+    let mut bar = Bar::new(n, ElementKind::Beam2, strip(), 0.3, NonlinearStatic::default(), |s| [10.0 * s, 0.0, 0.0]);
+    let turn = if pinned { HELD } else { FREE };
+    bar.hold("pin", vec![1], [HELD, HELD, HELD, HELD, turn, HELD]);
+    bar.hold("roller", vec![bar.last], [FREE, HELD, HELD, HELD, turn, HELD]);
+    if pinned {
+        bar.model.set_beam_releases(1, BeamReleases([BeamReleases::PINNED, [false; 6]])).unwrap();
+        bar.model.set_beam_releases(n, BeamReleases([[false; 6], BeamReleases::PINNED])).unwrap();
+    }
+    bar
+}
+
+/// Ends pinned to supports that do not turn are supports that turn: the same large deflection under a force, and no
+/// moment at the pins. EI = 100 and L = 10, so that the linear slope at the ends, P L²/(16 EI), is 0.75.
+#[test]
+fn a_pinned_end_is_a_support_that_turns() {
+    let force = 12.0;
+    let run = |pinned| {
+        let mut bar = supported(10, pinned);
+        bar.at_node("middle", 6, [0.0, 0.0, -force], false);
+        bar.solve()
+    };
+    let (own, want) = (run(true), run(false));
+    for node in 1..=11 {
+        let (a, b) = (displacement(&own, node), displacement(&want, node));
+        assert!(close(a, b) < 1e-5 * 10.0, "node {node}: {a:?} against {b:?}");
+    }
+    assert!(displacement(&own, 6)[2] < -1.0, "a large deflection: {:?}", displacement(&own, 6));
+    for end in [own.beams[0].forces.ends[0], own.beams[9].forces.ends[1]] {
+        assert!(end[4].abs() < 1e-5 * force * 10.0 && end[5].abs() < 1e-5 * force * 10.0, "{end:?}");
+    }
+}
+
+/// The same under a load along the bar, which also bends the elements between their nodes; the supports carry all of it.
+#[test]
+fn a_load_along_a_pinned_bar_turns_its_ends() {
+    let q = 1.8;
+    let run = |pinned| {
+        let mut bar = supported(20, pinned);
+        bar.load("weight", Load::BodyForce { set: "all".into(), vector: [0.0, 0.0, -q / 0.1] });
+        bar.solve()
+    };
+    let (own, want) = (run(true), run(false));
+    for node in 1..=21 {
+        let (a, b) = (displacement(&own, node), displacement(&want, node));
+        assert!(close(a, b) < 2e-3 * 10.0, "node {node}: {a:?} against {b:?}");
+    }
+    let carried: f64 = own.reaction.iter().map(|r| r[2]).sum();
+    assert!((carried - 10.0 * q).abs() < 1e-5 * 10.0 * q, "{carried}");
+    let end = own.beams[0].forces.ends[0];
+    assert!(end[4].abs() < 1e-4 * q * 100.0, "{end:?}");
+}
+
+/// Two bars pinned at both ends (the von Mises truss): at the apex every beam is released, so the node's own rotation is
+/// nothing's. Equilibrium on the deformed shape, P = 2 EA (l₀ − l)/l₀ · h/l with h the height left and l the length. It
+/// snaps through at the largest P, 457.3 at h = 0.576: the load stays below it.
+#[test]
+fn a_toggle_of_pinned_bars_follows_its_closed_form() {
+    let (half, rise, force) = (10.0, 1.0, 400.0);
+    let section = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 1.0, height: 1.0 }, orientation: [0.0, 1.0, 0.0] };
+    let map = |s: f64| [2.0 * half * s, 0.0, rise * (1.0 - (2.0 * s - 1.0).abs())];
+    let mut bar = Bar::new(2, ElementKind::Beam2, section, 0.3, NonlinearStatic::default(), map);
+    for e in [1, 2] {
+        bar.model.set_beam_releases(e, BeamReleases([BeamReleases::PINNED; 2])).unwrap();
+    }
+    bar.hold("feet", vec![1, 3], [HELD; 6]);
+    bar.hold("plane", vec![2], [FREE, HELD, FREE, FREE, FREE, FREE]);
+    bar.at_node("apex", 2, [0.0, 0.0, -force], false);
+    let r = bar.solve();
+    let height = rise + displacement(&r, 2)[2];
+    let (before, now) = (half.hypot(rise), half.hypot(height));
+    let want = 2.0 * YOUNG * (before - now) / before * height / now;
+    assert!(height < 0.95 * rise && (want - force).abs() < 1e-4 * force, "{want} at a height of {height}");
+    // A moment there has nothing to carry it.
+    bar.at_node("twist", 2, [0.0, 1.0, 0.0], true);
+    let e = solve_nonlinear(&bar.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("carries a moment"), "{e}");
+}
+
+/// The same two bars followed by arc length through the snap, past it and up the other side: P(h) on every increment, down
+/// from its limit to the opposite one. On the way down the apex has a negative stiffness, which is not a free joint.
+#[test]
+fn a_toggle_of_pinned_bars_snaps_through() {
+    let (half, rise, force) = (10.0_f64, 1.0, 400.0);
+    let carried = |h: f64| {
+        let (before, now) = (half.hypot(rise), half.hypot(h));
+        2.0 * YOUNG * (before - now) / before * h / now
+    };
+    let arc = ArcLength {
+        displacement_limit: Some(DisplacementLimit { node: 2, direction: 3, displacement: -2.1 * rise }),
+        max_load_factor: 10.0,
+        ..ArcLength::default()
+    };
+    let step = NonlinearStatic { arc_length: Some(arc), initial_increment: 0.1, max_increments: 200, ..NonlinearStatic::default() };
+    let section = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 1.0, height: 1.0 }, orientation: [0.0, 1.0, 0.0] };
+    let mut bar = Bar::new(2, ElementKind::Beam2, section, 0.3, step, |s| [2.0 * half * s, 0.0, rise * (1.0 - (2.0 * s - 1.0).abs())]);
+    for e in [1, 2] {
+        bar.model.set_beam_releases(e, BeamReleases([BeamReleases::PINNED; 2])).unwrap();
+    }
+    bar.hold("feet", vec![1, 3], [HELD; 6]);
+    bar.hold("plane", vec![2], [HELD, HELD, FREE, FREE, FREE, FREE]);
+    bar.at_node("apex", 2, [0.0, 0.0, -force], false);
+    let result = bar.solve();
+    let h = result.nonlinear.as_ref().unwrap();
+    let at = result.nodes.binary_search(&2).unwrap();
+    let height = |f: &[[f64; 3]]| rise + f[at][2];
+    let worst = h.frames.iter().map(|f| (f.load_factor * force - carried(height(&f.displacement))).abs()).fold(0.0f64, f64::max);
+    assert!(worst < 1e-3 * force, "{worst}");
+    assert!(h.frames.iter().any(|f| height(&f.displacement).abs() < 0.5), "it passes through the middle");
+    assert!(height(&result.displacement) < -rise, "{}", height(&result.displacement));
+    let limit = (1..1000).map(|i| carried(f64::from(i) / 1000.0)).fold(0.0, f64::max) / force;
+    let [peak, valley] = h.critical_points.as_slice() else { panic!("{:?}", h.critical_points) };
+    assert_eq!((peak.kind, valley.kind), (CriticalKind::Limit, CriticalKind::Limit));
+    assert!((peak.load_factor - limit).abs() < 0.02 && (valley.load_factor + limit).abs() < 0.02, "{peak:?} {valley:?} {limit}");
+}
+
+/// A slender tie of one element, pinned at both ends, drawn to fifty times 12 EI/L² (12 here): it stretches by N L/(EA)
+/// and stays straight. A dashpot on the turning of its free joint, which no beam resists, does nothing in a static step,
+/// and the step says so.
+#[test]
+fn a_slender_pinned_tie_carries_any_tension() {
+    let force = 600.0;
+    let mut bar = Bar::new(1, ElementKind::Beam2, strip(), 0.3, NonlinearStatic::default(), |s| [10.0 * s, 0.0, 0.0]);
+    bar.model.set_beam_releases(1, BeamReleases([BeamReleases::PINNED; 2])).unwrap();
+    bar.hold("root", vec![1], [HELD; 6]);
+    bar.hold("line", vec![2], [FREE, HELD, HELD, FREE, FREE, FREE]);
+    bar.at_node("pull", 2, [force, 0.0, 0.0], false);
+    let without = bar.solve();
+    let want = force * 10.0 / (YOUNG * 0.1);
+    assert!(close(displacement(&without, 2), [want, 0.0, 0.0]) < 1e-6 * want, "{:?}", displacement(&without, 2));
+    for end in without.beams[0].forces.ends {
+        assert!((end[0] - force).abs() < 1e-6 * force && end[1..].iter().all(|v| v.abs() < 1e-6 * force), "{end:?}");
+    }
+    let dashpot = Spring::Dashpot { first: Target::Set("line".into()), second: None, direction: Direction::Dof(5), coefficient: 1e5 };
+    bar.model.add_spring("damper", dashpot).unwrap();
+    let with = bar.solve();
+    assert_eq!(with.displacement, without.displacement);
+    assert!(with.warnings.iter().any(|w| w.contains("dashpots `damper`") && w.contains("ignores them")), "{:?}", with.warnings);
 }
 
 #[test]

@@ -466,8 +466,19 @@ z = x × y (its `height` direction).
   refused; where the node has a rotary inertia or a dashpot of its own it turns freely in the dynamic steps that use it
   (an implicit dynamic step refuses the dashpot without an inertia).
   In the window, Materials › Sections › Beam Ends picks the half of a beam nearest its end; released ends
-  are drawn with a hinge beside the joint. In linear static, frequency, harmonic and implicit dynamic steps;
-  explicit steps refuse released ends. Meshing the beams' curves again carries them over.
+  are drawn with a hinge beside the joint. In linear static, frequency, harmonic and implicit dynamic steps, and in
+  nonlinear static steps with nonlinear geometry; explicit steps refuse released ends. Meshing the beams' curves again
+  carries them over.
+- **Released ends with large rotations.** In a nonlinear static step the end's own rotation is finite, Q exp(w) with Q
+  the node's and w along the released axes of the section as they have turned, and a released N, V_y or V_z moves the end
+  along those same axes. The element finds its ends' motions by Newton's method from the released forces being zero and
+  condenses them out of its tangent, K − K_np K_pp⁻¹ K_pn. A load along the beam does work on its own ends too,
+  q·(L/2 (x₁ + x₂) + L²/12 (t₁ − t₂)) with t the ends' unit tangents (the cubic interpolation's consistent loads at
+  rest; Przemieniecki 1968, ch. 5), so a pinned beam bends between its joints. The bending between its two
+  nodes counts in its length, so an axial force stiffens or softens it as a beam-column: a tie of one element is stable
+  at any tension, and a strut pinned at both ends buckles at 12 E I/L², 22 % above Euler's load (within 1 % with two
+  elements). That, or an end that swings a third of a turn from its joint, cuts the increment back; shorter elements
+  follow the first.
 
 ![Beam local axes from the orientation vector](../../media/manual/elements-3.svg)
 
