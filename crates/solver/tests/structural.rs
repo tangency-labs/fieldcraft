@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Direction, Distribution, Elastic, ElementFace, ElementKind, Formulation, Load, Material, Model,
-    PointMass, Procedure, Section, SectionKind, Set, Spring, Step, Target,
+    BeamProfile, BeamTheory, BoundaryCondition, Coupling, CouplingKind, Direction, Distribution, Dofs, Elastic, ElementFace, ElementKind,
+    Formulation, Load, Material, Model, PointMass, Procedure, ReferencePoint, Section, SectionKind, Set, Spring, Step, Target,
 };
 use fieldcraft_solver::{FrequencyOptions, Limits, MassKind, StaticResult, solve_buckle, solve_frequency, solve_static};
 
@@ -1362,4 +1362,27 @@ fn structural_models_that_cannot_be_solved_are_errors() {
     b.load("twist", Load::Moment { target: Target::Set("end".into()), vector: [1.0, 0.0, 0.0], distribution: Distribution::Total });
     let err = solve_static(&b.model, None, &Limits::default()).unwrap_err();
     assert!(err.to_string().contains("rotations"), "{err}");
+}
+
+/// A strip of shells held at a reference point at one end and bent by a moment on one at the other: no force is
+/// applied or carried, and what rounding leaves is no imbalance.
+#[test]
+fn moments_alone_leave_no_imbalance() {
+    let mut b = Build::new(Elastic::Isotropic { young: 210e9, poisson: 0.3 }, 7850.0, Procedure::Static {});
+    let strip = b.surface([7, 3], ElementKind::Quad4, 1, |r, s| [0.61 * r + 0.13 * s, 0.2 * s, 0.17 * r]);
+    b.section("strip", strip, SectionKind::Shell { thickness: 0.005, offset: 0.0, points: 5 });
+    for (name, xyz, z) in [("A", [0.065, 0.1, 0.0], 0.0), ("B", [0.675, 0.1, 0.17], 0.17)] {
+        let nodes = b.nodes_where(|x| x[2] == z);
+        b.model.add_set(name, Set { nodes, ..Set::default() }).unwrap();
+        b.model.add_reference_point(name, ReferencePoint { xyz, label: 0 }).unwrap();
+        b.model
+            .add_coupling(name, Coupling { reference_point: name.into(), set: name.into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() })
+            .unwrap();
+    }
+    b.model.add_boundary_condition("hold", BoundaryCondition::Fixed { target: Target::ReferencePoint("A".into()) }).unwrap();
+    b.model.set_boundary_condition_active("Step", "hold", true).unwrap();
+    b.load("bend", Load::Moment { target: Target::ReferencePoint("B".into()), vector: [30.0, 100.0, 7.0], distribution: Distribution::Total });
+    let r = b.solve();
+    assert!(r.von_mises.iter().any(|v| *v > 1e6), "{:?}", r.von_mises); // unit-factors: a stress of a megapascal
+    assert!(!r.warnings.iter().any(|w| w.contains("loads and reactions differ")), "{:?}", r.warnings);
 }

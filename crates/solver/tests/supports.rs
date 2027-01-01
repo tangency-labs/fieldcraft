@@ -9,8 +9,11 @@ mod common;
 use std::f64::consts::FRAC_PI_2;
 
 use common::*;
-use fieldcraft_model::{BoundaryCondition, Coupling, CouplingKind, Distribution, Dofs, ElementKind, Load, Procedure, ReferencePoint, Set, Target};
-use fieldcraft_solver::{Limits, StaticResult, solve_static};
+use fieldcraft_model::{
+    BoundaryCondition, Coupling, CouplingKind, Distribution, Dofs, ElementKind, Load, NonlinearStatic, Procedure, ReferencePoint, Set, Target,
+    Tolerances,
+};
+use fieldcraft_solver::{Limits, StaticResult, solve_nonlinear, solve_static};
 
 fn solve(g: &Grid) -> StaticResult {
     solve_static(&g.model, Some("Step"), &Limits::default()).unwrap()
@@ -416,4 +419,90 @@ fn a_remote_point_coupled_to_a_frictionless_base_reports_its_load_as_a_reaction(
     assert!(at_point < 1e-12, "{:?} vs {want:?}", point.reaction);
     assert!(point.displacement.iter().all(|x| x.abs() < 1e-15), "{:?}", point.displacement);
     assert!(!r.warnings.iter().any(|w| w.contains("loads and reactions differ")), "{:?}", r.warnings);
+}
+
+/// A block pressed on both ends with equal pressures and held only against rigid motion (three
+/// corners): the loads cancel and the supports carry nothing, so the totals are rounding. That is
+/// no imbalance, while the forces at the nodes set the scale: linear and nonlinear steps alike.
+#[test]
+fn loads_that_cancel_are_no_imbalance() {
+    let size = [100.0, 60.0, 37.0];
+    let pressed = |kind, procedure| {
+        let mut g = grid([7, 5, 3], kind, |q| [size[0] * q[0], size[1] * q[1], size[2] * q[2]]);
+        g.define(iso(210_000.0, 0.3), None, full(), procedure);
+        let corners: [(&str, [f64; 3], [Option<f64>; 6]); 3] = [
+            ("a", [0.0, 0.0, 0.0], [Some(0.0), Some(0.0), Some(0.0), None, None, None]),
+            ("b", [1.0, 0.0, 0.0], [None, Some(0.0), Some(0.0), None, None, None]),
+            ("c", [0.0, 1.0, 0.0], [None, None, Some(0.0), None, None, None]),
+        ];
+        for (name, at, values) in corners {
+            g.node_set(name, |q| (0..3).all(|k| near(q[k], at[k])));
+            g.bc(name, BoundaryCondition::Displacement { target: set(name), values });
+        }
+        for (name, x) in [("left", 0.0), ("right", 1.0)] {
+            g.face_set(name, |q| near(q[0], x));
+            g.load(name, Load::Pressure { set: name.into(), magnitude: 100.0 });
+        }
+        g
+    };
+    let check = |r: &StaticResult, what: &str| {
+        assert!((largest(&r.stress) - 100.0).abs() < 1e-3, "{what}: {}", largest(&r.stress));
+        assert!(!r.warnings.iter().any(|w| w.contains("loads and reactions differ")), "{what}: {:?}", r.warnings);
+    };
+    for kind in [ElementKind::Hex8, ElementKind::Hex20, ElementKind::Tet4, ElementKind::Tet10] {
+        check(&solve(&pressed(kind, Procedure::Static {})), &format!("{kind:?}"));
+    }
+    let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+    let g = pressed(ElementKind::Hex8, Procedure::NonlinearStatic(small));
+    check(&solve_nonlinear(&g.model, None, &Limits::default()).unwrap(), "nonlinear step");
+}
+
+/// A cantilever pushed and let go again within one step, clamped at its nodes and held at a reference point: at
+/// its end neither loads nor reactions are left but rounding, which is no imbalance beside what the support
+/// carried on the way.
+#[test]
+fn a_load_taken_off_again_leaves_no_imbalance() {
+    for at_a_point in [false, true] {
+        let mut g = grid([10, 1, 1], ElementKind::Hex8, |q| [100.0 * q[0], 10.0 * q[1], 10.0 * q[2]]);
+        let load_path = Some(vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]);
+        let step = NonlinearStatic { load_path, initial_increment: 0.25, max_increment: 0.25, ..NonlinearStatic::default() };
+        g.define(iso(210_000.0, 0.3), None, full(), Procedure::NonlinearStatic(step));
+        if at_a_point {
+            g.couple_faces("Root", [0.0, 5.0, 5.0], CouplingKind::Kinematic, &[1, 2, 3, 4, 5, 6], |q| near(q[0], 0.0));
+            g.bc("root", BoundaryCondition::Fixed { target: Target::ReferencePoint("Root".into()) });
+        } else {
+            g.fixed("root", |q| near(q[0], 0.0));
+        }
+        g.face_set("tip", |q| near(q[0], 1.0));
+        g.load("down", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -1000.0], distribution: Distribution::default() });
+        let r = solve_nonlinear(&g.model, None, &Limits::default()).unwrap();
+        assert!(
+            largest(&[r.applied_total]) < 1e-9 && largest(&[r.reaction_total]) < 1e-2,
+            "applied {:?}, reactions {:?}",
+            r.applied_total,
+            r.reaction_total
+        );
+        assert!(!r.warnings.iter().any(|w| w.contains("loads and reactions differ")), "{at_a_point}: {:?}", r.warnings);
+    }
+}
+
+/// Loads that cancel do not hide a step that is out of balance: a cantilever pushed down at its
+/// tip and up as hard half way along it, taken in one increment with tolerances so loose that it stops
+/// before equilibrium, is reported, its imbalance far above rounding.
+#[test]
+fn an_imbalance_under_loads_that_cancel_is_reported() {
+    let mut g = grid([10, 1, 1], ElementKind::Hex8, |q| [100.0 * q[0], 10.0 * q[1], 10.0 * q[2]]);
+    let tolerances = Tolerances { force: 0.3, displacement: 0.9, energy: 0.9 };
+    let step = NonlinearStatic { initial_increment: 1.0, tolerances, ..NonlinearStatic::default() };
+    g.define(iso(210_000.0, 0.3), None, full(), Procedure::NonlinearStatic(step));
+    g.fixed("root", |q| near(q[0], 0.0));
+    g.face_set("tip", |q| near(q[0], 1.0));
+    g.node_set("middle", |q| near(q[0], 0.5) && near(q[1], 0.0) && near(q[2], 0.0));
+    for (name, set, z) in [("down", "tip", -20_000.0), ("up", "middle", 20_000.0)] {
+        g.load(name, Load::Force { target: Target::Set(set.into()), vector: [0.0, 0.0, z], distribution: Distribution::default() });
+    }
+    let r = solve_nonlinear(&g.model, None, &Limits::default()).unwrap();
+    let left = (0..3).map(|k| (r.applied_total[k] + r.reaction_total[k]).abs()).fold(0.0, f64::max);
+    assert!(largest(&[r.applied_total]) < 1e-6 && left > 0.1, "applied {:?}, reactions {:?}", r.applied_total, r.reaction_total);
+    assert!(r.warnings.iter().any(|w| w.contains("loads and reactions differ")), "{left}: {:?}", r.warnings);
 }

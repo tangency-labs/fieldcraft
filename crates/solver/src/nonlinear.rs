@@ -2392,13 +2392,21 @@ fn finish(
     let reactions = problem.couplings.reactions(couplings, red, &out_of_balance);
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
+    let (mut largest_load, mut largest_moment) = (0.0f64, 0.0f64);
     for (dof, (fv, rv)) in e.external.iter().zip(&reactions).enumerate() {
         let Some(d) = mesh.kind(dof).and_then(DofKind::direction) else { continue };
         if let (Some(a), Some(r)) = (applied_total.get_mut(d), reaction_total.get_mut(d)) {
             *a += fv;
             *r += rv;
         }
+        if mesh.balances(d) {
+            largest_load = largest_load.max(fv.abs());
+        } else if d > 2 {
+            largest_moment = largest_moment.max(fv.abs()).max(rv.abs());
+        }
     }
+    // Moments alone, as at the end of a pipe, leave only rounding for the forces.
+    largest_load = largest_load.max(mesh.force_of_moment(largest_moment));
     // What is left of the reaction of a support the step released still acts on the free
     // equations (not as a load of the step: it is not carried into the next step).
     for (eq, release) in problem.released_free.iter().enumerate() {
@@ -2416,9 +2424,17 @@ fn finish(
         .collect();
     let State { elements, stress, plastic_strain } = stresses(mesh, problem, &u, &displacement, lambda, committed)?;
     let von_mises = stress.iter().map(von_mises).collect();
-    let scale = crate::system::balance_scale(&applied_total, &reaction_total, &reaction);
+    let in_balance = |v: &[f64; 3]| -> [f64; 3] { std::array::from_fn(|d| if mesh.balances(d) { v[d] } else { 0.0 }) };
+    let in_balance_reaction: Vec<_> = reaction.iter().map(in_balance).collect();
+    // A step that takes its load off again ends with rounding for loads and for reactions: what the supports
+    // carried on the way is its scale. So the end of any step whose load falls is judged by the largest load it
+    // had: its rounding comes from there.
+    let at_nodes = history.frames.iter().flat_map(|f| &f.reaction).map(|(_, r)| *r);
+    let at_points = history.frames.iter().flat_map(|f| &f.reference_points).map(|p| [p.reaction[0], p.reaction[1], p.reaction[2]]);
+    let carried = at_nodes.chain(at_points).flat_map(|r| in_balance(&r)).fold(largest_load, |m, v| m.max(v.abs()));
+    let scale = crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &in_balance_reaction, carried);
     let ground = mesh.discrete.ground_force(&u, mesh);
-    let imbalance = (0..3).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
+    let imbalance = (0..3).filter(|d| mesh.balances(*d)).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
     if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
         warnings.push(format!("loads and reactions differ by {imbalance:.3e} (relative {:.1e})", imbalance / scale));
     }

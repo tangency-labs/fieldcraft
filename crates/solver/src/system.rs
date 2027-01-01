@@ -614,6 +614,25 @@ pub struct Mesh {
 }
 
 impl Mesh {
+    /// Whether the forces along global axis `d` balance as a sum (3 and up are moments, which are
+    /// not compared). Of a body of revolution only
+    /// those along its axis (Y) do: hoop stress carries what the radial supports do not, and hoop
+    /// forces balance as torques about the axis.
+    pub(crate) fn balances(&self, d: usize) -> bool {
+        d < 3 && (d == 1 || self.theory != Some(Theory::Axisymmetric))
+    }
+
+    /// The force that a moment `m` at a node stands for in the balance: over the model's whole size, the longest
+    /// lever there is in it, so the smallest force and the strictest check.
+    pub(crate) fn force_of_moment(&self, m: f64) -> f64 {
+        let extent = |d: usize| {
+            let (lo, hi) = self.xyz.iter().filter_map(|x| x.get(d)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+            hi - lo
+        };
+        let size = (0..3).map(|d| extent(d).powi(2)).sum::<f64>().sqrt();
+        if size > 0.0 && size.is_finite() { m.abs() / size } else { 0.0 }
+    }
+
     pub fn node(&self, label: u32) -> Option<usize> {
         self.labels.binary_search(&label).ok()
     }
@@ -963,9 +982,10 @@ impl Mesh {
 pub const BALANCE_TOLERANCE: f64 = 1e-6; // unit-factors: relative to the balance's scale
 
 /// The scale of the loads-and-reactions balance check: the largest load or reaction, nodal ones
-/// too, since reactions that cancel out (a part squeezed between held faces) still set it.
-pub(crate) fn balance_scale(applied: &[f64; 3], total: &[f64; 3], reaction: &[[f64; 3]]) -> f64 {
-    let largest = reaction.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+/// too (`load` is the largest nodal load), since reactions that cancel out (a part squeezed
+/// between held faces) and loads that do (a part pressed on both ends, a heated one) still set it.
+pub(crate) fn balance_scale(applied: &[f64; 3], total: &[f64; 3], reaction: &[[f64; 3]], load: f64) -> f64 {
+    let largest = reaction.iter().flatten().fold(load, |m, v| m.max(v.abs()));
     applied.iter().chain(total).fold(largest, |m, v| m.max(v.abs()))
 }
 

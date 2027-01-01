@@ -690,13 +690,21 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     };
     let (reaction, reaction_moment, point_reaction) = split(&reactions, mesh);
     let (mut applied_total, mut reaction_total) = ([0.0; 3], [0.0; 3]);
+    let (mut largest_load, mut largest_moment) = (0.0f64, 0.0f64);
     for (dof, (fv, rv)) in f.iter().zip(&reactions).enumerate() {
         let Some(d) = mesh.kind(dof).and_then(DofKind::direction) else { continue };
         if let (Some(a), Some(r)) = (applied_total.get_mut(d), reaction_total.get_mut(d)) {
             *a += fv;
             *r += rv;
         }
+        if mesh.balances(d) {
+            largest_load = largest_load.max(fv.abs());
+        } else if d > 2 {
+            largest_moment = largest_moment.max(fv.abs()).max(rv.abs());
+        }
     }
+    // Moments alone, as at the end of a pipe, leave only rounding for the forces.
+    largest_load = largest_load.max(mesh.force_of_moment(largest_moment));
     let reference_points = mesh
         .points
         .iter()
@@ -802,27 +810,25 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     }
     let stress: Vec<[f64; 6]> = sum.iter().zip(&count).map(|(s, c)| s.map(|v| if *c > 0 { v / f64::from(*c) } else { 0.0 })).collect();
     let von_mises = stress.iter().map(von_mises).collect();
-    // With twist the hoop forces (Z) balance as torques about the axis, r F_θ, not as sums.
-    let directions = if mesh.twist { 2 } else { 3 };
-    let in_balance = |v: &[f64; 3]| if mesh.twist { [v[0], v[1], 0.0] } else { *v };
-    let scale =
-        crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &reaction.iter().map(in_balance).collect::<Vec<_>>());
+    let in_balance = |v: &[f64; 3]| -> [f64; 3] { std::array::from_fn(|d| if mesh.balances(d) { v[d] } else { 0.0 }) };
+    let in_balance_reaction: Vec<_> = reaction.iter().map(in_balance).collect();
+    let scale = crate::system::balance_scale(&in_balance(&applied_total), &in_balance(&reaction_total), &in_balance_reaction, largest_load);
     let ground = mesh.discrete.ground_force(&u, mesh);
-    let imbalance = (0..directions).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
+    let imbalance = (0..3).filter(|d| mesh.balances(*d)).map(|c| (applied_total[c] + reaction_total[c] + ground[c]).abs()).fold(0.0, f64::max);
     if let Some(sector) = sector {
         warnings.extend(sector.imbalance(mesh, &f, &reactions));
     } else if scale > 0.0 && imbalance > crate::system::BALANCE_TOLERANCE * scale {
         warnings.push(format!("loads and reactions differ by {imbalance:.3e} (relative {:.1e})", imbalance / scale));
     }
     if mesh.twist {
-        // Applied and reaction torques, and the largest nodal one for the scale.
+        // Applied and reaction torques, and the largest nodal one of either for the scale.
         let (mut applied, mut reacted, mut largest) = (0.0, 0.0, 0.0f64);
         for (dof, (fv, rv)) in f.iter().zip(&reactions).enumerate() {
             let Some((slot, DofKind::Uz)) = mesh.layout.locate(dof) else { continue };
             let radius = mesh.xyz.get(slot).map_or(0.0, |p| p[0]);
             applied += radius * fv;
             reacted += radius * rv;
-            largest = largest.max((radius * rv).abs());
+            largest = largest.max((radius * rv).abs()).max((radius * fv).abs());
         }
         let scale = largest.max(applied.abs()).max(reacted.abs());
         let imbalance = (applied + reacted).abs();
