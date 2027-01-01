@@ -918,8 +918,8 @@ explicit, engine and io test suites hashed identically before and after.
 - Shells: tri3 and quad4 only (tri6 and quad8 shells are refused); flat facets (warped quadrilaterals
   tied to their mean plane by rigid links; a twisted thick shell is soft by (t τ)² / (6 (1 − ν) γ/G),
   see Shells); isotropic,
-  homogeneous sections; explicit dynamics supports isotropic linear-elastic shells (plasticity,
-  damage, erosion, hyperelasticity, orthotropic/composite layups, contact on shell faces, and
+  homogeneous sections; explicit dynamics supports isotropic elastic and J2 plastic shells, with
+  damage and erosion (hyperelasticity, orthotropic/composite layups and
   thermal strain are refused or warned as unsupported); buckling uses the initial-stress stiffness
   of the membrane forces only, nonlinear static refuses shells, no heat conduction.
 - Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; refused in

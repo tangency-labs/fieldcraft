@@ -125,16 +125,36 @@
 //! elements are built) or the analysis is refused with the node, the face and the depth, as the
 //! contact's `initial_penetration` says.
 //!
-//! **Erosion.** The faces of eroded elements leave the contact; the faces their removal exposes
-//! do not join it (eroding contact is later work).
+//! **Shells** touch with their sides, half the current thickness from the middle surface: each
+//! side is a face of its own, the shell's face moved along its normal (an offset section's sides
+//! follow the offset), and what presses on it goes to the shell's nodes. The moved face stays
+//! over its nodes along the shell's normal, so a normal force has no moment about them where the
+//! shell's normal is the main face's (the force then acts along the line through the nodes). Where
+//! the two normals differ, the normal force is transferred along the main face's normal without the
+//! moment of its lateral offset from the nodes: that moment is left out, and it vanishes where the
+//! normals agree. Friction acts on the nodes too, its arm of half a thickness left out. General contact takes both sides of
+//! every shell, a pair the sides its surfaces name. The two sides of one sheet never meet: those
+//! of an element, and of elements with a common node, by the rules above, and the others because
+//! a side lies a whole thickness behind the other, past the depth limit of half of one. A node's
+//! stiffness counts the area of both sides, which can be pressed at once, and it rubs on each
+//! separately.
+//!
+//! **Erosion.** The faces of eroded elements leave the contact, and the faces of the living solids
+//! behind them join the surfaces that held a face of an eroded element (eroding contact: T.
+//! Belytschko, J. I. Lin, *A three-dimensional impact-penetration algorithm with erosion*, Int.
+//! J. Impact Eng. 5:111–127, 1987), so what breaks through one layer meets the next.
+//! An element that failed inside the body before the surface got there is passed through when it
+//! does; general contact on the whole model takes the walls of such a cavity at once. The nodes
+//! that stay in a surface keep their friction state, and the penalty is worked out again for the
+//! faces and the increment that are left.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use fieldcraft_fem::contact::{Aabb, Grid, Projection, bounds, closest_point};
 use fieldcraft_fem::frame::{cross, dot, norm, sub};
-use fieldcraft_model::{Contact, ContactSurfaces, ElementFace, ElementKind, Friction, InitialPenetration, Model, Resolved};
+use fieldcraft_model::{Contact, ContactSurfaces, ElementFace, ElementKind, Friction, InitialPenetration, Model, Resolved, SectionKind};
 use serde::Serialize;
 
 use crate::elements::State;
@@ -156,6 +176,8 @@ pub const FACING: f64 = 0.1;
 /// A node behind a face by less than this fraction of the coordinates' size is touching it:
 /// coordinates are exact to a few units in the last place.
 const ROUND_OFF: f64 = 1e-9; // unit-factors: relative to the coordinates' size
+/// The rounds of moves one contact pass may take before its penetration is refused (a bound on the iteration).
+const ADJUST_ROUNDS: usize = 8;
 
 /// Faces per parallel integration / depth task.
 const BLOCK: usize = 64;
@@ -174,6 +196,10 @@ const TRIANGLE_RULE: [([f64; 2], f64); 3] =
 
 type Vec3 = [f64; 3];
 
+/// The thickness of each shell element, by label, and its offset (the reference surface's place
+/// from the middle along the element's normal, over the thickness).
+type Shells = BTreeMap<u32, (f64, f64)>;
+
 /// A face of a contact surface.
 #[derive(Debug, Clone)]
 pub struct Face {
@@ -191,11 +217,141 @@ pub struct Face {
     /// element's thickness under the face, undeformed (the initial-penetration check; during the
     /// analysis no more than that fraction of its current thickness, `Surface::fill_face_info`).
     pub depth: f64,
+    /// For a face of a shell: its side.
+    pub side: Option<ShellSide>,
+}
+
+/// One side of a shell: the surface half a thickness from its middle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShellSide {
+    /// Undeformed thickness.
+    pub thickness: f64,
+    /// How far the side lies from the nodes along its outward normal, over the thickness.
+    pub reach: f64,
 }
 
 impl Face {
+    /// Face `f` of the element at `index` with nodes `owner`, its corners `corners`.
+    fn new(kind: ElementKind, f: ElementFace, index: usize, corners: &[usize], owner: Vec<usize>, side: Option<ShellSide>, xyz: &[Vec3]) -> Face {
+        let mut x = [[0.0; 3]; 4];
+        let x_len = corners.len().min(4);
+        for (slot, &n) in x.iter_mut().zip(corners) {
+            *slot = xyz.get(n).copied().unwrap_or_default();
+        }
+        let x_slice = x.get(..x_len).unwrap_or_default();
+        let mut ex = [[0.0; 3]; 8];
+        let ex_len = if owner.len() <= 8 { owner.len() } else { 0 };
+        for (slot, &n) in ex.iter_mut().zip(owner.iter().take(ex_len)) {
+            *slot = xyz.get(n).copied().unwrap_or_default();
+        }
+        let ex_slice = ex.get(..ex_len).unwrap_or_default();
+        let area = norm(area_vector(x_slice));
+        // Thickness V/A; a face of no area or an element of no volume falls back on its size.
+        let thickness = match side {
+            Some(s) => s.thickness,
+            None => volume(kind, ex_slice).filter(|v| *v > 0.0 && area > 0.0).map_or(size(x_slice), |v| v / area),
+        };
+        let mut nodes = [usize::MAX; 4];
+        for (slot, n) in nodes.iter_mut().zip(corners) {
+            *slot = *n;
+        }
+        Face { nodes, count: corners.len(), element: f.element, index, face: f.face, owner, depth: DEPTH_FRACTION * thickness, side }
+    }
+
+    /// The distance of the face from its nodes along its outward normal when a shell's thickness
+    /// is `thickness` (0 on a solid).
+    fn outward(&self, thickness: f64) -> f64 {
+        self.side.map_or(0.0, |s| s.reach * thickness)
+    }
+
+    /// The undeformed thickness of a shell (0 on a solid).
+    fn rest_thickness(&self) -> f64 {
+        self.side.map_or(0.0, |s| s.thickness)
+    }
+
+    /// Tells the entries of a node's faces apart in a surface: 0 for solids, the side's face
+    /// number for shells (a sheet pressed from both sides rubs on both).
+    fn key(&self) -> u8 {
+        if self.side.is_some() { self.face } else { 0 }
+    }
+
     fn corners(&self) -> &[usize] {
         self.nodes.get(..self.count).unwrap_or_default()
+    }
+}
+
+/// A solid element beside one that can erode.
+#[derive(Debug, Clone)]
+struct Solid {
+    label: u32,
+    kind: ElementKind,
+    nodes: Vec<usize>,
+}
+
+/// The solids around the elements that can erode: what their removal exposes.
+#[derive(Debug, Clone, Default)]
+struct Solids {
+    /// By position in [`crate::system::System::elements`].
+    around: BTreeMap<usize, Solid>,
+    /// Per element that can erode, the faces of its neighbours that lie on its own: the
+    /// neighbour's position and its face number.
+    across: BTreeMap<usize, Vec<(usize, u8)>>,
+}
+
+impl Solids {
+    /// The neighbours of the solids whose material has damage or an erosion strain.
+    fn new(model: &Model, resolved: &Resolved, node: &impl Fn(u32) -> Option<usize>, element: &impl Fn(u32) -> Option<usize>) -> Solids {
+        let mut erodible: BTreeSet<u32> = BTreeSet::new();
+        for section in model.sections().values() {
+            let fails = model.material(&section.material).is_some_and(|m| m.plastic.is_some() && (m.erosion.is_some() || m.damage.is_some()));
+            if fails && let Some(set) = resolved.sets.get(&section.set) {
+                erodible.extend(&set.elements);
+            }
+        }
+        let mut out = Solids::default();
+        if erodible.is_empty() {
+            return out;
+        }
+        // Two elements share a face when its corners are the same.
+        let mut sides: Vec<([u32; 4], u32, u8)> = Vec::new();
+        for (label, e) in model.elements() {
+            if !matches!(e.kind, ElementKind::Hex8 | ElementKind::Tet4) {
+                continue;
+            }
+            for (i, local) in e.kind.faces().iter().enumerate() {
+                let mut key = [u32::MAX; 4];
+                for (slot, n) in key.iter_mut().zip(*local) {
+                    *slot = e.nodes.get(*n).copied().unwrap_or(u32::MAX);
+                }
+                key.sort_unstable();
+                sides.push((key, *label, i as u8 + 1));
+            }
+        }
+        sides.sort_unstable();
+        for run in sides.chunk_by(|a, b| a.0 == b.0) {
+            let [a, b] = run else { continue };
+            for ((_, gone, _), (_, behind, face)) in [(a, b), (b, a)] {
+                let (Some(i), Some(j), Some(e)) = (element(*gone), element(*behind), model.element(*behind)) else { continue };
+                if !erodible.contains(gone) {
+                    continue;
+                }
+                out.across.entry(i).or_default().push((j, *face));
+                out.around.entry(j).or_insert_with(|| Solid {
+                    label: *behind,
+                    kind: e.kind,
+                    nodes: e.nodes.iter().filter_map(|l| node(*l)).collect(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Face `face` of the element at `index`.
+    fn face(&self, index: usize, face: u8, xyz: &[Vec3]) -> Option<Face> {
+        let solid = self.around.get(&index)?;
+        let local = solid.kind.faces().get(usize::from(face).checked_sub(1)?)?;
+        let corners: Vec<usize> = local.iter().filter_map(|k| solid.nodes.get(*k).copied()).collect();
+        Some(Face::new(solid.kind, ElementFace { element: solid.label, face }, index, &corners, solid.nodes.clone(), None, xyz))
     }
 }
 
@@ -207,13 +363,29 @@ struct FacePositions {
 }
 
 impl FacePositions {
-    fn from_face(face: &Face, xyz: &[Vec3], u: &[f64], node_offset: &[usize]) -> FacePositions {
+    /// The corners at displacements `u`, a shell's moved out to its side at thickness `thickness`.
+    fn from_face(face: &Face, xyz: &[Vec3], u: &[f64], node_offset: &[usize], thickness: f64) -> FacePositions {
         let mut nodes = [[0.0; 3]; 4];
         let corners = face.corners();
         for (slot, &n) in nodes.iter_mut().zip(corners) {
             *slot = position(xyz, u, node_offset, n);
         }
-        FacePositions { nodes, count: corners.len() }
+        let count = corners.len();
+        if face.side.is_some()
+            && let Some(x) = nodes.get_mut(..count)
+        {
+            let area = area_vector(x);
+            let length = norm(area);
+            if length > 0.0 {
+                let out = area.map(|a| a / length * face.outward(thickness));
+                for corner in x {
+                    for (c, o) in corner.iter_mut().zip(out) {
+                        *c += o;
+                    }
+                }
+            }
+        }
+        FacePositions { nodes, count }
     }
 
     fn as_slice(&self) -> &[Vec3] {
@@ -280,8 +452,14 @@ impl OppositeNodes {
 #[derive(Debug, Clone, Default)]
 pub struct Surface {
     pub faces: Vec<Face>,
-    /// Its nodes, sorted (system indices).
+    /// Its nodes, sorted (system indices); a node of a shell once per side in the surface.
     pub nodes: Vec<usize>,
+    /// Per node, which of its faces the entry is for ([`Face::key`]).
+    keys: Vec<u8>,
+    /// Whether the surface is the whole outside of the model, cavities included.
+    whole: bool,
+    /// Eroded elements whose neighbours' faces have joined the surface.
+    gone: BTreeSet<usize>,
     /// Per node (in `nodes` order), the faces that hold it.
     node_faces: Vec<Vec<usize>>,
     /// Per node, the area of the surface that bounds its contact stiffness (undeformed; see
@@ -338,6 +516,7 @@ pub struct Interface {
     pub adjusted: Vec<Adjustment>,
     /// min over the contact's nodes of mass / area, once the masses are known.
     mass_per_area: Option<f64>,
+    solids: Arc<Solids>,
     scratch: Scratch,
 }
 
@@ -471,22 +650,33 @@ fn add_force(force: &mut [f64], node_offset: &[usize], node: usize, v: &[f64; 3]
 
 impl Surface {
     /// The surface of element faces `faces`, its nodes, their faces and areas. `node` and
-    /// `element` give a label's index among the analysed nodes and elements.
+    /// `element` give a label's index among the analysed nodes and elements; `shells` holds the
+    /// thickness and offset of the shell elements.
     fn new(
         model: &Model,
+        shells: &Shells,
         faces: &[ElementFace],
         xyz: &[Vec3],
         node: &impl Fn(u32) -> Option<usize>,
         element: &impl Fn(u32) -> Option<usize>,
     ) -> Result<Surface> {
-        let mut out = Surface::default();
-        let mut owner_map: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut out = Vec::with_capacity(faces.len());
         for f in faces {
             let at = |what: &str| invalid(format!("element {} face {}: {what}", f.element, f.face));
             let el = model.element(f.element).ok_or_else(|| at("the element is missing"))?;
-            if !matches!(el.kind, ElementKind::Hex8 | ElementKind::Tet4) {
+            // Face 1 is the side of the element's normal, which the offset (the reference
+            // surface's place from the middle, over the thickness) is measured along.
+            let side = shells
+                .get(&f.element)
+                .map(|&(thickness, offset)| ShellSide { thickness, reach: if f.face == 1 { 0.5 - offset } else { 0.5 + offset } });
+            let taken = match el.kind {
+                ElementKind::Hex8 | ElementKind::Tet4 => true,
+                ElementKind::Tri3 | ElementKind::Quad4 => side.is_some(),
+                _ => false,
+            };
+            if !taken {
                 return Err(Error::NotSupported(format!(
-                    "contact on the faces of {} elements (element {}); explicit contact acts on hex8 and tet4 faces",
+                    "contact on the faces of {} elements (element {}); explicit contact acts on hex8 and tet4 faces and on tri3 and quad4 shells",
                     el.kind.name(),
                     f.element
                 )));
@@ -495,38 +685,31 @@ impl Surface {
             let corners: Vec<usize> = labels.iter().map(|l| node(*l).ok_or_else(|| at("a node is not analysed"))).collect::<Result<_>>()?;
             let owner: Vec<usize> = el.nodes.iter().filter_map(|l| node(*l)).collect();
             let index = element(f.element).ok_or_else(|| at("the element is not analysed"))?;
-            let mut x = [[0.0; 3]; 4];
-            let x_len = corners.len().min(4);
-            for (slot, &n) in x.iter_mut().zip(&corners) {
-                *slot = xyz.get(n).copied().unwrap_or_default();
-            }
-            let x_slice = x.get(..x_len).unwrap_or_default();
-            let mut ex = [[0.0; 3]; 8];
-            let ex_len = if owner.len() <= 8 { owner.len() } else { 0 };
-            for (slot, &n) in ex.iter_mut().zip(owner.iter().take(ex_len)) {
-                *slot = xyz.get(n).copied().unwrap_or_default();
-            }
-            let ex_slice = ex.get(..ex_len).unwrap_or_default();
-            let area = norm(area_vector(x_slice));
-            // Thickness V/A; a face of no area or an element of no volume falls back on its size.
-            let thickness = volume(el.kind, ex_slice).filter(|v| *v > 0.0 && area > 0.0).map_or(size(x_slice), |v| v / area);
-            let mut nodes = [usize::MAX; 4];
-            for (slot, n) in nodes.iter_mut().zip(&corners) {
-                *slot = *n;
-            }
-            let face = Face { nodes, count: corners.len(), element: f.element, index, face: f.face, owner, depth: DEPTH_FRACTION * thickness };
-            let owner_slot = *owner_map.entry(index).or_insert_with(|| {
+            out.push(Face::new(el.kind, *f, index, &corners, owner, side, xyz));
+        }
+        Ok(Surface::build(out, xyz))
+    }
+
+    /// The surface of `faces`: its nodes, their faces and areas.
+    fn build(faces: Vec<Face>, xyz: &[Vec3]) -> Surface {
+        let mut out = Surface::default();
+        let mut owner_map: BTreeMap<usize, usize> = BTreeMap::new();
+        for face in &faces {
+            let owner_slot = *owner_map.entry(face.index).or_insert_with(|| {
                 let slot = out.owners.len();
-                out.owners.push(OwnerNodes::from_slice(&face.owner));
+                // A shell has a thickness, not a volume to measure one from.
+                out.owners.push(OwnerNodes::from_slice(if face.side.is_some() { &[] } else { &face.owner }));
                 slot
             });
             out.face_owner.push(owner_slot);
-            out.opposites.push(OppositeNodes::from_face(&face));
-            out.faces.push(face);
+            out.opposites.push(OppositeNodes::from_face(face));
         }
-        out.nodes = out.faces.iter().flat_map(|f| f.corners().iter().copied()).collect();
-        out.nodes.sort_unstable();
-        out.nodes.dedup();
+        out.faces = faces;
+        let mut entries: Vec<(usize, u8)> = out.faces.iter().flat_map(|f| f.corners().iter().map(move |n| (*n, f.key()))).collect();
+        entries.sort_unstable();
+        entries.dedup();
+        out.nodes = entries.iter().map(|(n, _)| *n).collect();
+        out.keys = entries.iter().map(|(_, k)| *k).collect();
         out.node_faces = vec![Vec::new(); out.nodes.len()];
         out.face_local_nodes = Vec::with_capacity(out.faces.len());
         // Per node and direction, Σ_f A_f |n_f,d| / count, and the largest Σ_d |n_d| of its faces.
@@ -544,7 +727,7 @@ impl Surface {
             let kappa = if l > 0.0 { a.iter().map(|c| c.abs()).sum::<f64>() / l } else { 1.0 };
             let mut local = [usize::MAX; 4];
             for (slot, n) in local.iter_mut().zip(corners) {
-                if let Ok(k) = out.nodes.binary_search(n) {
+                if let Ok(k) = entries.binary_search(&(*n, f.key())) {
                     *slot = k;
                     if let Some(list) = out.node_faces.get_mut(k) {
                         list.push(i);
@@ -560,26 +743,67 @@ impl Surface {
             out.face_local_nodes.push(local);
         }
         out.area = directional.iter().zip(&spread).map(|(d, s)| s * d.iter().copied().fold(0.0, f64::max)).collect();
-        Ok(out)
+        out
     }
 
-    /// Fill `out` with the faces' corner positions at displacements `u`.
-    fn fill_positions(&self, xyz: &[Vec3], u: &[f64], node_offset: &[usize], out: &mut Vec<FacePositions>) {
+    /// Whether elements eroded since the last call (`eroded`) change the surface: their faces
+    /// leave it, and the faces of the living solids behind them join it. An element that eroded
+    /// inside the body earlier is walked through when the surface reaches it.
+    fn expose(&mut self, eroded: &[usize], failed: &impl Fn(usize) -> bool, solids: &Solids, xyz: &[Vec3]) -> bool {
+        let held: BTreeSet<usize> = self.faces.iter().map(|f| f.index).collect();
+        let mut reached: Vec<usize> = eroded.iter().copied().filter(|i| held.contains(i) || (self.whole && solids.across.contains_key(i))).collect();
+        if reached.is_empty() {
+            return false;
+        }
+        let mut joining: BTreeSet<(usize, u8)> = BTreeSet::new();
+        // Each element is walked through once.
+        while let Some(i) = reached.pop() {
+            if !self.gone.insert(i) {
+                continue;
+            }
+            for &(behind, face) in solids.across.get(&i).map(Vec::as_slice).unwrap_or_default() {
+                if failed(behind) {
+                    reached.push(behind);
+                } else {
+                    joining.insert((behind, face));
+                }
+            }
+        }
+        let mut faces = std::mem::take(&mut self.faces);
+        faces.retain(|f| !failed(f.index));
+        // A face the surface already holds is not counted twice: it would push back twice as hard.
+        let held: BTreeSet<(usize, u8)> = faces.iter().map(|f| (f.index, f.face)).collect();
+        faces.extend(joining.into_iter().filter(|key| !held.contains(key)).filter_map(|(index, face)| solids.face(index, face, xyz)));
+        let (whole, gone) = (self.whole, std::mem::take(&mut self.gone));
+        *self = Surface { whole, gone, ..Surface::build(faces, xyz) };
+        true
+    }
+
+    /// Fill `out` with the faces' corner positions at displacements `u` and shell thicknesses
+    /// `thickness`.
+    fn fill_positions(
+        &self,
+        xyz: &[Vec3],
+        u: &[f64],
+        node_offset: &[usize],
+        thickness: &(impl Fn(&Face) -> f64 + Sync),
+        out: &mut Vec<FacePositions>,
+    ) {
         out.resize(self.faces.len(), FacePositions::default());
         fieldcraft_parallel::chunks_mut(out, POS_BLOCK, |b, chunk| {
             let base = b * POS_BLOCK;
             for (offset, slot) in chunk.iter_mut().enumerate() {
                 if let Some(f) = self.faces.get(base + offset) {
-                    *slot = FacePositions::from_face(f, xyz, u, node_offset);
+                    *slot = FacePositions::from_face(f, xyz, u, node_offset, thickness(f));
                 }
             }
         });
     }
 
-    /// The faces' corner positions at displacements `u`.
-    fn positions(&self, xyz: &[Vec3], u: &[f64], node_offset: &[usize]) -> Vec<FacePositions> {
+    /// The faces' corner positions before the analysis.
+    fn positions(&self, xyz: &[Vec3]) -> Vec<FacePositions> {
         let mut out = Vec::new();
-        self.fill_positions(xyz, u, node_offset, &mut out);
+        self.fill_positions(xyz, &[], &[], &Face::rest_thickness, &mut out);
         out
     }
 
@@ -600,6 +824,7 @@ impl Surface {
         node_offset: &[usize],
         positions: &[FacePositions],
         alive: &(impl Fn(&Face) -> bool + Sync),
+        thickness: &(impl Fn(&Face) -> f64 + Sync),
         volumes: &mut Vec<f64>,
         out: &mut Vec<FaceInfo>,
     ) {
@@ -635,7 +860,7 @@ impl Surface {
                     0.0
                 };
                 let average = vol / length;
-                let mut depth = f.depth;
+                let mut depth = if f.side.is_some() { DEPTH_FRACTION * thickness(f) } else { f.depth };
                 if average > 0.0 && average.is_finite() {
                     depth = depth.min(DEPTH_FRACTION * average);
                 }
@@ -1031,18 +1256,21 @@ fn integrate_face(
 impl Interface {
     /// The contact `name` of the model on the analysed nodes and elements: its surfaces, and the
     /// initial penetrations adjusted in `xyz` (or refused).
-    pub fn new(
+    #[allow(clippy::too_many_arguments)]
+    fn new(
         model: &Model,
         resolved: &Resolved,
         name: &str,
         contact: &Contact,
+        shells: &Shells,
+        solids: &Arc<Solids>,
         xyz: &mut [Vec3],
         labels: &[u32],
         elements: &[u32],
     ) -> Result<Interface> {
         if resolved.is_planar() {
             return Err(Error::NotSupported(format!(
-                "contact `{name}` on 2D continuum elements (explicit contact acts on 3D solid hex8 and tet4 faces so far)"
+                "contact `{name}` on 2D continuum elements (explicit contact acts on 3D solid hex8 and tet4 faces and on shells so far)"
             )));
         }
         let context = |e: Error| match e {
@@ -1054,16 +1282,23 @@ impl Interface {
         let faces_of = |set: &str| resolved.sets.get(set).map(|s| s.faces.clone()).unwrap_or_default();
         let (surfaces, passes) = match &contact.surfaces {
             ContactSurfaces::Pair { main, secondary } => {
-                let main = Surface::new(model, &faces_of(main), xyz, &node, &element).map_err(context)?;
-                let secondary = Surface::new(model, &faces_of(secondary), xyz, &node, &element).map_err(context)?;
+                let main = Surface::new(model, shells, &faces_of(main), xyz, &node, &element).map_err(context)?;
+                let secondary = Surface::new(model, shells, &faces_of(secondary), xyz, &node, &element).map_err(context)?;
                 (vec![main, secondary], vec![(1, 0), (0, 1)])
             }
             ContactSurfaces::General { surface } => {
-                let faces = match surface {
-                    Some(s) => faces_of(s),
-                    None => model.exterior_faces(),
+                // Both sides of every shell, whichever the surface names.
+                let both = |e: u32| [1, 2].map(|face| ElementFace { element: e, face });
+                let (sheets, mut faces): (BTreeSet<u32>, Vec<ElementFace>) = match surface {
+                    Some(s) => {
+                        let (sheets, faces): (Vec<ElementFace>, _) = faces_of(s).into_iter().partition(|f| shells.contains_key(&f.element));
+                        (sheets.iter().map(|f| f.element).collect(), faces)
+                    }
+                    None => (shells.keys().copied().collect(), model.exterior_faces()),
                 };
-                (vec![Surface::new(model, &faces, xyz, &node, &element).map_err(context)?], vec![(0, 0)])
+                faces.extend(sheets.into_iter().flat_map(both));
+                let skin = Surface::new(model, shells, &faces, xyz, &node, &element).map_err(context)?;
+                (vec![Surface { whole: surface.is_none(), ..skin }], vec![(0, 0)])
             }
         };
         let passes = passes
@@ -1078,6 +1313,7 @@ impl Interface {
             passes,
             adjusted: Vec::new(),
             mass_per_area: None,
+            solids: Arc::clone(solids),
             scratch: Scratch::default(),
         };
         interface.adjust(xyz, labels, contact.initial_penetration)?;
@@ -1086,45 +1322,78 @@ impl Interface {
 
     /// Move the nodes that start inside a face onto it, or refuse them.
     fn adjust(&mut self, xyz: &mut [Vec3], labels: &[u32], mode: InitialPenetration) -> Result<()> {
-        let zero: Vec<f64> = Vec::new();
         // The model's extent: the round-off of a coordinate is relative to the larger of it and
         // this (so the test reads the same in any unit of length).
         let extent = xyz.iter().flatten().fold(0.0f64, |m, c| m.max(c.abs()));
         for pass in &self.passes {
             let (Some(nodes), Some(faces)) = (self.surfaces.get(pass.secondary), self.surfaces.get(pass.main)) else { continue };
-            let positions = faces.positions(xyz, &zero, &[]);
             let undeformed: Vec<f64> = faces.faces.iter().map(|f| f.depth).collect();
-            let grid = grid(&positions, &undeformed);
-            let own = nodes.positions(xyz, &zero, &[]);
-            let normals = nodes.node_normals(&own);
-            // Each move is decided on the positions before any move of this pass.
-            let mut moves: Vec<(usize, Vec3, Adjustment)> = Vec::new();
-            for (i, &n) in nodes.nodes.iter().enumerate() {
-                let x = xyz.get(n).copied().unwrap_or_default();
-                let normal = normals.get(i).copied().unwrap_or_default();
-                let Some((c, q)) = inside(faces, &positions, &grid, n, x, normal) else { continue };
-                let Some(face) = faces.faces.get(c) else { continue };
-                // Coordinates are exact to a few units in the last place: a node a hair behind a
-                // face it was meshed on is touching, not inside.
-                let scale = x.iter().fold(extent, |m, c| m.max(c.abs()));
-                if -q.gap <= ROUND_OFF * scale {
-                    continue;
+            // A move turns the sides of the shells it touches, so the pass repeats on the new positions until no
+            // node moves. Penetration that remains after the last round is refused, not left in the model.
+            let mut settled = false;
+            for _ in 0..ADJUST_ROUNDS {
+                let positions = faces.positions(xyz);
+                let grid = grid(&positions, &undeformed);
+                let own = nodes.positions(xyz);
+                let normals = nodes.node_normals(&own);
+                // Each move is decided on the positions before any move of this round.
+                let mut moves: Vec<(usize, Vec3, Adjustment)> = Vec::new();
+                for (i, &n) in nodes.nodes.iter().enumerate() {
+                    let at = xyz.get(n).copied().unwrap_or_default();
+                    let node_normal = normals.get(i).copied().unwrap_or_default();
+                    // A shell's node touches with its side, not with itself: each shell attached to the node places
+                    // its own side (at its own thickness and side), and the deepest penetration is the one moved to.
+                    let mut deepest: Option<(f64, Vec3, Adjustment)> = None;
+                    for &f in nodes.node_faces.get(i).into_iter().flatten() {
+                        let (Some(face_of_node), Some(place)) = (nodes.faces.get(f), own.get(f)) else { continue };
+                        // At a crease each shell's side is off along that shell's own normal, as in the contact
+                        // itself, not along the node's mean one.
+                        let normal = if face_of_node.side.is_some() { area_vector(place.as_slice()) } else { node_normal };
+                        let length = norm(normal);
+                        let out = face_of_node.outward(face_of_node.rest_thickness());
+                        let to_side = if out != 0.0 && length > 0.0 { normal.map(|c| c / length * out) } else { [0.0; 3] };
+                        let x = [0, 1, 2].map(|k| at[k] + to_side[k]);
+                        let Some((c, q)) = inside(faces, &positions, &grid, n, x, normal) else { continue };
+                        let Some(face) = faces.faces.get(c) else { continue };
+                        // Coordinates are exact to a few units in the last place: a node a hair behind a
+                        // face it was meshed on is touching, not inside.
+                        let scale = x.iter().fold(extent, |m, c| m.max(c.abs()));
+                        if -q.gap <= ROUND_OFF * scale {
+                            continue;
+                        }
+                        let label = labels.get(n).copied().unwrap_or(0);
+                        if mode == InitialPenetration::Refuse {
+                            return Err(invalid(format!(
+                                "contact `{}`: node {label} starts {:.4e} inside face {} of element {} (move it out, or let the contact adjust it: initial_penetration \"adjust\")",
+                                self.name, -q.gap, face.face, face.element
+                            )));
+                        }
+                        let depth = -q.gap;
+                        if deepest.as_ref().is_none_or(|d| depth > d.0) {
+                            let adjustment = Adjustment { node: label, element: face.element, face: face.face, depth };
+                            deepest = Some((depth, sub(q.point, to_side), adjustment));
+                        }
+                    }
+                    if let Some((_, point, adjustment)) = deepest {
+                        moves.push((n, point, adjustment));
+                    }
                 }
-                let label = labels.get(n).copied().unwrap_or(0);
-                let adjustment = Adjustment { node: label, element: face.element, face: face.face, depth: -q.gap };
-                if mode == InitialPenetration::Refuse {
-                    return Err(invalid(format!(
-                        "contact `{}`: node {label} starts {:.4e} inside face {} of element {} (move it out, or let the contact adjust it: initial_penetration \"adjust\")",
-                        self.name, -q.gap, face.face, face.element
-                    )));
+                if moves.is_empty() {
+                    settled = true;
+                    break;
                 }
-                moves.push((n, q.point, adjustment));
+                for (n, point, a) in moves {
+                    if let Some(x) = xyz.get_mut(n) {
+                        *x = point;
+                    }
+                    self.adjusted.push(a);
+                }
             }
-            for (n, point, a) in moves {
-                if let Some(x) = xyz.get_mut(n) {
-                    *x = point;
-                }
-                self.adjusted.push(a);
+            if !settled {
+                return Err(invalid(format!(
+                    "contact `{}`: the shell sides still penetrate after {ADJUST_ROUNDS} adjustment rounds (move the shells apart, or give them a common side)",
+                    self.name
+                )));
             }
         }
         Ok(())
@@ -1133,6 +1402,31 @@ impl Interface {
     /// The number of faces.
     pub fn faces(&self) -> usize {
         self.surfaces.iter().map(|s| s.faces.len()).sum()
+    }
+
+    /// Bring the surfaces up to date with the elements that eroded in this increment, keeping
+    /// the friction state of the nodes that stay.
+    fn expose(&mut self, state: &State, xyz: &[Vec3]) {
+        if state.eroded.is_empty() {
+            return;
+        }
+        let eroded: Vec<usize> = state.eroded.iter().map(|(i, _)| *i).collect();
+        let failed = |i: usize| state.elements.get(i).is_some_and(|e| e.failed.is_some());
+        let solids = Arc::clone(&self.solids);
+        for (s, surface) in self.surfaces.iter_mut().enumerate() {
+            let before: Vec<(usize, u8)> = surface.nodes.iter().copied().zip(surface.keys.iter().copied()).collect();
+            if !surface.expose(&eroded, &failed, &solids, xyz) {
+                continue;
+            }
+            for pass in self.passes.iter_mut().filter(|p| p.secondary == s) {
+                let old = std::mem::take(&mut pass.slip);
+                let kept = |entry: (usize, u8)| before.binary_search(&entry).ok().and_then(|k| old.get(k)).copied().unwrap_or_default();
+                pass.slip = surface.nodes.iter().copied().zip(surface.keys.iter().copied()).map(kept).collect();
+            }
+            // The nodes that leave, light ones of an eroded layer say, no longer bound the penalty: the increment they set
+            // goes with them.
+            self.mass_per_area = None;
+        }
     }
 
     /// Add the contact forces at displacements `u` into `force` (per degree of freedom), with
@@ -1152,17 +1446,27 @@ impl Interface {
         force: &mut [f64],
     ) -> Evaluation {
         let mut e = Evaluation::default();
+        self.expose(state, xyz);
         let node_mass = |n: usize| {
             let off = node_offset.get(n).copied().unwrap_or(0);
             (0..3).map(|k| mass.get(off + k).copied().unwrap_or(0.0)).fold(f64::INFINITY, f64::min)
         };
         let mass_per_area = *self.mass_per_area.get_or_insert_with(|| {
-            self.surfaces
-                .iter()
-                .flat_map(|s| s.nodes.iter().zip(&s.area))
-                .filter(|(_, a)| **a > 0.0)
-                .map(|(n, a)| node_mass(*n) / a)
-                .fold(f64::INFINITY, f64::min)
+            // A node's area sums over every surface it sits on: both sides of a shell's node can be
+            // pressed at once, by the same pair or by two of its surfaces.
+            let mut area_of: BTreeMap<usize, f64> = BTreeMap::new();
+            for s in &self.surfaces {
+                for (n, a) in s.nodes.iter().copied().zip(s.area.iter().copied()) {
+                    *area_of.entry(n).or_insert(0.0) += a;
+                }
+            }
+            let mut least = f64::INFINITY;
+            for (n, area) in area_of {
+                if area > 0.0 {
+                    least = least.min(node_mass(n) / area);
+                }
+            }
+            least
         });
         // Every contact runs both ways, at half the penalty each.
         let eps = 0.5 * self.scale * GAMMA * mass_per_area / (dt * dt);
@@ -1173,6 +1477,7 @@ impl Interface {
             return e;
         }
         let alive = |f: &Face| state.elements.get(f.index).is_none_or(|s| s.failed.is_none());
+        let thickness = |f: &Face| if f.side.is_some() { state.elements.get(f.index).map_or(f.rest_thickness(), |s| s.thickness) } else { 0.0 };
         let friction = self.friction;
         let track_normal = !friction.is_frictionless();
         let Interface { surfaces, passes, scratch, .. } = self;
@@ -1192,8 +1497,8 @@ impl Interface {
             else {
                 continue;
             };
-            surface.fill_positions(xyz, u, node_offset, pos);
-            surface.fill_face_info(xyz, u, node_offset, pos, &alive, vols, info);
+            surface.fill_positions(xyz, u, node_offset, &thickness, pos);
+            surface.fill_face_info(xyz, u, node_offset, pos, &alive, &thickness, vols, info);
             fill_boxes(pos, info, boxes);
         }
         let grids: Vec<Grid> = fieldcraft_parallel::map(n_surfaces, |s_idx| {
@@ -1324,9 +1629,20 @@ pub fn interfaces(
     max_faces: usize,
 ) -> Result<Vec<Interface>> {
     let mut out = Vec::with_capacity(model.contacts().len());
+    if model.contacts().is_empty() {
+        return Ok(out);
+    }
+    let mut shells = Shells::new();
+    for section in model.sections().values() {
+        if let SectionKind::Shell { thickness, offset, .. } = section.kind {
+            let elements = resolved.sets.get(&section.set).map(|s| s.elements.as_slice()).unwrap_or_default();
+            shells.extend(elements.iter().map(|e| (*e, (thickness, offset))));
+        }
+    }
+    let solids = Arc::new(Solids::new(model, resolved, &|l| labels.binary_search(&l).ok(), &|l| elements.binary_search(&l).ok()));
     let mut faces = 0usize;
     for (name, c) in model.contacts() {
-        let i = Interface::new(model, resolved, name, c, xyz, labels, elements)?;
+        let i = Interface::new(model, resolved, name, c, &shells, &solids, xyz, labels, elements)?;
         faces = faces.saturating_add(i.faces());
         if faces > max_faces {
             return Err(Error::Limit(format!(
