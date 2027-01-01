@@ -19,6 +19,7 @@ pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
 mod hex;
+mod history_spectrum;
 mod image;
 mod implicit_dynamic;
 mod initial;
@@ -76,6 +77,7 @@ pub(crate) mod solve;
 mod solve_stop;
 mod spacemouse;
 pub mod spacemouse_driver;
+mod spectrogram;
 mod static_grid;
 pub(crate) mod stitch;
 mod supports;
@@ -362,6 +364,8 @@ pub static ALL: &[CommandSpec] = &[
     results::CLEAR,
     results::VIEW_SAVE,
     xy::XY,
+    history_spectrum::SPECTRUM,
+    spectrogram::SPECTROGRAM,
     path::PATH,
     linearize::LINEARIZE,
     difference::DIFFERENCE,

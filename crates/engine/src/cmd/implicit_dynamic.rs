@@ -135,19 +135,19 @@ fn as_explicit(r: DynamicResult) -> ExplicitResult {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use serde_json::{Value, json};
 
     use crate::Session;
 
     /// The tip node of `solve::tests::cantilever`.
-    const TIP: u32 = 11;
+    pub(in crate::cmd) const TIP: u32 = 11;
 
     /// The cantilever of `solve::tests::cantilever` (ten hex8 with incompatible modes, E = 1000,
     /// ρ = 1, a unit tip force down) with step `Shake`: the tip force from t = 0⁺, undamped, four
     /// periods of the first mode in 160 increments, a frame every quarter period and the tip's
     /// history at every increment. Returns the period of `solve.frequency`.
-    fn shaken(s: &mut Session) -> f64 {
+    pub(in crate::cmd) fn shaken(s: &mut Session) -> f64 {
         crate::cmd::solve::tests::cantilever(s);
         let modes = s.execute("solve.frequency", &json!({"step": "Modes"})).unwrap();
         let period = 1.0 / modes["modes"][0]["frequency"].as_f64().unwrap();

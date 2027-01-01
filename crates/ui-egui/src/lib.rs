@@ -1164,7 +1164,9 @@ impl ModelApp {
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
         // The S-parameters are a query drawn as a chart in their reply's card, not a change of view.
-        let display = (id.starts_with("results.") && !in_panel && id != "results.sparameters") || id == "solve.run";
+        // A query's curves are plotted with the rest of its reply in the context panel.
+        let curves = r.as_ref().is_ok_and(|v| reply::curves(id, v).is_some());
+        let display = (id.starts_with("results.") && !in_panel && !curves && id != "results.sparameters") || id == "solve.run";
         // A command of the Evaluate tab is asked for its values, which only its reply shows.
         let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
         // The reaction sums show in the results panel, however they were asked for.
