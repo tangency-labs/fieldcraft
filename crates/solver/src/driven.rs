@@ -43,9 +43,9 @@
 //! is 1 − Σ |S_qp|² over the ports whose mode propagates; it has none when the driven port's own
 //! mode is evanescent.
 //!
-//! **Faces of ports and conductors.** A port's faces are faces of the model's boundary (each a
-//! triangle of one tetrahedron) and belong to one port. A conductor's faces, left free here for
-//! their surface impedance, may not be held by a perfect conductor too.
+//! **Faces of ports and conductors.** A port's faces belong to one port and, but for a lumped
+//! port's, are faces of the model's boundary (each a triangle of one tetrahedron). A conductor's
+//! faces, left free here for their surface impedance, may not be held by a perfect conductor too.
 //!
 //! **Faces.** Both B_c and c_p are integrated on each face with the collapsed product rule of
 //! `fieldcraft_fem::quadrature` (`Rule::TriConical(3)`, exact for polynomials of degree 4), so
@@ -66,9 +66,9 @@
 //! the cutoff of its section's next mode, found from above ([`crate::tem`]): near it, no warning is
 //! no proof of one mode.
 //!
-//! **Lumped ports.** A lumped port is a flat rectangle of the model's boundary between two
-//! conductors, l long along the gap and w wide across it: a uniform resistive sheet of
-//! Z_s = R w / l, which between its ends is a resistor R, with an incident wave impressed on it.
+//! **Lumped ports.** A lumped port is a flat rectangle between two conductors, l long along the gap
+//! and w wide across it: a uniform resistive sheet of Z_s = R w / l, which between its ends is a
+//! resistor R, with an incident wave impressed on it.
 //! With the uniform field e = l̂ / √(w l) (∫ e · e dS = 1) in a mode's place and Z_s in its wave
 //! impedance's, the ports' equations above hold: the sheet's current is that of the conductors'
 //! condition, so its term is j k₀ η₀ / Z_s ∮ E_t · W_t dS, the source 2 j k₀ η₀ / Z_s ∫ e · W dS
@@ -77,6 +77,13 @@
 //! is |V_inc|² / (2R): S is the matrix of a network of ports of reference R. The term is local to
 //! the port's faces and adds no dense block. It also absorbs what of the tangential field is not
 //! uniform, which V does not count, so the share `absorbed` holds that power too.
+//!
+//! The rectangle may be a part of the model's boundary or a sheet inside the model, with the field
+//! on both its sides. There E_t is the same on the two sides and n × (H₂ − H₁) = J_s, n from side 1
+//! to side 2 (Pozar §1.3), with J_s = E_t / Z_s by Ohm's law. The weak form's boundary terms of the two
+//! sides are ∮ (n × ν curl E) · W dS of opposite n, so together they hold that jump: the one term
+//! j k₀ η₀ / Z_s ∮ E_t · W_t dS, over the sheet once, and the same source. On the boundary H is 0
+//! beyond the sheet, the magnetic wall of a free face, and the jump is the field's own H.
 //!
 //! The gap's two ends lie on conductors and no other edge of the port does, for a conductor along
 //! a side of the gap or across it shorts it. The mean over a side d of a wave of phase k d along it
@@ -294,6 +301,8 @@ struct Port {
     mode: Mode,
     nu: f64,
     eps: f64,
+    /// The elements on the faces, by place: on both sides of a sheet inside the model.
+    behind: BTreeSet<usize>,
 }
 
 /// A port's mode.
@@ -448,6 +457,9 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
             }
         }
         area += g.area;
+    }
+    let behind = system.behind(&faces)?;
+    for t in behind.iter().filter_map(|i| tets.get(*i)) {
         match medium {
             // A lumped port's sheet does not depend on the medium: the slowest wave's, for its size.
             Some((nu, eps)) if lumped.is_some() => {
@@ -511,11 +523,11 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
         }
         let (across, gap) = if along == u { (ev, eu) } else { (eu, ev) };
         let mode = Mode::Lumped { along, sign: part(along).signum(), resistance };
-        return Port { number, faces, width: across, height: gap, mode, nu, eps }.finite(name);
+        return Port { number, faces, width: across, height: gap, mode, nu, eps, behind }.finite(name);
     }
     if let Some(ring) = crate::tem::find_ring(name, &triangles, axis, |e| system.conductor_edge(&e))? {
         let mode = Mode::Tem(crate::tem::solve(&triangles, &ring, degree, limits)?);
-        return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps }.finite(name);
+        return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps, behind }.finite(name);
     }
     rectangle(name, &triangles, area, (lo, hi), [u, v], "nor a ring between two conductors (rectangular and two-conductor ports only, for now)")?;
     if (eu - ev).abs() <= TOLERANCE * size {
@@ -526,7 +538,7 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
     // TE₁₀: the field along the narrow side, varying across the broad one.
     let (across, along, width, height) = if eu >= ev { (u, v, eu, ev) } else { (v, u, ev, eu) };
     let start = lo.get(across).copied().unwrap_or(0.0);
-    Port { number, faces, width, height, mode: Mode::Te10 { across, along, start }, nu, eps }.finite(name)
+    Port { number, faces, width, height, mode: Mode::Te10 { across, along, start }, nu, eps, behind }.finite(name)
 }
 
 /// The edges of a port's faces, each by its sorted labels: how many faces hold it and its ends.
@@ -1029,9 +1041,9 @@ fn sweep(
     let (tets, layout) = (&system.tets, &system.layout);
     let elements = system.elements()?;
 
-    // The ports, by number. A port's faces are on the model's boundary (a triangle of one
-    // tetrahedron only: inside, the mode would not leave the model there), no face is two
-    // ports', and none is a conductor's.
+    // The ports, by number. A waveguide port's faces are on the model's boundary (a triangle of
+    // one tetrahedron only: inside, the mode would not leave the model there), a lumped port's may
+    // be a sheet inside it. No face is two ports', and none is a conductor's.
     let mut taken: BTreeMap<[u32; 3], u32> = BTreeMap::new();
     let mut ports: Vec<Port> = Vec::new();
     for name in &step.boundary_conditions {
@@ -1047,10 +1059,13 @@ fn sweep(
             if ports.iter().any(|p| p.number == number) {
                 return Err(Error::Invalid(format!("port {number} is given twice (boundary condition `{name}`)")));
             }
-            let faces = system.faces_of(model, &resolved, name, target)?;
-            for face in &faces {
-                let key = system.key(face)?;
-                if system.sides.get(&key).copied().unwrap_or(0) != 1 {
+            // A set may name a face inside the model from both of its elements: one face.
+            let mut faces: BTreeMap<[u32; 3], Face> = BTreeMap::new();
+            for face in system.faces_of(model, &resolved, name, target)? {
+                faces.entry(system.key(&face)?).or_insert(face);
+            }
+            for &key in faces.keys() {
+                if request.lumped.is_none() && !system.on_boundary(&key) {
                     return Err(Error::Invalid(format!(
                         "port `{name}`: element faces inside the model (on two tetrahedra); a port is a face of the model's boundary"
                     )));
@@ -1065,7 +1080,7 @@ fn sweep(
                     return Err(Error::Invalid(format!("ports {other} and {number} share a face (boundary condition `{name}`)")));
                 }
             }
-            ports.push(port(request, name, faces, &system, &elements, degree, limits)?);
+            ports.push(port(request, name, faces.into_values().collect(), &system, &elements, degree, limits)?);
         }
     }
     ports.sort_by_key(|p| p.number);
@@ -1118,7 +1133,7 @@ fn sweep(
     }
     let in_layer = |t: usize| layer.as_ref().is_some_and(|l| l.contains(t));
     // In the layer space is stretched, so ∫ E · dl across a gap there is no voltage.
-    if let Some(p) = ports.iter().find(|p| p.sheet().is_some() && p.faces.iter().any(|f| in_layer(f.tet))) {
+    if let Some(p) = ports.iter().find(|p| p.sheet().is_some() && p.behind.iter().any(|t| in_layer(*t))) {
         return Err(Error::Invalid(format!(
             "lumped port {} lies on the matched layer, which only absorbs waves; a port feeds the model inside it",
             p.number
@@ -1513,6 +1528,7 @@ mod tests {
             mode: Mode::Te10 { across: 0, along: 1, start: 0.0 },
             nu: 1.0,
             eps,
+            behind: BTreeSet::new(),
         };
         assert!(port(0.02, 0.01, 1.0).finite("ok").is_ok());
         for (width, height, eps) in [(1e-160, 5e-161, 1.0), (0.02, 0.01, 1e-320)] {

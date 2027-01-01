@@ -938,7 +938,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Lumped port",
                 &[
                     target("target", "Faces")
-                        .help("A set of element faces on the model's boundary filling a flat rectangle between two conductors: a source with a resistance feeds the model across it (driven steps). Keep its sides well under a tenth of the wavelength.")
+                        .help("A set of element faces filling a flat rectangle between two conductors, on the model's boundary or inside the model: a source with a resistance feeds the model across it (driven steps). Keep its sides well under a tenth of the wavelength.")
                         .req(),
                     int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
                     positive("resistance", "Resistance", D::Of(Quantity::ElectricalResistance))

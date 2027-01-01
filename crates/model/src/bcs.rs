@@ -265,10 +265,10 @@ pub enum BoundaryCondition {
     WaveguidePort { target: Target, port: u32 },
     /// A lumped port on the faces of the target set, in driven electromagnetic steps: a source of
     /// reference resistance R across the gap between two conductors, where the model has no guide
-    /// or line for a mode to enter by. The faces are a flat rectangle of the model's boundary, a
-    /// uniform resistive sheet of Zₛ = R w / l with an incident wave impressed on it, l the gap
-    /// along `direction` and w the width across it (docs/rfc/0001-phase3-driven.md §3.2). `port`
-    /// is its number in the S-matrix, shared with the waveguide ports. Other steps ignore it.
+    /// or line for a mode to enter by. The faces are a flat rectangle of the model's
+    /// boundary, or one inside the model with the field on both its sides: a uniform resistive sheet
+    /// of Zₛ = R w / l with an incident wave impressed on it, l the gap along `direction` and w the
+    /// width across it (docs/rfc/0001-phase3-driven.md §3.2). `port` is its number in the S-matrix, shared with the waveguide ports. Other steps ignore it.
     LumpedPort {
         target: Target,
         port: u32,
