@@ -185,7 +185,9 @@
 //! two lines, the second at a plastic strain of [`BILINEAR_REACH`] (Abaqus holds the last yield
 //! stress beyond a table's end, so the line is written out further than any analysis strains);
 //! bilinear kinematic hardening as `HARDENING=KINEMATIC` with its yield stress at plastic strains
-//! 0 and 1 (Abaqus's linear kinematic model extends that line); Johnson–Cook as
+//! 0 and 1 (Abaqus's linear kinematic model extends that line); Chaboche's as `HARDENING=COMBINED, DATA
+//! TYPE=PARAMETERS` (σ₀, then C and γ of each back stress) with `*CYCLIC HARDENING, PARAMETERS` (σ₀, Q, b) when
+//! its size changes; Johnson–Cook as
 //! `HARDENING=JOHNSON COOK` (A, B, n, m, melting and transition temperature, the transition
 //! temperature being the model's room temperature) with `*RATE DEPENDENT, TYPE=JOHNSON COOK`
 //! (C, ε̇₀) when C is not zero, and adiabatic heating as `*SPECIFIC HEAT` and
@@ -576,6 +578,17 @@ fn check_expressible(model: &Model) -> Result<()> {
         ));
     }
     for (name, m) in model.materials() {
+        if let Some(
+            p @ (Plastic::DruckerPrager { .. }
+            | Plastic::MohrCoulomb { .. }
+            | Plastic::CrushableFoam { .. }
+            | Plastic::Hill { .. }
+            | Plastic::Gurson { .. }
+            | Plastic::CamClay { .. }),
+        ) = &m.plastic
+        {
+            bad.insert(format!("material `{name}`: {} (this writer writes von Mises plasticity so far)", p.name()));
+        }
         if m.damage.is_some() || m.erosion.is_some() {
             bad.insert(format!(
                 "material `{name}`: damage and erosion (Abaqus/Explicit failure models; this writer writes Abaqus/Standard procedures so far)"
@@ -1519,6 +1532,23 @@ impl Deck {
                     self.line("*INELASTIC HEAT FRACTION");
                     self.numbers_line("", &[*taylor_quinney])?;
                 }
+            }
+            Plastic::Chaboche { yield_stress, saturation, rate, back_stresses } => {
+                self.line(&format!("*PLASTIC, HARDENING=COMBINED, DATA TYPE=PARAMETERS, NUMBER BACKSTRESSES={}", back_stresses.len()));
+                let values: Vec<f64> = std::iter::once(*yield_stress).chain(back_stresses.iter().flat_map(|b| [b.modulus, b.recovery])).collect();
+                self.numbers_line("", &values)?;
+                if *saturation != 0.0 && *rate != 0.0 {
+                    self.line("*CYCLIC HARDENING, PARAMETERS");
+                    self.numbers_line("", &[*yield_stress, *saturation, *rate])?;
+                }
+            }
+            Plastic::DruckerPrager { .. }
+            | Plastic::MohrCoulomb { .. }
+            | Plastic::CrushableFoam { .. }
+            | Plastic::Hill { .. }
+            | Plastic::Gurson { .. }
+            | Plastic::CamClay { .. } => {
+                return Err(Error::Model(fieldcraft_model::Error::Invalid(format!("{} was not planned for the deck", p.name()))));
             }
         }
         Ok(())

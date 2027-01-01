@@ -1064,6 +1064,17 @@ fn plasticity_is_written_and_failure_reported() {
         abaqus::write(&plastic_cantilever(Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Kinematic }))
             .unwrap();
     assert!(section(&deck).contains("*PLASTIC, HARDENING=KINEMATIC\n250.0, 0.0\n1250.0, 1.0\n"), "{}", section(&deck));
+    let cyclic = |saturation| Plastic::Chaboche {
+        yield_stress: 200.0,
+        saturation,
+        rate: 8.0,
+        back_stresses: [[60000.0, 600.0], [8000.0, 50.0]].map(|[modulus, recovery]| fieldcraft_model::BackStress { modulus, recovery }).to_vec(),
+    };
+    let moving = "*PLASTIC, HARDENING=COMBINED, DATA TYPE=PARAMETERS, NUMBER BACKSTRESSES=2\n200.0, 60000.0, 600.0, 8000.0, 50.0\n";
+    let deck = abaqus::write(&plastic_cantilever(cyclic(60.0))).unwrap();
+    assert!(section(&deck).contains(&format!("{moving}*CYCLIC HARDENING, PARAMETERS\n200.0, 60.0, 8.0\n")), "{}", section(&deck));
+    let deck = abaqus::write(&plastic_cantilever(cyclic(0.0))).unwrap();
+    assert!(section(&deck).contains(moving) && !deck.contains("*CYCLIC HARDENING"), "{}", section(&deck));
     let table = Plastic::Table { points: vec![HardeningPoint { strain: 0.0, stress: 200.0 }, HardeningPoint { strain: 0.1, stress: 300.0 }] };
     let deck = abaqus::write(&plastic_cantilever(table)).unwrap();
     assert!(section(&deck).contains("*PLASTIC\n200.0, 0.0\n300.0, 0.1\n"), "{}", section(&deck));
@@ -1085,6 +1096,16 @@ fn plasticity_is_written_and_failure_reported() {
         s.contains("*PLASTIC, HARDENING=JOHNSON COOK\n90.0, 292.0, 0.31, 1.09, 1356.0, 294.0\n*RATE DEPENDENT, TYPE=JOHNSON COOK\n0.025, 1.0\n*SPECIFIC HEAT\n383000000.0\n*INELASTIC HEAT FRACTION\n0.9\n"),
         "{s}"
     );
+    let Err(Error::Unsupported { what, .. }) = abaqus::write(&plastic_cantilever(fieldcraft_model::Plastic::DruckerPrager {
+        cohesion: 1.0,
+        friction_angle: 30.0,
+        dilation_angle: None,
+        hardening_modulus: 0.0,
+        cone: fieldcraft_model::Cone::Compression,
+    })) else {
+        panic!("a cone is not written")
+    };
+    assert!(what.contains("material `Steel`: Drucker–Prager"), "{what}");
     let mut failing = plastic_cantilever(jc);
     let mut steel = failing.material("Steel").unwrap().clone();
     steel.damage = Some(Damage::JohnsonCook { d1: 0.54, d2: 4.89, d3: -3.03, d4: 0.014, d5: 1.12 });
