@@ -15,7 +15,7 @@ use egui::RichText;
 use fieldcraft_update::{Check, Finish, Release, Staged};
 
 use crate::ModelApp;
-use crate::files::{Prompt, Replace, dismissed, message, note};
+use crate::files::{Prompt, dismissed, message, note};
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
 
@@ -183,8 +183,7 @@ impl ModelApp {
             }
             return;
         }
-        if self.has_unsaved_work() {
-            self.prompt = Some(Prompt::Unsaved(Replace::Update));
+        if self.ask_before_update() {
             return;
         }
         self.close_to_update();
@@ -309,7 +308,7 @@ pub fn notice(app: &mut ModelApp, ui: &mut egui::Ui) {
     let small = |s: &str| RichText::new(s).size(solidcraft_theme::Tokens::get().font_body);
     if let Some(reload) = &app.reload {
         crate::status_bar::rule(ui);
-        let tip = if app.has_unsaved_work() { "Reloads the page; you are asked about the unsaved changes first" } else { "Reloads the page" };
+        let tip = if app.any_unsaved_work() { "Reloads the page; you are asked about the unsaved changes first" } else { "Reloads the page" };
         if ui.add(egui::Link::new(small("Reload to update"))).backing_on_hover_text(tip).clicked() {
             reload();
         }
@@ -375,7 +374,7 @@ pub(crate) fn offer_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     match offer(app) {
         Some(Offer::Reload) => {
             crate::frame::menu_heading(ui, "A new version of FieldCraft is available");
-            let tip = if app.has_unsaved_work() { "Reloads the page; you are asked about the unsaved changes first" } else { "Reloads the page" };
+            let tip = if app.any_unsaved_work() { "Reloads the page; you are asked about the unsaved changes first" } else { "Reloads the page" };
             if row(ui, "update.reload", "Reload to Update", tip)
                 && let Some(reload) = &app.reload
             {
@@ -474,7 +473,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::files::{PrefsStore, Services};
+    use crate::files::{PrefsStore, Replace, Services};
 
     const DAY: u64 = fieldcraft_update::CHECK_INTERVAL;
 

@@ -88,8 +88,10 @@ type LossState = (bool, u64, bool, bool);
 
 struct App {
     app: ModelApp,
-    /// Autosave for crash recovery (`None` when the recovery folder is unavailable).
-    autosaver: Option<Autosaver>,
+    /// Autosave for crash recovery, one entry for each open model by its tab's number.
+    autosavers: std::collections::BTreeMap<u64, Autosaver>,
+    /// The recovery folder (`None` when it is unavailable).
+    recovery: Option<std::path::PathBuf>,
     /// App time of the last autosave check.
     autosaved_at: f64,
     /// The graphics device was lost: what the window's title went by ([`App::loss_state`]).
@@ -106,14 +108,34 @@ struct App {
 impl App {
     /// Autosave what is unsaved. Returns whether a new start would find all the work.
     fn autosave(&mut self) -> bool {
-        let Some(a) = &mut self.autosaver else { return !self.app.session.is_dirty() };
-        match a.save(&self.app.session) {
-            Ok(_) => true,
-            Err(e) => {
+        let Some(dir) = &self.recovery else { return !self.app.documents().any(|(_, s)| s.is_dirty()) };
+        let mut kept = true;
+        for (id, session) in self.app.documents() {
+            let a = match self.autosavers.entry(id) {
+                std::collections::btree_map::Entry::Occupied(a) => a.into_mut(),
+                // Nothing to keep yet: no entry is made for it.
+                std::collections::btree_map::Entry::Vacant(_) if !session.is_dirty() => continue,
+                std::collections::btree_map::Entry::Vacant(v) => match Autosaver::new(dir) {
+                    Ok(a) => v.insert(a),
+                    Err(e) => {
+                        log::warn!("autosave unavailable: {e}");
+                        kept = false;
+                        continue;
+                    }
+                },
+            };
+            if let Err(e) = a.save(session) {
                 log::warn!("autosave: {e}");
-                false
+                kept = false;
             }
         }
+        // A closed tab's model was saved or given up: nothing of it is left to recover.
+        let open: std::collections::BTreeSet<u64> = self.app.documents().map(|(id, _)| id).collect();
+        let closed: Vec<u64> = self.autosavers.keys().copied().filter(|id| !open.contains(id)).collect();
+        for a in closed.iter().filter_map(|id| self.autosavers.remove(id)) {
+            a.discard();
+        }
+        kept
     }
 
     /// The window can draw no more: leave a report, keep the work for the next start, and say so in
@@ -129,7 +151,8 @@ impl App {
 
     fn loss_state(&self) -> LossState {
         let s = &self.app.session;
-        (self.app.busy().is_some(), s.revision(), s.is_dirty(), s.would_lose_results())
+        let any = |f: fn(&fieldcraft_engine::Session) -> bool| self.app.documents().any(|(_, s)| f(s));
+        (self.app.busy().is_some(), s.revision(), any(|s| s.is_dirty()), any(|s| s.would_lose_results()))
     }
 
     /// Autosave and say in the window's title what a new start would find; told again when that changes (a job
@@ -139,7 +162,7 @@ impl App {
         let running = self.app.busy().is_some();
         self.told_loss = Some(self.loss_state());
         // Recovery keeps the model, not the solver's results; a job works on a copy of the model.
-        let what = match (kept, self.app.session.would_lose_results()) {
+        let what = match (kept, self.app.documents().any(|(_, s)| s.would_lose_results())) {
             (false, _) => "your latest changes could not be saved for recovery",
             _ if running => "a job is still running and its result is not saved; wait until this title changes",
             (true, true) => "your model is saved for recovery, but not all of its results; save it with them, or close and start again",
@@ -203,16 +226,16 @@ impl eframe::App for App {
             self.autosaved_at = self.app.now;
             self.autosave();
         }
-        if self.autosaver.is_some() {
+        if self.recovery.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(AUTOSAVE_SECONDS));
         }
     }
     fn on_exit(&mut self) {
         self.app.mark_exiting();
-        if let Some(a) = self.autosaver.take()
-            && let Err(e) = a.close(&self.app.session)
-        {
-            log::warn!("autosave: {e}");
+        // A last autosave of every open model; what is unsaved stays for the next start to offer.
+        self.autosave();
+        for a in std::mem::take(&mut self.autosavers).into_values() {
+            a.release();
         }
         self.app.usage_closing();
         if let Some(u) = self.usage.take() {
@@ -553,17 +576,25 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::Ap
             app.open_path(f);
         }
         app.launch_start();
-        let autosaver = autosave::default_dir().and_then(|dir| {
+        let recovery = autosave::default_dir().inspect(|dir| {
             let listed = app.session.execute("file.recovery.list", &serde_json::json!({"dir": dir}));
             let recoverable = listed.ok().and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0);
             if recoverable > 0 {
                 app.set_status(format!("{recoverable} autosaved model(s) can be recovered: File › Recover…"), false);
             }
-            Autosaver::new(&dir).map_err(|e| log::warn!("autosave unavailable: {e}")).ok()
         });
         app.announce_crashes(&crashed);
         crash::phase("first frame");
-        Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, told_loss: None, frames: 0, global_coords_ok: None, usage }))
+        Ok(Box::new(App {
+            app,
+            autosavers: Default::default(),
+            recovery,
+            autosaved_at: 0.0,
+            told_loss: None,
+            frames: 0,
+            global_coords_ok: None,
+            usage,
+        }))
     })
 }
 

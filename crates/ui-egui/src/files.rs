@@ -813,6 +813,8 @@ pub enum Replace {
     Update,
     /// An empty model (`file.new`).
     New,
+    /// The shown model's tab closing ([`crate::tabs`]).
+    CloseTab,
 }
 
 impl Replace {
@@ -823,6 +825,7 @@ impl Replace {
             Replace::Sample(n) => fieldcraft_engine::sample::find(n).map_or_else(|| (*n).to_string(), |s| format!("the {} sample", s.label)),
             Replace::Update => "the update".into(),
             Replace::New => "a new model".into(),
+            Replace::CloseTab => "another model".into(),
         }
     }
 }
@@ -879,9 +882,15 @@ pub enum Answer {
 }
 
 /// The file name a model is saved under by default.
+/// Whether closing `s` would lose work; `imported` is the document an imported deck made
+/// ([`ModelApp::imported_document`]), which no command history shows.
+pub(crate) fn unsaved_work(s: &Session, imported: Option<u64>) -> bool {
+    s.is_dirty() && (!s.journal.is_empty() || s.external_results().is_some() || imported == Some(s.opened()))
+}
+
 /// The document's name: its file's, else the sample it was opened as ("Cantilever (sample)"),
 /// else the design it was made from.
-fn model_name(session: &Session) -> String {
+pub(crate) fn model_name(session: &Session) -> String {
     let stem = |p: &str| Path::new(p).file_stem().and_then(|s| s.to_str()).map(str::to_string);
     session
         .path
@@ -1528,10 +1537,7 @@ impl ModelApp {
     /// Whether replacing the model would lose work: edits, or a still-unsaved imported deck
     /// whose history was intentionally cleared. A different document cannot inherit the marker.
     pub(crate) fn has_unsaved_work(&self) -> bool {
-        self.session.is_dirty()
-            && (!self.session.journal.is_empty()
-                || self.session.external_results().is_some()
-                || self.imported_document == Some(self.session.opened()))
+        unsaved_work(&self.session, self.imported_document)
     }
 
     /// Open a file the user chose (picked, dropped or from the recent list) by its type. A model
@@ -1606,7 +1612,7 @@ impl ModelApp {
         self.load_new();
     }
 
-    fn load_new(&mut self) {
+    pub(crate) fn load_new(&mut self) {
         if self.run("file.new", json!({})).is_ok() {
             self.model_changed();
             self.set_status("New model", false);
@@ -2129,7 +2135,12 @@ impl ModelApp {
             Replace::Deck(params) => self.submit_background("deck.read", params),
             Replace::Sample(name) => self.load_sample(name),
             Replace::New => self.load_new(),
-            Replace::Update => self.close_to_update(),
+            Replace::Update => {
+                if !self.next_before_update() {
+                    self.close_to_update();
+                }
+            }
+            Replace::CloseTab => self.close_answered(),
         }
     }
 
@@ -2336,6 +2347,7 @@ pub fn show(app: &mut ModelApp, ctx: &egui::Context) {
         Some(Prompt::Unsaved(next)) => {
             let question = match next {
                 Replace::Update => format!("Save the changes to {} before restarting to update?", app.model_name()),
+                Replace::CloseTab => format!("Save the changes to {} before closing it?", app.model_name()),
                 _ => format!("Save the changes to {} before opening {}?", app.model_name(), next.name()),
             };
             let (closed, action) = kit::Confirm::new(egui::Id::unique("fc_unsaved"), "file.save", "Unsaved changes")

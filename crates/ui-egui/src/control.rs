@@ -341,6 +341,7 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         crate::files::Replace::Sample(n) => format!("sample {n}"),
                         crate::files::Replace::Update => "update".to_string(),
                         crate::files::Replace::New => "new".to_string(),
+                        crate::files::Replace::CloseTab => "close_tab".to_string(),
                     }}),
                     crate::files::Prompt::Recover => json!("recover"),
                     crate::files::Prompt::Samples => json!("samples"),
@@ -360,11 +361,13 @@ pub fn handle(app: &mut ModelApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 "spacemouse": crate::spacemouse_settings::describe(app),
                 "updates": app.update_json(),
                 "recent": app.recent.paths,
+                "tabs": app.tabs_json(),
                 "version": crate::VERSION,
                 "path_plot":app.path_editor.as_ref().map(|e|json!({"params":e.params(&app.session).ok(),"picking":e.picking,"selected":e.selected})),
             }))
         }
         "ui.toolbar" => ok(crate::toolbar::describe(app)),
+        "ui.tab" => wrap(app.tab_action(p)),
         "ui.path" => wrap(path_action(app, p)),
         "ui.settings" => wrap(crate::settings::from_control(app, p)),
         "ui.select" if p.get("kind").is_none() && VIEWPORT_SELECT.iter().any(|k| p.get(*k).is_some()) => wrap(select(app, p)),
@@ -1630,6 +1633,7 @@ mod tests {
             "ui.fullscreen",
             "ui.drop",
             "ui.reset_layout",
+            "ui.tab",
         ] {
             for p in &hostile {
                 let _ = call(&mut app, method, p.clone());

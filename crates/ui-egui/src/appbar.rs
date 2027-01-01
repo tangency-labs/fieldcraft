@@ -237,7 +237,7 @@ fn bar(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, content: Rect) {
     }
     // The document tab ends before the right cluster, or before the Update pill if it reaches left of it.
     let tabs_end = drawn_left.min(out.controls_left) - 8.0;
-    document_tab(app, ui, r, out.tabs_start, tabs_end);
+    document_tabs(app, ui, r, out.tabs_start, tabs_end);
     let help_at = solidcraft_ui_registry::rect_of("app_bar:help").unwrap_or(r);
     crate::frame::menu(app, ui, "file", out.file, crate::files::file_menu);
     crate::frame::wide_menu(app, ui, "help", help_at, help_menu);
@@ -356,49 +356,42 @@ fn quick_button(ui: &mut egui::Ui, key: &str, icon: &'static str, rect: Rect, ti
     resp.backing_on_hover_text(tip).clicked()
 }
 
-/// The model's document tab: the kit's tab strip (SolidCraft's `documents::tabs`) with the one
-/// tab a FieldCraft window holds, from the documents separator at `x0` up to `x1`. Its × closes
-/// the model and its + starts a new one: both are File › New (`file.new`), which asks first
-/// when that would discard unsaved changes.
-fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
-    let migrated = app.session.migrated_from.map(|n| format!(" (from format {n})")).unwrap_or_default();
-    let name = format!("{}{migrated}", app.model_name());
-    let dirty = app.session.is_dirty();
+/// The open models' tabs: the kit's tab strip (SolidCraft's `documents::tabs`) from the documents
+/// separator at `x0` up to `x1`. A tab's × closes its model, asking first about unsaved changes,
+/// and the + opens an empty one in a tab of its own ([`crate::tabs`]).
+fn document_tabs(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32) {
     if x1 - x0 < TAB_STRIP_ROOM + TAB_MIN {
         return;
     }
-    let mut place = app.session.path.clone().unwrap_or_else(|| "Not saved yet".into());
-    if let Some(n) = app.session.migrated_from {
-        place.push_str(&format!("\nOpened from a format {n} file: the first save keeps that file as a copy beside it"));
-        for note in &app.session.migration_notes {
-            place.push_str(&format!("\n{note}"));
-        }
-    }
+    let (rows, shown) = app.tab_rows();
     let close_key = shortcut("W");
     let menu = [kit::Item::action("close", "Close", "").key(&close_key)];
     let mut strip = app_bar::TabStrip {
-        tabs: vec![app_bar::DocTab {
-            name: &name,
-            list_name: &name,
-            dirty,
-            place: &place,
-            security: None,
-            views: &[],
-            collapsed: false,
-            agent: None,
-            agent_tip: "",
-        }],
-        selected: 0,
-        shown_selected: (!app.start_shown()).then_some(0),
+        tabs: rows
+            .iter()
+            .map(|row| app_bar::DocTab {
+                name: &row.name,
+                list_name: &row.name,
+                dirty: row.unsaved,
+                place: &row.place,
+                security: None,
+                views: &[],
+                collapsed: false,
+                agent: None,
+                agent_tip: "",
+            })
+            .collect(),
+        selected: shown,
+        shown_selected: (!app.start_shown()).then_some(shown),
         pop_out: false,
         title_bar: true,
         double_click_renames: false,
         rename: None,
         menu: &menu,
         close_name: "Close the model",
-        close_tip: "Close the model: a new, empty one takes its place (File › New)",
+        close_tip: "Close the model",
         more_tip: "Every model",
-        new_tip: "New model (File › New)",
+        new_tip: "New model in its own tab",
         id: egui::Id::unique("fc_document_tabs"),
         handles: TAB_HANDLES,
         views_as_tabs: false,
@@ -432,15 +425,21 @@ fn document_tab(app: &mut ModelApp, ui: &mut egui::Ui, r: Rect, x0: f32, x1: f32
     let mut tabs_ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
     tabs_ui.set_clip_rect(room.intersect(ui.clip_rect()));
     let actions = app_bar::tabs(&mut tabs_ui, &mut strip, r, x0, x1);
-    if let Some(tab) = solidcraft_ui_registry::rect_of("document_tab:0") {
+    if let Some(tab) = solidcraft_ui_registry::rect_of(&format!("document_tab:{shown}")) {
         app.place("document_tab", tab);
     }
     for action in actions {
         match action {
-            app_bar::TabAction::Close(_) | app_bar::TabAction::New => app.new_model(),
-            app_bar::TabAction::Menu { id, .. } if id == "close" => app.new_model(),
+            // A refusal (a job runs, a file is being chosen) is told in the status line.
+            app_bar::TabAction::Close(i) => drop(app.close_tab(i)),
+            app_bar::TabAction::New => drop(app.new_tab()),
+            app_bar::TabAction::Menu { tab, id } if id == "close" => drop(app.close_tab(tab)),
             app_bar::TabAction::Maximize => window_chrome::toggle_maximize(ui.ctx()),
-            app_bar::TabAction::Select(_) => app.close_start(),
+            app_bar::TabAction::Select(i) => {
+                app.close_start();
+                let _ = app.show_tab(i);
+            }
+            app_bar::TabAction::Reorder { from, to } => app.move_tab(from, to),
             _ => {}
         }
     }
