@@ -266,8 +266,12 @@ yields the coupled Mindlin–Reissner equilibrium equations at each shell edge n
   unconstrained; the two bending/twisting equations are formed by projecting `F_A^θ` onto
   `U = [v_0, v_1]` via `E = U (Uᵀ K_A U)⁻¹ Uᵀ` and pivoting on the two global rotational axes
   outside the largest component of the null vector (frame-invariant, pivot conditioning ≤ √2).
-- At a folded corner where non-coplanar shell edges meet (`K_thick` has rank 3), all three
-  rotations are eliminated via `K_A⁻¹ F_A^θ = 0`.
+- At a folded corner where non-coplanar shell edges meet and `K_thick` passes the numerical rank
+  threshold (`ROT_RANK_TOL = 1e-2`, i.e., `λ_2 / λ_0 ≥ 10⁻²`, bounding the projection condition
+  number to `λ_0 / λ_2 ≤ 100`), all three rotations are eliminated via `K_A⁻¹ F_A^θ = 0`. Shallow
+  folds below that threshold (for two equally weighted shell edges, `λ_2 / λ_0 = sin²(α/2) < 10⁻²`,
+  i.e., kink angle `α < 2 arcsin(0.1) ≈ 11.5°`, such as a `10°` fold) are classified as rank 2 and
+  emit only two rotational rows, leaving the approximate drilling axis unconstrained.
 - Because `u_0(s) + θ(s) × (x_m − x_ref(s)) − u_m` vanishes identically pointwise at every
   quadrature point under any rigid-body motion, all six rigid-body modes remain exact across
   offsets, standoff gaps, partial edge overlaps, beveled faces, and grazing slivers, and rotations
