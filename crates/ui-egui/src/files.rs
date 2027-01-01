@@ -2557,7 +2557,7 @@ pub fn file_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
     // Each group behind a rule, as the others.
     crate::frame::menu_separator(ui);
     crate::frame::menu_heading(ui, "Write Deck");
-    for c in fieldcraft_engine::catalogue::CATALOGUE.iter().filter(|c| c.panel == "Decks" && c.id != "deck.read") {
+    for c in fieldcraft_engine::catalogue::CATALOGUE.iter().filter(|c| c.id.starts_with("deck.write.")) {
         let format = c.preset().get("format").and_then(Value::as_str).map(str::to_string);
         let soon = c.milestone().map(|m| format!("soon · {m}"));
         let enabled = format.is_some() && soon.is_none();
@@ -2595,6 +2595,38 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// File › Write Deck lists every deck format, and each opens the form that writes it.
+    #[test]
+    fn the_file_menu_writes_every_deck_format() {
+        let ids: Vec<&str> = fieldcraft_engine::catalogue::CATALOGUE.iter().map(|c| c.id).filter(|id| id.starts_with("deck.write.")).collect();
+        assert_eq!(ids.len(), fieldcraft_decks::FORMATS.len(), "{ids:?}");
+        for id in ids {
+            let mut app = ModelApp::new(Session::default());
+            let ctx = egui::Context::default();
+            let frame = |app: &mut ModelApp, events: Vec<egui::Event>| {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+                let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                });
+                out.textures_delta.clear();
+            };
+            frame(&mut app, vec![]);
+            app.prompt = None;
+            app.ui.menu = Some("file".into());
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            let at = solidcraft_ui_registry::handle_at(&format!("menu:{id}")).unwrap_or_else(|| panic!("{id} is not in the File menu"));
+            let press =
+                |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(&mut app, vec![press(false)]);
+            assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("deck.write"), "{id}");
+        }
     }
 
     #[derive(Default)]
