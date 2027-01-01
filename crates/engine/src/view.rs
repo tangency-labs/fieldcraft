@@ -199,6 +199,16 @@ pub(crate) fn mesh_outlines<'a>(display: &'a DisplayMesh, style: Style, p: &Pale
     })
 }
 
+/// The edges of the beams' sections drawn in `style`: as for the other elements none when shaded, and a round
+/// section's facets, which are no edges of it, in the wireframe alone.
+fn beam_outlines(display: &DisplayMesh, style: Style) -> impl Iterator<Item = &fieldcraft_render::BeamEdge> {
+    display.beam_edges.iter().filter(move |e| match style {
+        Style::Shaded => false,
+        Style::ShadedEdges => !e.facet,
+        Style::Wireframe => true,
+    })
+}
+
 /// The scene for `display` drawn in `style` with `p`'s colours: the one builder of the window's
 /// viewport and the headless pictures, so both draw the same model.
 ///
@@ -222,7 +232,7 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     }
     if show.mesh {
         s.lines = mesh_outlines(display, style, p).collect();
-        s.lines.extend(display.beam_edges.iter().map(|e| SceneLine { a: e.p[0], b: e.p[1], color: p.mesh_edge, width: EDGE_WIDTH }));
+        s.lines.extend(beam_outlines(display, style).map(|e| SceneLine { a: e.p[0], b: e.p[1], color: p.mesh_edge, width: EDGE_WIDTH }));
     }
     // Face boundaries in every style: they are the geometry's outline. Over the mesh they are
     // the element edges on geometry edges, so they lie exactly on the element faces; the
@@ -265,7 +275,7 @@ pub(crate) fn drop_beam_sections(scene: &mut Scene, display: &DisplayMesh, style
         }
     }
     let outlines = display.edges.iter().filter(|e| style != Style::Shaded || e.wire).count();
-    if let Some(range) = drop(outlines, display.beam_edges.len(), scene.lines.len()) {
+    if let Some(range) = drop(outlines, beam_outlines(display, style).count(), scene.lines.len()) {
         scene.lines.drain(range);
     }
 }
@@ -1534,6 +1544,39 @@ pub fn render_png(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette
 #[cfg(test)]
 mod tests {
     use fieldcraft_render::StandardView;
+
+    /// A shaded beam has no section edges, and with edges a pipe has its ends' rims but not its facets.
+    #[test]
+    fn a_beams_section_edges_follow_the_style() {
+        for (profile, sides, round) in [
+            (json!({"type": "pipe", "radius": 50, "thickness": 5}), None, true),
+            (json!({"type": "rectangle", "width": 60, "height": 90}), Some(4), false),
+        ] {
+            let mut s = Session::default();
+            s.run_script(&json!([
+                {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+                {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1000, 0, 0]}},
+                {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+                {"command": "model.set.create", "params": {"name": "beam", "elements": [1]}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+                {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": profile, "orientation": [0, 1, 0]}}}
+            ]))
+            .unwrap();
+            let d = DisplayMesh::from_model(&s.model);
+            let all = d.beam_edges.len();
+            assert!(all > 0 && all.is_multiple_of(3) && sides.is_none_or(|n| all == 3 * n));
+            let count = |style| beam_outlines(&d, style).count();
+            assert_eq!([Style::Shaded, Style::ShadedEdges, Style::Wireframe].map(count), [0, if round { all * 2 / 3 } else { all }, all]);
+            let p = Palette::LIGHT;
+            for style in Style::ALL {
+                let mut scene = build(&d, style, Show::DEFAULT, &p);
+                let lines = scene.lines.len();
+                drop_beam_sections(&mut scene, &d, style);
+                assert_eq!(lines - scene.lines.len(), count(style), "{style:?}");
+                assert_eq!(scene.lines.len(), d.lines.len(), "the line elements stay");
+            }
+        }
+    }
 
     /// However a contour's face is turned, its colour is still closer to its own swatch in the
     /// legend than to any other, up to the most bands a legend has, in either colour map (distance

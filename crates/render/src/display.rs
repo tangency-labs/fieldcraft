@@ -79,6 +79,8 @@ pub struct DisplayLine {
 pub struct BeamEdge {
     pub p: [Vec3; 2],
     pub nodes: [u32; 2],
+    /// Between two facets of a round section, along the beam: where the drawing bends, not the surface.
+    pub facet: bool,
 }
 
 /// A point of a beam's axis: where it is undeformed, how it moves and how its section turns there
@@ -824,7 +826,7 @@ impl DisplayMesh {
             edges: self.edges.iter().map(|e| DisplayEdge { p: [at(e.p[0], e.nodes[0]), at(e.p[1], e.nodes[1])], ..*e }).collect(),
             lines: self.lines.iter().map(|l| DisplayLine { a: at(l.a, l.nodes[0]), b: at(l.b, l.nodes[1]), ..*l }).collect(),
             beam_tris: self.beam_tris.iter().map(moved).collect(),
-            beam_edges: self.beam_edges.iter().map(|e| BeamEdge { p: [at(e.p[0], e.nodes[0]), at(e.p[1], e.nodes[1])], nodes: e.nodes }).collect(),
+            beam_edges: self.beam_edges.iter().map(|e| BeamEdge { p: [at(e.p[0], e.nodes[0]), at(e.p[1], e.nodes[1])], ..*e }).collect(),
             nodes: self.nodes.iter().map(|n| DisplayNode { label: n.label, p: at(n.p, n.label) }).collect(),
             ..Default::default()
         };
@@ -946,10 +948,10 @@ impl DisplayMesh {
                     tris.push(DisplayTri { p, nodes: labels, normal, ..*one });
                     bent.tris.push(on);
                 }
-                edges.push(BeamEdge { p: [p0, q0], nodes: [n0, n1] });
+                edges.push(BeamEdge { p: [p0, q0], nodes: [n0, n1], facet: rim.last().is_some_and(|e| e.facet) });
             }
             for ((_, ring, _), rim) in [rings.first(), rings.last()].into_iter().flatten().zip(rim) {
-                edges.push(BeamEdge { p: *ring, nodes: rim.nodes });
+                edges.push(BeamEdge { p: *ring, ..*rim });
             }
         }
         for (_, axis) in bent.axes.values() {
@@ -1035,6 +1037,7 @@ fn extrude_beam_profile(
     let v = Vec3::from(orientation);
     let Some(local1) = (v - axis * v.dot(axis)).normalized() else { return };
     let local2 = axis.cross(local1);
+    let round = matches!(profile, fieldcraft_model::BeamProfile::Circle { .. } | fieldcraft_model::BeamProfile::Pipe { .. });
     for loop_pts in beam_profile_loops(profile) {
         let n = loop_pts.len();
         if n < 3 {
@@ -1049,9 +1052,9 @@ fn extrude_beam_profile(
             let normal = (a1 - a0).cross(axis).normalized().unwrap_or(local1);
             tris.push(DisplayTri { p: [a0, a1, b1], normal, nodes: [nodes[0], nodes[0], nodes[1]], kind, element, face: 0, wire: false });
             tris.push(DisplayTri { p: [a0, b1, b0], normal, nodes: [nodes[0], nodes[1], nodes[1]], kind, element, face: 0, wire: false });
-            edges.push(BeamEdge { p: [a0, a1], nodes: [nodes[0]; 2] });
-            edges.push(BeamEdge { p: [b0, b1], nodes: [nodes[1]; 2] });
-            edges.push(BeamEdge { p: [a0, b0], nodes });
+            edges.push(BeamEdge { p: [a0, a1], nodes: [nodes[0]; 2], facet: false });
+            edges.push(BeamEdge { p: [b0, b1], nodes: [nodes[1]; 2], facet: false });
+            edges.push(BeamEdge { p: [a0, b0], nodes, facet: round });
         }
     }
 }
