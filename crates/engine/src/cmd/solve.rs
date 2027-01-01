@@ -2589,17 +2589,21 @@ fn probe_frame(r: &ExplicitResult, step: &str, nodes: &[u32], elements: &[u32], 
         .map(|&l| {
             let i =
                 r.elements.binary_search(&l).map_err(|_| EngineError::Params(format!("element {l} has no result (it is not a solved element)")))?;
+            // The stress at a beam's axis leaves out its bending and torsion: it has its section
+            // forces instead.
+            let beam = by_label(&f.beams, l, |b| b.label);
+            let stress = f.stress.get(i).filter(|_| beam.is_none());
             let mut obj = json!({
                 "element": l,
-                "stress": f.stress.get(i),
-                "von_mises": f.stress.get(i).map(fieldcraft_fem::von_mises),
-                "strain": f.strain.get(i),
+                "stress": stress,
+                "von_mises": stress.map(fieldcraft_fem::von_mises),
+                "strain": f.strain.get(i).filter(|_| beam.is_none()),
                 "plastic_strain": f.plastic_strain.get(i),
                 "damage": f.damage.get(i),
                 "temperature": f.temperature.get(i),
                 "eroded": f.failed.get(i),
             });
-            if let Some(beam) = by_label(&f.beams, l, |b| b.label)
+            if let Some(beam) = beam
                 && let Some(map) = obj.as_object_mut()
             {
                 map.insert("beam".into(), json!(beam.forces));
@@ -4862,6 +4866,46 @@ pub(crate) mod tests {
         assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
     }
 
+    /// An explicit beam bent beside a stretched rod: the rod's nodes show the rod's stress alone, not its
+    /// average with the beam's, and the beam's free end shows none.
+    #[test]
+    fn explicit_contours_leave_beams_out() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [100, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [100, 0, 100]}},
+            {"command": "mesh.node.add", "params": {"label": 4, "xyz": [200, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 4]}},
+            {"command": "mesh.element.add", "params": {"label": 3, "kind": "rod2", "nodes": [2, 3]}},
+            {"command": "model.set.create", "params": {"name": "bar", "elements": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "tie", "elements": [3]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "top", "nodes": [3]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [4]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}, "density": 7.85e-9}},
+            {"command": "model.section.create", "params": {"name": "Bar", "set": "bar", "material": "Steel",
+                "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 10, "height": 10}, "orientation": [0, 1, 0]}}},
+            {"command": "model.section.create", "params": {"name": "Tie", "set": "tie", "material": "Steel", "kind": {"type": "rod", "area": 5}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hang", "type": "displacement", "target": {"set": "top"}, "values": [0, 0, 0, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -100]}},
+            {"command": "model.step.create", "params": {"name": "Drop", "procedure": {"type": "explicit_dynamic", "end_time": 1e-3},
+                "boundary_conditions": ["clamp", "hang"], "loads": ["push"]}},
+            {"command": "solve.explicit", "params": {"step": "Drop"}}
+        ]))
+        .unwrap();
+        let probe = s.execute("solve.probe", &json!({"step": "Drop", "elements": [1, 3]})).unwrap();
+        assert!(probe["elements"][0]["von_mises"].is_null() && probe["elements"][0]["beam"].is_object(), "{probe}");
+        let rod = probe["elements"][1]["von_mises"].as_f64().unwrap();
+        let result = s.result("Drop").unwrap();
+        let shown = crate::results::field_values(&s.model, result, crate::results::Field::VonMises, crate::results::Pick::default()).unwrap();
+        let at = |label: u32| shown[result.nodes().binary_search(&label).unwrap()];
+        assert!(rod > 1.0 && [2, 3].iter().all(|n| (at(*n) / 1e6 - rod).abs() < 1e-9 * rod), "{rod}: {shown:?}");
+        assert!(at(1).is_nan() && at(4).is_nan(), "{shown:?}");
+    }
+
     /// An explicit beam cantilever driven by a smooth tip load and moment through commands: checks
     /// rotations, beam end forces, constraint moments, histories, contours, and the 6-DOF gate.
     #[test]
@@ -4923,7 +4967,12 @@ pub(crate) mod tests {
         assert_eq!(probe["units"]["rotation"], "rad", "{probe}");
         assert_eq!(probe["units"]["angular_velocity"], "rad/s", "{probe}");
         assert!(probe["elements"][0]["beam"]["ends"].as_array().is_some(), "{probe}");
-        assert!(probe["elements"][0]["von_mises"].as_f64().unwrap() > 0.0, "{probe}");
+        // The stress at its axis would leave out the bending: a beam has its section forces only.
+        for key in ["stress", "von_mises", "strain"] {
+            assert!(probe["elements"][0][key].is_null(), "{key}: {probe}");
+        }
+        let refused = s.execute("results.contour", &json!({"step": "Flex", "field": "von_mises"})).unwrap_err().to_string();
+        assert!(refused.contains("has no von mises stress"), "{refused}");
 
         // Default Session display system is mm-t-s-N-MPa (moment = N·mm, angle = rad, angular_velocity = rad/s).
         let hist = s.execute("solve.history", &json!({"step": "Flex", "every": 1})).unwrap();
@@ -4971,8 +5020,8 @@ pub(crate) mod tests {
 
         s.execute("model.units", &json!({"system": "default"})).unwrap();
 
-        let contour = s.execute("results.contour", &json!({"step": "Flex", "field": "von_mises"})).unwrap();
-        assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
+        let contour = s.execute("results.contour", &json!({"step": "Flex", "field": "displacement"})).unwrap();
+        assert_eq!(contour["contour"]["field"], "displacement", "{contour}");
 
         let err = s.execute("solve.explicit", &json!({"step": "Flex", "max_dofs": 23})).unwrap_err().to_string();
         assert!(err.contains("24 degrees of freedom") && err.contains("23"), "expected 24-DOF limit error, got: {err}");
