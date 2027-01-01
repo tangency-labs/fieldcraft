@@ -214,17 +214,35 @@ impl<'a> Names<'a> {
     }
 }
 
+/// Whether a design has what references name, its names found once.
+pub(super) struct Resolver<'a> {
+    names: Names<'a>,
+    sketches: SketchNames,
+}
+
+impl<'a> Resolver<'a> {
+    pub(super) fn new(design: &'a Design) -> Self {
+        Self { names: Names::new(design), sketches: SketchNames::new(design) }
+    }
+
+    pub(super) fn has(&mut self, r: &GeometryRef) -> bool {
+        self.sketches.resolves(r).unwrap_or_else(|| self.names.resolves(r))
+    }
+}
+
 /// Every definition's use of a name `design` lacks on a body it has, in
 /// [`Model::name_uses`]'s order (a body the design lacks altogether may be an imported surface's,
 /// and is the open's `stale.sets` and `stale.mesh_bodies`; a solid a midsurface stands for comes
 /// back with its faces, so what names it waits).
 pub(crate) fn stale_uses(model: &Model, design: &Design) -> Vec<Stale> {
     let mut known: BTreeMap<GeometryRef, bool> = BTreeMap::new();
-    let mut names = Names::new(design);
-    let sketches = SketchNames::new(design);
+    let mut resolver = Resolver::new(design);
     let mut out = Vec::new();
-    for u in model.name_uses().into_iter().filter(|u| !bodies_for(design, &u.reference.body).is_empty() || sketches.has(&u.reference.body)) {
-        let ok = *known.entry(u.reference.clone()).or_insert_with(|| sketches.resolves(&u.reference).unwrap_or_else(|| names.resolves(&u.reference)));
+    for u in model.name_uses() {
+        if bodies_for(design, &u.reference.body).is_empty() && !resolver.sketches.has(&u.reference.body) {
+            continue;
+        }
+        let ok = *known.entry(u.reference.clone()).or_insert_with(|| resolver.has(&u.reference));
         if !ok {
             out.push(Stale { owner: u.owner, reference: u.reference });
         }

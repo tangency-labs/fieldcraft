@@ -383,7 +383,7 @@ fn polyline_centroid(points: &[[f64; 3]]) -> ([f64; 3], f64) {
     (if length > 0.0 { scale3(sum, 1.0 / length) } else { points.first().copied().unwrap_or_default() }, length)
 }
 
-fn centre(s: &mut Session, p: &Value) -> Result<Value> {
+pub(super) fn centre(s: &mut Session, p: &Value) -> Result<Value> {
     let geometry: Vec<GeometryRef> = super::opt(p, "geometry")?.unwrap_or_default();
     let nodes: Vec<u32> = super::opt(p, "nodes")?.unwrap_or_default();
     if geometry.len() + nodes.len() > MAX_CENTRE_ITEMS {

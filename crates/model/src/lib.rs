@@ -102,7 +102,7 @@ pub use fluids::{
     SurfaceCondition, SurfaceThermalBoundary, ThermalCondition, ThermalContact, ThinWall,
 };
 pub use geometry::{BodyMesh, Classification, Entity, GeometryRef};
-pub use geometry_names::NameUse;
+pub use geometry_names::{EntityMap, NameUse};
 pub use initial::InitialField;
 pub use instances::{PartInstance, check_rigid_transform};
 pub use line_axis::{AxisProblem, ORIENTATION_PARALLEL, check_line_axis};

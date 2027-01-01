@@ -962,6 +962,7 @@ const GEOMETRY_REPLIES: &[(&str, Numbers)] = &[
         ],
     ),
     ("geometry.centre", &[("/point", Dim::Length)]),
+    ("geometry.remap", &[("/references/*/to/*/point", Dim::Length)]),
     ("geometry.import.mesh", &[("/size", Dim::Length)]),
     (
         "geometry.check",

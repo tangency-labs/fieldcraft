@@ -66,6 +66,7 @@ pub(crate) mod plan;
 mod project;
 mod psd;
 pub(crate) mod relax;
+mod remap;
 mod render;
 pub mod replace;
 pub(crate) mod results;
@@ -108,6 +109,7 @@ pub static ALL: &[CommandSpec] = &[
     geometry::BODIES,
     geometry::FEATURES,
     geometry::CENTRE,
+    remap::REMAP,
     geometry::CHECK,
     geometry::TESSELLATE,
     geometry::IMPORT_MESH,

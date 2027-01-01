@@ -3637,6 +3637,37 @@ pub const RIGID_WALL_EDIT: &[Field] = &[
     xyz("normal", "Normal", D::None).help("The wall's normal, pointing to the side the nodes stay on.").hint("unchanged"),
     FRICTION,
 ];
+/// One entity of a design: a body, or one of its faces, edges or vertices.
+const ENTITY: &[Field] = &[
+    reference("body", "Body", C::Body).help("The body; alone, the whole body.").req(),
+    topology("face", "Face", Side3::Face, "body").help("A persistent face name of the body."),
+    topology("edge", "Edge", Side3::Edge, "body").help("A persistent edge name of the body."),
+    topology("vertex", "Vertex", Side3::Vertex, "body").help("A persistent vertex name of the body."),
+];
+/// What a setup names now: its body is typed, since the open design may have none of that name.
+const ENTITY_NAMED: &[Field] = &[
+    text("body", "Body").help("The body's name in the setup, which the open design may lack; alone, the whole body.").req(),
+    topology("face", "Face", Side3::Face, "body").help("A persistent face name of the body."),
+    topology("edge", "Edge", Side3::Edge, "body").help("A persistent edge name of the body."),
+    topology("vertex", "Vertex", Side3::Vertex, "body").help("A persistent vertex name of the body."),
+];
+pub const REMAP: &[Field] = &[
+    rows(
+        "map",
+        "Map",
+        &[
+            group("from", "From", ENTITY_NAMED).help("What the model names now.").req(),
+            rows_up_to("to", "To", ENTITY, super::remap::MAX_TARGETS)
+                .help("What it is in the open design: one entity, or the several it was cut into.")
+                .req()
+                .non_empty(),
+        ],
+    )
+    .help("Each entity the setup names and what it becomes in the open design; run without Apply to list them.")
+    .hint("none: list what there is to map"),
+    flag("apply", "Apply").help("Move the setup; without it, only show what the map would do."),
+    flag("partial", "Partial").help("Apply also while entities the design lacks are not mapped, leaving them as they are."),
+];
 pub const CENTRE: &[Field] = &[
     rows(
         "geometry",
@@ -5446,6 +5477,19 @@ mod tests {
     fn render_frame_range_is_from_and_to() {
         let Kind::NameOrValue { value, .. } = field_of("results.render.save", "frames").kind else { panic!("frames") };
         assert!(matches!(value.kind, Kind::Tuple { labels: ["From", "To"], min: Some(0.0), whole: true, .. }), "{value:?}");
+    }
+
+    /// What a remap moves from may be a body the open design lacks, so it is typed; what it moves to
+    /// is one of the design's.
+    #[test]
+    fn a_remap_names_a_body_the_design_may_lack() {
+        let Kind::Rows { fields, .. } = field_of("geometry.remap", "map").kind else { panic!("map") };
+        let body = |key: &str| match fields.iter().find(|f| f.key == key).unwrap().kind {
+            Kind::Group(f) | Kind::Rows { fields: f, .. } => f.iter().find(|f| f.key == "body").unwrap().kind,
+            other => panic!("{other:?}"),
+        };
+        assert!(matches!(body("from"), Kind::Text), "{:?}", body("from"));
+        assert!(matches!(body("to"), Kind::Ref(C::Body)), "{:?}", body("to"));
     }
 
     /// A1-11: persistent face, edge and vertex names are topology fields of their sibling body,
