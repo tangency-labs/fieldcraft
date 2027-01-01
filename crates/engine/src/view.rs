@@ -130,6 +130,14 @@ pub enum Style {
 
 impl Style {
     pub const ALL: [Style; 3] = [Style::ShadedEdges, Style::Shaded, Style::Wireframe];
+    /// Its name in `view.style`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Style::ShadedEdges => "shaded_edges",
+            Style::Shaded => "shaded",
+            Style::Wireframe => "wireframe",
+        }
+    }
     pub fn label(self) -> &'static str {
         match self {
             Style::ShadedEdges => "Shaded with edges",

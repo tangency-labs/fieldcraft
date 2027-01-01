@@ -77,7 +77,9 @@ which opening it shows again (once its step has a result, from `results.bin` or 
                          "contour": {"field": "temperature", "bands": 12, "range": {"min": 25, "max": 45}},
                          "slice": {"axis": "x", "position": 14.9},
                          "surface": {"show": false},
-                         "streamlines": {"show": true, "count": 64, "max_steps": 4000}}}],
+                         "streamlines": {"show": true, "count": 64, "max_steps": 4000}},
+             "section": {"origin": [5, 0, 0], "normal": [1, 0, 0]},
+             "style": "shaded", "wireframe": ["Shroud"]}],
   "current": "Cutaway"
 }
 ```
@@ -91,6 +93,14 @@ opening the file) runs those commands in turn and aims the app's viewport (or th
 picture) at the camera; what no longer applies (a field the step has not) comes back as a
 warning. At most 1000 views, names 1 to 64 characters; `current` names one of them. The view
 state is outside the definition: it is not in `model.json` and not in a result's definition hash.
+
+`section`, `style` and `wireframe` say how the view cuts and draws the model: `section` is
+`view.section`'s parameters (a point of the plane and the direction of the side taken away, in
+`units`; `{"off": true}` for a model drawn whole), `style` is `view.style`'s and `wireframe` lists
+the bodies drawn as their element edges, every other one shaded. `view.save` writes the three
+together, or none with `display: false`; with `results: false` they are omitted only when `display` is
+omitted or false (an explicit `display: true` writes all three). A view without one (saved before
+FieldCraft kept them, or of the camera only) leaves that setting as it is when it is shown.
 
 `view` keeps the renders too (`results.render.save`): how a saved view becomes a clip.
 
@@ -301,7 +311,7 @@ format.
 | `fieldcraft/5` | FieldCraft with VTU result import | Optional imported frames in `external.bin` and display settings in `external_view`. Format 4 projects open with no imported frames. Step 4 → 5 changes only the tag. Before its first release it also gained three `Load` variants in `model.json` (#981): `hydrostatic_pressure`, `bearing_load` and `remote_load`, each absent in a file without it (so every format 5 file written before them reads as it did). |
 | `fieldcraft/6` | FieldCraft with assembly instances | Optional assembly `instances` metadata on `model.json` (`PartInstance` placements, parent hierarchy, mapped body names, visibility and suppression). Format 5 projects open with empty `instances`. Step 5 → 6 changes only the tag. All new saves use format 6. Older readers report the required format and ask the user to update. |
 | `fieldcraft/7` | FieldCraft with packed results | The results move from `results.bin` into the `results/` entries of a results store, with the aggregate in the manifest's `results/` part (`entries`, `bytes`, `sha256`). Step 6 → 7 changes only the tag. A format 6 file keeps its `results.bin` and reads as it did. A format 7 or later file listing `results.bin`, or a `results/` part in a file of an earlier format, is refused. |
-| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. A size control may also carry its own `growth` rate (#1595); one without it uses the mesh's. `mesh.bin` becomes `MCMESH03`, which adds the beams that have their own orientation (#1536): step 7 → 8 inserts a zero count of them into the `MCMESH02` part, and a format 8 file still holding an `MCMESH02` part reads as one without them. An orientation is a step input, as the mesh is. Before its first release it also gained a boundary condition variant in `model.json`, `lumped_port` (#1795), absent in a file without it (so every format 8 file written before it reads as it did). All new saves use format 8. |
+| `fieldcraft/8` | FieldCraft after 0.11.0 | Two optional fields in `model.json` for stress-life fatigue (#1033): `fatigue` in a material (its S-N data) and `fatigue` in the model (fatigue assessments by step name). A format 7 file has neither. Format 7 was released (0.11.0), so the fields come with a new format: FieldCraft 0.11 refuses a file that may carry them with its "update FieldCraft" message rather than an unknown-field error. Neither is a step input, so saved results stay current. A saved view may keep its section plane, drawing style and wireframe bodies (`section`, `style`, `wireframe`, #1961). A size control may also carry its own `growth` rate (#1595); one without it uses the mesh's. `mesh.bin` becomes `MCMESH03`, which adds the beams that have their own orientation (#1536): step 7 → 8 inserts a zero count of them into the `MCMESH02` part, and a format 8 file still holding an `MCMESH02` part reads as one without them. An orientation is a step input, as the mesh is. Before its first release it also gained a boundary condition variant in `model.json`, `lumped_port` (#1795), absent in a file without it (so every format 8 file written before it reads as it did). All new saves use format 8. |
 
 The optional parts of format 3 were added before its first release. Earlier format 3
 projects open with the same content they had when saved.

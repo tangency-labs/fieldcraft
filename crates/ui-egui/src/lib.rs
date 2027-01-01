@@ -582,6 +582,19 @@ struct PlotKey {
 
 /// A datum form's datum and what it was worked out for (revision, command, form text).
 type DatumPreview = (Option<(u64, &'static str, String)>, Option<fieldcraft_model::Datum>);
+/// What the open Section View form's picks place ([`ModelApp::section_preview`]).
+#[derive(Default)]
+struct SectionPreview {
+    /// The revision, the form's opening, its text and the input units this is for.
+    key: Option<(u64, u64, String, DisplaySystem)>,
+    /// The plane, or the last one the picks of this opening placed.
+    plane: Option<fieldcraft_render::section::Plane>,
+    /// Why the picks place none now.
+    why: Option<String>,
+    /// A selection the form holding picks could not take: the form's opening and text and the selection's
+    /// generation it was refused at, and why.
+    refused: Option<(u64, String, u64, String)>,
+}
 /// The nodes the open Merge Nodes form would merge (both of each pair), and the revision and form
 /// text they are for.
 type MergePreview = (Option<(u64, String)>, Arc<Vec<u32>>);
@@ -656,6 +669,7 @@ pub struct ModelApp {
     pub dialog: Option<ParamsDialog>,
     /// The datum the open form defines, and the revision, command and form text it is for.
     preview: std::cell::RefCell<DatumPreview>,
+    section_preview: std::cell::RefCell<SectionPreview>,
     merge_preview: std::cell::RefCell<MergePreview>,
     relax_preview: std::cell::RefCell<RelaxPreview>,
     face_words: std::cell::RefCell<FaceWordsCache>,
@@ -931,6 +945,7 @@ impl ModelApp {
             panel_extents: Default::default(),
             dialog: None,
             preview: Default::default(),
+            section_preview: Default::default(),
             merge_preview: Default::default(),
             relax_preview: Default::default(),
             face_words: Default::default(),
@@ -1128,6 +1143,8 @@ impl ModelApp {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
         let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
         let wireframe = self.session.wireframe.clone();
+        // The viewport's style is the session's, so a saved view and a picture take it.
+        self.session.style = self.ui.style;
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
         let r = self.session.execute(id, &params).map_err(|e| match e {
@@ -1138,6 +1155,7 @@ impl ModelApp {
             }
             e => Failure { message: e.to_string(), refused: None },
         });
+        self.ui.style = self.session.style;
         if r.is_ok() && matches!(id, "results.animate" | "results.import.vtu") {
             self.external_clock = None;
         }
@@ -1277,6 +1295,9 @@ impl ModelApp {
         // A script waits for the background job, as a command does: the job's session would
         // replace what it changed.
         self.ensure_idle()?;
+        // The viewport's style is the session's, as for a command: a script's view and picture take it,
+        // and the style it leaves is the viewport's.
+        self.session.style = self.ui.style;
         let mut last_tab = None;
         let r = self
             .session
@@ -1290,6 +1311,7 @@ impl ModelApp {
             })
             .map(|_| ())
             .map_err(|e| e.to_string());
+        self.ui.style = self.session.style;
         self.model_changed();
         if r.is_ok()
             && let Some(tab) = last_tab
@@ -2039,7 +2061,7 @@ impl ModelApp {
             (self.session.external_generation(), view.frame, view.association, &view.field, view.component, &view.displacement, view.scale.to_bits())
                 .hash(&mut h);
         }
-        format!("{:?}", self.datum_preview()).hash(&mut h);
+        format!("{:?}", (self.datum_preview(), self.section_preview())).hash(&mut h);
         h.finish()
     }
 
@@ -2125,11 +2147,13 @@ impl ModelApp {
         {
             let colors = theme::Tokens::get(self.ui.dark).palette();
             let bands = self.session.external_bands();
-            let (scene, drawn, shown) = fieldcraft_engine::external_view::scene(frame, view, self.ui.style, self.ui.show(), &colors, bands, None);
+            let (mut scene, drawn, shown) = fieldcraft_engine::external_view::scene(frame, view, self.ui.style, self.ui.show(), &colors, bands, None);
             self.external_bounds = scene::Show { mesh: true, ..self.ui.show() }.extent(&drawn);
             self.external_display_error = shown.failed.into_iter().next();
-
-            self.scene = (Some(key), scene, Aabb3::EMPTY);
+            let preview = self.section_preview();
+            let previewed = preview
+                .map_or(Aabb3::EMPTY, |plane| scene::section_preview(&mut scene, &plane, &self.external_bounds, &theme::Tokens::get(self.ui.dark)));
+            self.scene = (Some(key), scene, previewed);
         }
         if self.scene.0 != Some(key) {
             self.external_display_error = None;
@@ -2173,6 +2197,11 @@ impl ModelApp {
                     scene::seeds(&mut s, &self.session.model, &self.pick.names, &self.display.1, &t);
                 }
                 scene::sizes(&mut s, &self.session.model, &self.pick.names, &self.display.1, self.session.units(), &t);
+            }
+            // The plane the open Section View form's picks place, over results too.
+            if let Some(plane) = self.section_preview() {
+                let (drawn, shown) = self.displayed_model();
+                datums.union(scene::section_preview(&mut s, &plane, &shown.extent(drawn), &t));
             }
             self.scene = (Some(key), s, datums);
         }
@@ -2797,6 +2826,53 @@ impl ModelApp {
             *cache = (Some(key), datum);
         }
         cache.1
+    }
+
+    /// Bring [`Self::section_preview`] up to the open form: worked out once per form text and model
+    /// revision (a design edge costs a design query).
+    fn update_section_preview(&self) {
+        let mut cache = self.section_preview.borrow_mut();
+        let Some(d) = self.dialog.as_ref().filter(|d| d.command == "view.section") else {
+            if cache.key.is_some() {
+                *cache = SectionPreview::default();
+            }
+            return;
+        };
+        // The input units count: a bare number is read in them, so a units change moves the plane.
+        let units = self.session.input_units();
+        if cache.key.as_ref().is_some_and(|(r, o, text, u)| (*r, *o, text, u) == (self.revision, d.opening, &d.text, units)) {
+            return;
+        }
+        let params = serde_json::from_str::<Value>(&d.text).unwrap_or(Value::Null);
+        // Across the model's revisions too: one that only changes what is shown is no reason to drop it.
+        let same_form = cache.key.as_ref().is_some_and(|(_, opening, _, _)| *opening == d.opening);
+        let last = cache.plane.filter(|_| same_form);
+        let (plane, why) = match fieldcraft_engine::cmd::section_preview(&self.session, &params) {
+            None => (None, None),
+            Some(Ok(plane)) => (Some(plane), None),
+            // Picks that make no plane yet leave the last one drawn.
+            Some(Err(why)) => (last, Some(why)),
+        };
+        let refused = cache.refused.take();
+        *cache = SectionPreview { key: Some((self.revision, d.opening, d.text.clone(), units.clone())), plane, why, refused };
+    }
+
+    /// The plane the open Section View form's picks place, drawn before OK; while they place none,
+    /// the last one they did.
+    pub fn section_preview(&self) -> Option<fieldcraft_render::section::Plane> {
+        self.update_section_preview();
+        self.section_preview.borrow().plane
+    }
+
+    /// Why the open Section View form's picks place no plane, in the form's words; or why what is selected
+    /// now could not take the place of the picks the form holds, until either changes.
+    pub(crate) fn section_refusal(&self) -> Option<String> {
+        self.update_section_preview();
+        let cache = self.section_preview.borrow();
+        let now = |(opening, text, generation, _): &&(u64, String, u64, String)| {
+            *generation == self.pick.generation && self.dialog.as_ref().is_some_and(|d| d.opening == *opening && d.text == *text)
+        };
+        cache.refused.as_ref().filter(now).map(|(.., why)| why.clone()).or_else(|| cache.why.clone())
     }
 
     /// The definition selected in the browser, when it has symbols.
@@ -3680,6 +3756,8 @@ impl ModelApp {
                 self.set_hex_slot(selection::next_slot(&filled, slot), None);
                 filled
             }
+            selection::Target::Plane => selection::with_plane(&params, &self.pick.selection)
+                .ok_or("a section goes through a planar face, an edge and a point off it, or three points: pick those")?,
             selection::Target::Bodies => {
                 let bodies = selection::bodies(&self.pick.selection).ok_or("no geometry is selected: pick cells with Select: Bodies")?;
                 let mut out = params.as_object().cloned().unwrap_or_default();
@@ -4003,12 +4081,16 @@ impl ModelApp {
             self.ui.select_tab(Tab::View);
             self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::IfOffscreen);
         }
-        // A one-cell-deep finite-volume result opens looking along its normal, its edges off.
+        // A one-cell-deep finite-volume result opens looking along its normal, its edges off
+        // (in the style of the saved view that shows it, when that keeps one).
+        let styled = self.session.view.current.as_deref().and_then(|v| self.session.view.saved(v)).is_some_and(|v| v.style.is_some());
         if shown
             && !self.results_shown
             && let Some((view, style)) = framing::opening_view(results::shown_normal(&self.session))
         {
-            self.ui.style = style;
+            if !styled {
+                self.ui.style = style;
+            }
             self.set_view(view);
         }
         self.results_shown = shown;
@@ -4132,12 +4214,22 @@ impl ModelApp {
     /// ([`ParamsDialog::picked_into`]).
     fn fill_form_picks(&mut self, target: selection::Target, params: &Value) {
         if !self.pick.selection.is_empty() {
-            // A selection the target cannot take (nodes for an edge seed) leaves the form as it is.
-            let _ = self.use_selection_in_dialog();
+            // A selection the target cannot take (nodes for an edge seed) leaves the form as it is. A section
+            // form that holds picks says so: it would run with them, not with what is selected.
+            if let Err(why) = self.use_selection_in_dialog()
+                && target == selection::Target::Plane
+                && !selection::form_picks(target, params).is_empty()
+                && let Some(d) = self.dialog.as_ref()
+            {
+                self.section_preview.get_mut().refused = Some((d.opening, d.text.clone(), self.pick.generation, why));
+            }
             return;
         }
         let mut out = params.as_object().cloned().unwrap_or_default();
         match target {
+            selection::Target::Plane => {
+                out = selection::without_plane(params).as_object().cloned().unwrap_or_default();
+            }
             selection::Target::Edges => {
                 out.remove("edges");
             }
@@ -5138,6 +5230,25 @@ mod tests {
         assert_eq!(app.cam.yaw, 1.0);
     }
 
+    /// #1961: a saved view keeps the viewport's style, and showing it draws the viewport in it.
+    #[test]
+    fn a_saved_view_brings_back_the_viewports_style_and_section() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.ui.style = Style::Shaded;
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        assert_eq!(app.ui.style, Style::Shaded, "another command leaves it");
+        let plane = app.session.section;
+        app.run("view.save", json!({"name": "Cut"})).unwrap();
+        app.ui.style = Style::Wireframe;
+        app.run("view.section", json!({"off": true})).unwrap();
+        app.run("view.restore", json!({"name": "Cut"})).unwrap();
+        assert_eq!((app.ui.style, app.session.section.is_some()), (Style::Shaded, plane.is_some()));
+        // A new model is drawn in the viewport's style.
+        app.run("file.new", json!({})).unwrap();
+        assert_eq!(app.ui.style, Style::Shaded);
+    }
+
     #[test]
     fn restoring_a_saved_fit_without_a_target_preserves_camera_placement() {
         let mut app = ModelApp::new(Session::default());
@@ -5500,6 +5611,73 @@ mod tests {
         assert!(app.moving_nodes() && app.node_drag.is_none(), "the form stays open for the next drag");
         app.run("edit.undo", json!({})).unwrap();
         assert_eq!(app.session.model, start);
+    }
+
+    /// Section View from picks (#1962): nodes picked one by one go in the form in their order, its
+    /// plane is previewed, a pick that makes none keeps the last plane and says why, and OK cuts
+    /// there; clearing the picks takes them out.
+    #[test]
+    fn section_view_goes_through_picked_nodes() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("model.units", json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let corners = json!([[0, 0, 0], [12, 0, 0], [12, 8, 0], [0, 8, 0], [0, 0, 4], [12, 0, 4], [12, 8, 4], [0, 8, 4]]);
+        app.run("mesh.block", json!({"body": "Block", "kind": "hex8", "corners": corners, "divisions": [3, 2, 1]})).unwrap();
+        let node = |app: &ModelApp, p: [f64; 3]| {
+            let at = |n: &fieldcraft_model::Node| (0..3).all(|k| (n.xyz[k] * 1e3 - p[k]).abs() < 1e-9);
+            app.session.model.nodes().iter().find(|(_, n)| at(n)).map(|(l, _)| *l).unwrap()
+        };
+        let [a, b, c] = [[4.0, 0.0, 0.0], [4.0, 0.0, 4.0], [4.0, 4.0, 0.0]].map(|p| node(&app, p));
+        let bare = app.scene().1.on_top.len();
+        app.open_form("view.section", json!({}));
+        assert_eq!((app.section_preview(), app.section_refusal()), (None, None));
+        let pick = |app: &mut ModelApp, items: &[u32]| {
+            app.select(items.iter().map(|n| selection::Item::Node(*n)), selection::Mode::Replace);
+            app.use_selection_in_dialog().unwrap();
+        };
+        // Picked in the order c, b, a: the selection itself is kept by label.
+        pick(&mut app, &[c]);
+        assert!(app.section_refusal().unwrap().contains("1 of 3"));
+        pick(&mut app, &[c, b]);
+        pick(&mut app, &[c, b, a]);
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!(params["through"]["nodes"], json!([c, b, a]), "{params}");
+        let plane = app.section_preview().unwrap();
+        assert!((plane.origin.x - 0.004).abs() < 1e-12 && plane.normal.x.abs() > 0.999 && app.section_refusal().is_none(), "{plane:?}");
+        assert_eq!(app.session.section, None, "a preview cuts nothing");
+        assert!(app.scene().1.on_top.len() > bare, "the plane and its arrow are drawn");
+        // One node of a line with two others: explained, and the last plane stays.
+        let far = node(&app, [4.0, 8.0, 0.0]);
+        pick(&mut app, &[c, a, far]);
+        assert!(app.section_refusal().unwrap().contains("one line"));
+        assert_eq!(app.section_preview(), Some(plane));
+        app.model_changed();
+        assert_eq!(app.section_preview(), Some(plane), "what only changes the display keeps it too");
+        pick(&mut app, &[c, b, a]);
+        // More nodes than a section takes: the form keeps its picks and waits, until the selection is one it takes.
+        app.follow_form_picks();
+        assert_eq!(app.section_refusal(), None);
+        // What is still picked keeps its place, so the same nodes may come in another order and face the other way.
+        let (text, plane) = (app.dialog.as_ref().unwrap().text.clone(), app.section_preview().unwrap());
+        let many: Vec<u32> = app.session.model.nodes().keys().copied().take(9).collect();
+        app.select(many.into_iter().map(selection::Item::Node), selection::Mode::Replace);
+        app.follow_form_picks();
+        assert!(app.section_refusal().unwrap().contains("three points"));
+        assert_eq!((app.section_preview(), &app.dialog.as_ref().unwrap().text), (Some(plane), &text));
+        app.select([c, b, a].map(selection::Item::Node), selection::Mode::Replace);
+        app.follow_form_picks();
+        assert_eq!(app.section_refusal(), None);
+        app.submit_dialog();
+        assert!(app.dialog.is_none(), "{:?}", app.status);
+        assert!((app.session.section.unwrap().origin.x - 0.004).abs() < 1e-12);
+        assert_eq!(app.section_preview(), None);
+
+        let params = json!({"flip": true, "through": {"nodes": [a, b, c], "offset": 1.0}});
+        assert_eq!(selection::form_picks(selection::Target::Plane, &params).len(), 3);
+        assert_eq!(selection::without_plane(&params), json!({"flip": true}));
+        let by_datum = json!({"through": {"datum": "Mid", "offset": 1.0}});
+        assert_eq!(selection::without_plane(&by_datum), by_datum);
+        app.select([selection::Item::Element(1)], selection::Mode::Replace);
+        assert_eq!(selection::with_plane(&params, &app.pick.selection), None);
     }
 
     /// Relax Nodes by face (#471): Use selection puts the picked design faces in the form in

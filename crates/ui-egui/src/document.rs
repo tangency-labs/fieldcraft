@@ -47,6 +47,7 @@ impl ModelApp {
             panel_extents: _,
             dialog,
             preview,
+            section_preview,
             merge_preview,
             relax_preview,
             fluid_note,
@@ -192,6 +193,7 @@ impl ModelApp {
         *feed = Default::default();
         *study_checks = Default::default();
         *preview = Default::default();
+        *section_preview = Default::default();
         *merge_preview = Default::default();
         *relax_preview = Default::default();
         *fluid_note = Default::default();

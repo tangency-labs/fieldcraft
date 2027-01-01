@@ -691,6 +691,8 @@ pub struct Loading {
     done: String,
     /// The file it opens, for the recent list.
     recent: Option<String>,
+    /// The viewport's style when it started: a style the window changes while it runs is kept.
+    style: crate::Style,
     /// The command form and opening id that started it: closed when it succeeds, showing the error when not.
     form: Option<(&'static str, u64)>,
     /// The finished session copy and the command's reply.
@@ -789,6 +791,8 @@ pub fn elapsed(seconds: f64) -> String {
 pub struct Opened {
     /// The command the job ran.
     command: &'static str,
+    /// The viewport's style when the job started (see [`Loading::style`]).
+    style: crate::Style,
     /// The parameters it ran with.
     params: Value,
     session: Box<Session>,
@@ -1261,6 +1265,7 @@ impl ModelApp {
         // with the same work caps and file access, as the engine keeps them when a command
         // replaces the session, and the window's count of camera requests.
         self.freeze_deck_units(command, &mut params);
+        self.session.style = self.ui.style;
         let base = if fresh(command) { self.session.empty_like() } else { self.session.clone() };
         let progress = Progress::new();
         // Run again must read bare values as the worker did, even if the defaults change before it replies.
@@ -1272,6 +1277,7 @@ impl ModelApp {
             title,
             done,
             recent,
+            style: self.ui.style,
             form: None,
             rx,
             pending,
@@ -1812,7 +1818,17 @@ impl ModelApp {
                 }
             }
             Some(Ok((reply, Product::Session(session, prebuilt)))) => {
-                let opened = Opened { command: l.command, params: l.params, session, prebuilt, reply, done: l.done, recent: l.recent, form: l.form };
+                let opened = Opened {
+                    command: l.command,
+                    style: l.style,
+                    params: l.params,
+                    session,
+                    prebuilt,
+                    reply,
+                    done: l.done,
+                    recent: l.recent,
+                    form: l.form,
+                };
                 // A design of another part over a meshed or defined model: ask what to do with
                 // the model before it changes (the job ran with the default, keep).
                 let unrelated = opened.reply.get("related").and_then(Value::as_bool) == Some(false)
@@ -1870,6 +1886,13 @@ impl ModelApp {
         // The window's preferences outlive a background job that started before a change.
         session.default_units = self.session.default_units.clone();
         session.spacemouse = self.session.spacemouse;
+        // A view the job showed (a model opened showing one) sets the viewport's style, unless the
+        // window changed its style since the job started: that choice is kept in both.
+        if self.ui.style == o.style {
+            self.ui.style = session.style;
+        } else {
+            session.style = self.ui.style;
+        }
         let result = self.result_on_show();
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
