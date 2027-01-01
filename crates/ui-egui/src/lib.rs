@@ -1736,6 +1736,13 @@ impl ModelApp {
             self.pick.selection.clear();
             self.pick.generation = self.pick.generation.wrapping_add(1);
         }
+        // Its typed Ids are spent with them: the next set's Ids box starts empty, so a number typed
+        // into it is not added to the last set's ("1-20" then "1" gave "1-201", the whole beam).
+        if made_set {
+            self.pick.tool.ids.clear();
+            self.pick.tool.ids_missing.clear();
+            self.pick.tool.ids_error = None;
+        }
         self.dialog_done();
         // The picks a load, boundary condition, section or coupling took are spent: the next
         // command starts with nothing picked (#1590). Only when its set came from these picks,
