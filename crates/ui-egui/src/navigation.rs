@@ -870,8 +870,9 @@ pub struct NavSettings {
     pub wheel_zoom_speed: f32,
     /// The wheel and a pinch zoom toward the point under the cursor; off, toward the view's centre.
     pub zoom_to_cursor: bool,
-    /// A two-finger scroll pans (or orbits, by the preset) instead of zooming. Off by default in
-    /// FieldCraft, where scrolling has always zoomed (on in SolidCraft).
+    /// A two-finger scroll pans (or orbits, by the preset) instead of zooming; a pinch and the
+    /// mouse wheel zoom either way. Off by default in the browser, which does not tell a wheel from
+    /// a trackpad, so a wheel would pan there.
     pub trackpad_pan: bool,
     /// The key that alone makes a two-finger vertical scroll zoom.
     pub trackpad_zoom_modifier: TrackpadZoomModifier,
@@ -901,7 +902,7 @@ impl Default for NavSettings {
             nav_drag_keeps_mode: true,
             wheel_zoom_speed: 1.0,
             zoom_to_cursor: true,
-            trackpad_pan: false,
+            trackpad_pan: !cfg!(target_arch = "wasm32"),
             trackpad_zoom_modifier: TrackpadZoomModifier::Off,
             pan_reverse_x: false,
             pan_reverse_y: false,

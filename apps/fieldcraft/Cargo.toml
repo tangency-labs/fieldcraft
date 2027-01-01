@@ -51,8 +51,10 @@ signal-hook = "0.4"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 
-# The exception filter and minidump of a native crash (src/native_crash.rs).
+# The exception filter and minidump of a native crash (src/native_crash.rs), and the window
+# library's setting for a touchpad's scrolling (src/main.rs).
 [target.'cfg(windows)'.dependencies]
+winit = { version = "0.30", default-features = false }
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
