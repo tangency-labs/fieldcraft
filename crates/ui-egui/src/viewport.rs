@@ -497,7 +497,10 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     if response.secondary_clicked() {
         app.viewport.menu_target = response.interact_pointer_pos().and_then(|at| menu_target(app, at));
     }
-    if !kit::Menu::context_active(response) {
+    // A click opens the menu, or Shift+F10. The kit's own test also takes the end of a right drag,
+    // which has just panned or turned the view.
+    let by_key = response.has_focus() && response.ctx.input(|i| i.modifiers.shift && i.key_pressed(egui::Key::F10));
+    if !kit::Menu::response_is_open(response) && !response.secondary_clicked() && !by_key {
         return;
     }
     let target = app.viewport.menu_target.clone();
