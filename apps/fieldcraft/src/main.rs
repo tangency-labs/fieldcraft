@@ -562,6 +562,13 @@ fn creator(args: Args, crashed: Vec<crash::Summary>, samples: u16) -> eframe::Ap
             Autosaver::new(&dir).map_err(|e| log::warn!("autosave unavailable: {e}")).ok()
         });
         app.announce_crashes(&crashed);
+        // Not in a run driven by automation, which keeps out of the user's system.
+        if cfg!(target_os = "macos")
+            && args.control.is_none()
+            && let Err(e) = std::thread::Builder::new().name("cli-link".into()).spawn(fieldcraft_ui_egui::cli_link::install_on_launch)
+        {
+            log::warn!("fieldcraft-cli was not linked: {e}");
+        }
         crash::phase("first frame");
         Ok(Box::new(App { app, autosaver, autosaved_at: 0.0, told_loss: None, frames: 0, global_coords_ok: None, usage }))
     })

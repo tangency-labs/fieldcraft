@@ -29,6 +29,7 @@
 pub mod appbar;
 pub mod browser;
 pub mod capture;
+pub mod cli_link;
 pub mod components;
 pub mod context;
 pub mod control;
@@ -785,6 +786,8 @@ pub struct ModelApp {
     /// Host services: native file pickers, the recent-files file.
     pub services: files::Services,
     picker: Option<files::PendingPicker>,
+    /// Help › Install fieldcraft-cli command, while it runs.
+    cli_link: Option<cli_link::Pending>,
     /// Recently opened and saved files.
     pub recent: files::Recent,
     /// The start page ([`start`]): whether it is up and what it stands over.
@@ -998,6 +1001,7 @@ impl ModelApp {
             quit_requested: false,
             services: files::Services::default(),
             picker: None,
+            cli_link: None,
             recent: files::Recent::default(),
             start_page: start::StartPage::default(),
             prefs: files::Prefs::default(),
@@ -3969,6 +3973,7 @@ impl ModelApp {
         if self.poll_loading() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        self.poll_cli_link();
         if self.poll_picker() {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }

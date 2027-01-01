@@ -503,6 +503,8 @@ fn help_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
             row(ui, "help.reinstall", "Reinstall FieldCraft…", "Download this version again, verify it and swap it in, to repair a damaged install");
     }
     let crashes = row(ui, "help.crash_reports", "Crash Reports…", "The crash reports saved on this computer: report, copy or delete them");
+    let install_cli = cfg!(target_os = "macos")
+        && row(ui, "help.install_cli", "Install fieldcraft-cli command", "Make fieldcraft-cli work in the terminal without its full path");
     let settings = row(ui, "help.settings", "Settings…", "Units, the window, privacy and updates");
     crate::frame::menu_separator(ui);
     note(ui, &format!("FieldCraft {}", crate::VERSION));
@@ -516,6 +518,9 @@ fn help_menu(app: &mut ModelApp, ui: &mut egui::Ui) {
         app.check_for_updates();
     } else if reinstall {
         app.reinstall();
+    } else if install_cli {
+        let ctx = ui.ctx().clone();
+        app.install_cli(&ctx);
     } else if settings {
         app.open_settings();
     }

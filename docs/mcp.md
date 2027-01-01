@@ -37,6 +37,9 @@ Use the CLI from your installation:
 | Windows, unpacked zip | `<unpacked-folder>\fieldcraft-cli.exe` |
 | Built from source | `<repository>/target/release/fieldcraft-cli` (`fieldcraft-cli.exe` on Windows) |
 
+On macOS, the app links `fieldcraft-cli` into `/opt/homebrew/bin` or `/usr/local/bin` when it starts and
+one of them is writable. Otherwise, choose Help › Install fieldcraft-cli command.
+
 The separate macOS CLI zip also contains `fieldcraft-cli` in its unpacked folder. Use an absolute
 path in your MCP configuration; quote it if it contains spaces. For the installed macOS app:
 
