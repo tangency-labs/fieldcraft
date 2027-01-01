@@ -63,8 +63,11 @@ Command `solve.nonlinear`:
 | `threads` | 1 to 256 | the session's | Changes the time, never the result. |
 
 Material options that act in nonlinear steps (`model.material.create`): `"hyperelastic":
-{"type": "neo_hookean"}`, `{"type": "mooney_rivlin", "c01"}`, `{"type": "yeoh", "c20", "c30"}`
-on an isotropic elastic material, and `"plastic"` (bilinear isotropic or kinematic, `table`,
+{"type": "neo_hookean"}`, `{"type": "mooney_rivlin", "c01"}`, `{"type": "yeoh", "c20", "c30"}`,
+`{"type": "gent", "limit"}`, `{"type": "arruda_boyce", "locking_stretch"}`,
+`{"type": "holzapfel", "k1", "k2", "dispersion", "fibre", "second_fibre", "active_stress", "optimal_stretch"}`,
+`{"type": "fung", "c", "normal", "coupling", "shear", "axis_1", "axis_2"}`,
+`{"type": "gel", "swelling", "chi", "mixing_stress", "potential"}` on an isotropic elastic material, and `"plastic"` (bilinear isotropic or kinematic, `table`,
 `johnson_cook`). Sections take `"formulation": {"hybrid": true}`. See
 [materials](materials.md) and [elements](elements.md).
 
@@ -133,6 +136,10 @@ converges, so a cut-back increment leaves no trace.
 | Elastic (isotropic or orthotropic), no option | St Venant–Kirchhoff: S = D E, E = ½(FᵀF − I). Right for large rotations with small strains; it softens without bound in large compression. |
 | Isotropic elastic with `"hyperelastic": {"type": "neo_hookean"}` | Compressible neo-Hookean with the isochoric–volumetric split, W = μ/2 (Ī₁ − 3) + κ/2 (J − 1)², μ and κ from E and ν (C₁₀ = μ/2, D₁ = 2/κ). Its small-strain limit is the linear material, which linear steps use. |
 | Isotropic elastic with `{"type": "mooney_rivlin", "c01"}` or `{"type": "yeoh", "c20", "c30"}` | Decoupled polynomials W̄ = C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² + C₃₀ (Ī₁ − 3)³ with the same volume term κ/2 (J − 1)²: Mooney–Rivlin with C₁₀ = μ/2 − C₀₁ (0 ≤ C₀₁ ≤ μ/2), Yeoh with C₁₀ = μ/2, so 2(C₁₀ + C₀₁) is the elastic μ and the small-strain material stays the elastic one. Stress and tangent from the fictitious τ̄ and c̄ (Holzapfel 2000, eqs. 6.168, 6.193). |
+| Isotropic elastic with `{"type": "gent", "limit"}` or `{"type": "arruda_boyce", "locking_stretch"}` | Rubber whose chains have a limited extension, functions of Ī₁ alone with the same volume term ([materials](materials.md)). An iteration that stretches a Gent material past its limit cuts the increment. |
+| Isotropic elastic with `{"type": "holzapfel", "k1", "k2", "fibre"}` | Holzapfel–Gasser–Ogden soft tissue: a neo-Hookean matrix with one or two fibre families that carry tension only; with an `active_stress`, muscle that pulls along them as the load factor rises ([materials](materials.md)). |
+| Isotropic elastic with `{"type": "fung", "c", "normal", "coupling", "shear", "axis_1", "axis_2"}` | Fung's exponential law of an orthotropic soft tissue in a neo-Hookean matrix ([materials](materials.md)). |
+| Isotropic elastic with `{"type": "gel", "swelling", "chi", "mixing_stress", "potential"}` | A polymer gel in equilibrium with its solvent, which swells or dries as the load factor takes the solvent's potential to its own ([materials](materials.md)). |
 | Isotropic elastic with `"plastic"` (bilinear isotropic or kinematic, table, Johnson–Cook) | J2 plasticity (`fieldcraft_fem::elastoplastic`). At finite strain, isotropic hardening uses Simo's multiplicative model with a Hencky elastic energy, τ = K ln J I + 2G dev ½ ln bₑ, history Cₚ⁻¹ and the equivalent plastic strain, integrated by the exponential return map on the principal logarithmic strains. Linear kinematic hardening uses the Lagrangian logarithmic-strain model below. At small strain, both use the additive radial return with the back stress. All call `J2::radial_return`, the update explicit dynamics uses, and its consistent tangent `J2::tangent`. |
 
 "Isotropic elastic" means the same thing everywhere: the neo-Hookean model is chosen only by the
@@ -389,7 +396,8 @@ force–travel curve).
 
 Decks: Abaqus `*STEP, NLGEOM=YES|NO, INC=` with `*STATIC` (initial, period 1, minimum, maximum)
 and `*CONTROLS, PARAMETERS=LINE SEARCH`; the neo-Hookean option as `*HYPERELASTIC, NEO HOOKE`,
-Mooney–Rivlin and Yeoh as `*HYPERELASTIC, MOONEY-RIVLIN` / `YEOH`; plasticity as `*PLASTIC`;
+Mooney–Rivlin and Yeoh as `*HYPERELASTIC, MOONEY-RIVLIN` / `YEOH` (Gent and Arruda–Boyce are refused: the format has no
+model with the same energy; Holzapfel–Gasser–Ogden, Fung and gels are not written yet); plasticity as `*PLASTIC`;
 arc length as `*STATIC, RIKS` (cylindrical only). Abaqus refuses a load path (it would be an
 amplitude on every load and boundary condition). Multiple general steps with plasticity export
 cleanly when each subsequent general step sets `continues_from` to the immediately preceding

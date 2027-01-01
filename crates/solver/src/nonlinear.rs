@@ -125,19 +125,20 @@
 //! Element forces and tangents are computed in parallel and added in label order, so results are
 //! the same bit for bit on any number of threads.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Extrapolation, ThermalStrain, extrapolation};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
-use fieldcraft_fem::plane::GENERALIZED_DOFS;
+use fieldcraft_fem::plane::{GENERALIZED_DOFS, Theory};
 use fieldcraft_fem::quadrature::Rule;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, ElementType, PointStress, face, von_mises};
 use fieldcraft_model::fluid_zones::curve_value;
 use fieldcraft_model::{
-    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Extent, Imperfection, Load, Model, NonlinearStatic, OutputVariable, Plastic,
-    Procedure, Resolved, SectionKind, Step,
+    ArcConstraint, ArcLength, BoundaryCondition, ContactSurfaces, Elastic, Extent, Hyperelastic, Imperfection, Load, Model, NonlinearStatic,
+    OutputVariable, Plastic, Procedure, Resolved, SectionKind, Step,
 };
 use fieldcraft_parallel as parallel;
 use serde::Serialize;
@@ -447,6 +448,8 @@ struct Problem<'a> {
     element_kinds: Vec<DofSet>,
     /// Each element's material model.
     materials: Vec<MaterialModel>,
+    /// How far muscle is activated, or a gel's solvent changed, at λ = 0 (all of it at λ = 1): as far as the predecessor's end, or not.
+    activation: f64,
     /// Predecessor's nodal temperature state `(weight_of_t_ref, offset)` at λ = 0, if any.
     prev_temps: Option<(Vec<f64>, Vec<f64>)>,
     /// The step's temperature field at λ = 1, per mesh node (`None` where the field leaves a
@@ -726,6 +729,25 @@ impl Problem<'_> {
         self.materials.get(e).and_then(|m| element_kinematics(self.finite, m))
     }
 
+    /// The material of element `e` at load factor λ, with its muscle as far activated, or its gel's solvent
+    /// as far changed, as the loads are applied.
+    fn material(&self, e: usize, lambda: f64) -> Result<Cow<'_, MaterialModel>> {
+        let material = self.materials.get(e).ok_or_else(|| Error::Internal("element material".into()))?;
+        let share = (1.0 - lambda) * self.activation + lambda;
+        // Only a muscle's activation lies in 0 to 1; a gel's solvent potential may go past it (it dries below zero).
+        let muscle = matches!(material, MaterialModel::Holzapfel { fibres, .. } if fibres.active != 0.0);
+        match material.activated(share) {
+            Some(active) => {
+                // A muscle contracts for a share of its activation in 0 to 1: a load path that leaves that range is refused.
+                if muscle && !(0.0..=1.0).contains(&share) {
+                    return Err(Error::Invalid(format!("the load factor {lambda} takes a muscle's activation to {share}, outside 0 to 1")));
+                }
+                Ok(Cow::Owned(active))
+            }
+            None => Ok(Cow::Borrowed(material)),
+        }
+    }
+
     /// The temperatures of element `e` at load factor λ, interpolating from the predecessor's
     /// end temperatures (the reference temperature without one) to the step's field (J2
     /// Johnson–Cook softening and thermal strain): the material's expansion and reference
@@ -792,11 +814,11 @@ impl Problem<'_> {
         let ue = self.element_vector(e, u);
         let kernel = el.kernel()?;
         let kin = self.kinematics(e).ok_or_else(|| Error::Internal("linear elastic element evaluated outside cached linear stiffness".into()))?;
-        let material = self.materials.get(e).ok_or_else(|| Error::Internal("element material".into()))?;
+        let material = self.material(e, lambda)?;
         let mut updated = committed.to_vec();
         let (nodal, reference) = split_reference(el, &ue);
         let r =
-            kernel.nonlinear(material, nodal, reference, kin, self.temperature(e, lambda).as_ref(), committed, &mut updated, tangent).map_err(at)?;
+            kernel.nonlinear(&material, nodal, reference, kin, self.temperature(e, lambda).as_ref(), committed, &mut updated, tangent).map_err(at)?;
         Ok((r.force, r.tangent, updated))
     }
 
@@ -1543,6 +1565,20 @@ fn check_supported(
         if !settings.nonlinear_geometry && e.hyperelastic.is_some() {
             return Err(at(format!("a hyperelastic material without nonlinear geometry (element {})", e.label)));
         }
+        if let (Some(theory), Some(h)) = (&e.theory, &e.hyperelastic)
+            && h.is_anisotropic()
+        {
+            if matches!(theory, Theory::PlaneStress { .. }) {
+                return Err(at(format!("the anisotropic {} material in plane stress (element {})", h.name(), e.label)));
+            }
+            if !h.mirrors_about_xy() {
+                let needs = match h.axes() {
+                    Some(_) => "a tissue without one of its axes along a 2D model's normal, whose motion the plane does not mirror",
+                    None => "fibres that leave a 2D model's plane without a second family as their mirror image",
+                };
+                return Err(at(format!("{needs} (element {})", e.label)));
+            }
+        }
     }
     if let Some(name) = step.loads.iter().find(|n| matches!(model.load(n), Some(Load::Centrifugal { .. }))) {
         return Err(at(format!("centrifugal loads (load `{name}`), which depend on the deformed position")));
@@ -1583,6 +1619,9 @@ fn check_supported(
     Ok(())
 }
 
+/// How far a gel's elastic Poisson's ratio may be from its own without a warning: the digits one is given to.
+const SAME_POISSON: f64 = 0.005;
+
 /// Refuse the plasticity a static step cannot take, and warn about what it leaves out, for the
 /// materials of the solid and 2D sections.
 fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<()> {
@@ -1606,6 +1645,14 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
                     "material `{name}`: a static step is isothermal, so plastic work does not heat it (adiabatic heating acts in explicit dynamics)"
                 ));
             }
+        }
+        if let (Some(h), Some(Elastic::Isotropic { young, poisson })) = (&m.hyperelastic, &m.elastic)
+            && let Some([_, own]) = h.gel_start(Hyperelastic::moduli(*young, *poisson).0)
+            && (own - poisson).abs() > SAME_POISSON
+        {
+            warnings.push(format!(
+                "material `{name}`: the gel's own Poisson's ratio as drawn is {own:.4}, from its swelling, chi and mixing stress; the elastic {poisson} sets only the shear modulus here, and is all that linear steps use"
+            ));
         }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));
@@ -1898,6 +1945,11 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         }
         None => None,
     };
+    // A step's activation ends where its load factor does, and a continued one's at 1.
+    let activation = prev
+        .and_then(|r| r.nonlinear.as_ref())
+        .and_then(|h| h.increments.iter().rev().find(|i| i.converged))
+        .map_or(if prev.is_some() { 1.0 } else { 0.0 }, |i| i.load_factor);
     let mesh = Mesh::new(model, &resolved, limits.max_dofs)?;
     let mut warnings: Vec<String> =
         notes.into_iter().chain(resolved.warnings.iter().map(ToString::to_string)).chain(mesh.warnings.iter().cloned()).collect();
@@ -2002,6 +2054,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
         element_dofs,
         element_kinds,
         materials,
+        activation,
         prev_temps,
         field,
         graph,
@@ -2086,6 +2139,9 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let (state, lambda, last) = if let Some(arc) = &settings.arc_length {
         if run.problem.field.is_some() || run.problem.prev_temps.is_some() {
             return Err(Error::NotSupported(format!("temperatures in arc-length steps (step `{}`)", step.name)));
+        }
+        if run.problem.materials.iter().any(|m| m.activated(1.0).is_some()) {
+            return Err(Error::NotSupported(format!("active muscle or a swelling gel in arc-length steps (step `{}`)", step.name)));
         }
         arc_length(&mut run, arc, step, &mut history, &mut warnings, &mut recorder)?
     } else {
@@ -2477,9 +2533,9 @@ fn stresses(mesh: &Mesh, problem: &Problem, u: &[f64], displacement: &[[f64; 3]]
         let (nodal, reference) = split_reference(el, &ue);
         let kernel = el.kernel()?;
         let history = committed.get(i).map(Vec::as_slice).unwrap_or_default();
-        let material = problem.materials.get(i).ok_or_else(|| Error::Internal("element material".into()))?;
+        let material = problem.material(i, lambda)?;
         let points = match problem.kinematics(i) {
-            Some(kin) => kernel.nonlinear_stresses(material, nodal, reference, kin, problem.temperature(i, lambda).as_ref(), history),
+            Some(kin) => kernel.nonlinear_stresses(&material, nodal, reference, kin, problem.temperature(i, lambda).as_ref(), history),
             None => {
                 let per_node: Vec<[f64; 3]> = el.nodes.iter().map(|n| displacement.get(*n).copied().unwrap_or_default()).collect();
                 let thermal = problem
@@ -3004,6 +3060,7 @@ mod tests {
             element_dofs,
             element_kinds,
             materials,
+            activation: 0.0,
             prev_temps: None,
             field: None,
             graph,
@@ -3462,6 +3519,7 @@ mod tests {
             element_dofs,
             element_kinds,
             materials,
+            activation: 0.0,
             prev_temps: None,
             field,
             graph,
