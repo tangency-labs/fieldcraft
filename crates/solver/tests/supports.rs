@@ -457,6 +457,35 @@ fn loads_that_cancel_are_no_imbalance() {
     check(&solve_nonlinear(&g.model, None, &Limits::default()).unwrap(), "nonlinear step");
 }
 
+/// A cantilever pushed and let go again within one step, clamped at its nodes and held at a reference point: at
+/// its end neither loads nor reactions are left but rounding, which is no imbalance beside what the support
+/// carried on the way.
+#[test]
+fn a_load_taken_off_again_leaves_no_imbalance() {
+    for at_a_point in [false, true] {
+        let mut g = grid([10, 1, 1], ElementKind::Hex8, |q| [100.0 * q[0], 10.0 * q[1], 10.0 * q[2]]);
+        let load_path = Some(vec![[0.0, 0.0], [0.5, 1.0], [1.0, 0.0]]);
+        let step = NonlinearStatic { load_path, initial_increment: 0.25, max_increment: 0.25, ..NonlinearStatic::default() };
+        g.define(iso(210_000.0, 0.3), None, full(), Procedure::NonlinearStatic(step));
+        if at_a_point {
+            g.couple_faces("Root", [0.0, 5.0, 5.0], CouplingKind::Kinematic, &[1, 2, 3, 4, 5, 6], |q| near(q[0], 0.0));
+            g.bc("root", BoundaryCondition::Fixed { target: Target::ReferencePoint("Root".into()) });
+        } else {
+            g.fixed("root", |q| near(q[0], 0.0));
+        }
+        g.face_set("tip", |q| near(q[0], 1.0));
+        g.load("down", Load::Force { target: Target::Set("tip".into()), vector: [0.0, 0.0, -1000.0], distribution: Distribution::default() });
+        let r = solve_nonlinear(&g.model, None, &Limits::default()).unwrap();
+        assert!(
+            largest(&[r.applied_total]) < 1e-9 && largest(&[r.reaction_total]) < 1e-2,
+            "applied {:?}, reactions {:?}",
+            r.applied_total,
+            r.reaction_total
+        );
+        assert!(!r.warnings.iter().any(|w| w.contains("loads and reactions differ")), "{at_a_point}: {:?}", r.warnings);
+    }
+}
+
 /// Loads that cancel do not hide a step that is out of balance: a cantilever pushed down at its
 /// tip and up as hard half way along it, taken in one increment with tolerances so loose that it stops
 /// before equilibrium, is reported, its imbalance far above rounding.
