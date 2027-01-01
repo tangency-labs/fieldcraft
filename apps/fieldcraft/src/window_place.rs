@@ -76,7 +76,7 @@ impl Kept {
     /// on, or centred on the primary one when it is on none. `None` without a place or a monitor.
     fn place(&self, monitors: &[Monitor]) -> Option<(Pos2, Vec2)> {
         let at = self.at?;
-        // One window for every monitor, whatever their scales.
+        // As it was left, for every monitor the same, whatever their scales.
         let window = Rect::from_min_size(at, self.size * self.unit);
         let overlap = |m: &Monitor| m.covered(window).map_or(0.0, |r| r.area());
         let Some(m) = monitors.iter().filter(|m| overlap(m) > 0.0).max_by(|a, b| overlap(a).total_cmp(&overlap(b))) else {
@@ -86,6 +86,8 @@ impl Kept {
         };
         let whole = m.area.size() / m.unit;
         let fits = self.size.x <= whole.x && self.size.y <= whole.y;
+        // As it opens: at the scale of the monitor it is on now.
+        let window = Rect::from_min_size(at, self.size * m.unit);
         let reachable = monitors.iter().any(|m| {
             let m = Monitor { area: m.usable(), ..*m };
             at.y >= m.area.min.y && m.covered(window).is_some_and(|r| r.width() >= REACHABLE.x * m.unit && r.height() >= REACHABLE.y * m.unit)
@@ -340,6 +342,9 @@ mod tests {
         // Its title above the screen: back in view on the monitor it was most on.
         let high = kept(1000.0, -300.0, 1200.0, 800.0);
         assert_eq!(high.place(&[a, b]), Some((pos2(720.0, 0.0), high.size)));
+        // Left at scale 2 on a monitor that is gone: at scale 1 it would end before A begins.
+        let gone = Kept { unit: 2.0, ..kept(-1100.0, 100.0, 1000.0, 620.0) };
+        assert_eq!(gone.place(&[a]), Some((pos2(0.0, 100.0), gone.size)));
         // At the left edge of B with its own scale, it is B's.
         let on_b = Kept { unit: 2.0, ..kept(1900.0, 100.0, 1000.0, 620.0) };
         assert_eq!(on_b.place(&[a, b]), Some((pos2(1900.0, 100.0), on_b.size)));
