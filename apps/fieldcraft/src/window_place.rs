@@ -29,6 +29,8 @@ pub struct Kept {
     at: Option<Pos2>,
     /// The size inside the frame when neither maximized nor fullscreen, in points.
     size: Vec2,
+    /// How many units of `at` made a point where it was.
+    unit: f32,
     maximized: bool,
     fullscreen: bool,
 }
@@ -45,6 +47,7 @@ impl Kept {
         json!({
             "at": self.at.map(|p| [p.x, p.y]),
             "size": [self.size.x, self.size.y],
+            "unit": self.unit,
             "maximized": self.maximized,
             "fullscreen": self.fullscreen,
         })
@@ -58,9 +61,11 @@ impl Kept {
         };
         let flag = |key: &str| v.get(key).and_then(Value::as_bool).unwrap_or(false);
         let (w, h) = pair("size")?;
+        let unit = v.get("unit").and_then(Value::as_f64).filter(|u| (0.1..=100.0).contains(u)).unwrap_or(1.0) as f32;
         Some(Kept {
             at: pair("at").map(|(x, y)| pos2(x, y)),
             size: vec2(w, h).max(least),
+            unit,
             maximized: flag("maximized"),
             fullscreen: flag("fullscreen"),
         })
@@ -71,7 +76,9 @@ impl Kept {
     /// on, or centred on the primary one when it is on none. `None` without a place or a monitor.
     fn place(&self, monitors: &[Monitor]) -> Option<(Pos2, Vec2)> {
         let at = self.at?;
-        let overlap = |m: &Monitor| m.covered(at, self.size).map_or(0.0, |r| r.area());
+        // One window for every monitor, whatever their scales.
+        let window = Rect::from_min_size(at, self.size * self.unit);
+        let overlap = |m: &Monitor| m.covered(window).map_or(0.0, |r| r.area());
         let Some(m) = monitors.iter().filter(|m| overlap(m) > 0.0).max_by(|a, b| overlap(a).total_cmp(&overlap(b))) else {
             let primary = monitors.first()?;
             let size = self.size.min(primary.room());
@@ -81,7 +88,7 @@ impl Kept {
         let fits = self.size.x <= whole.x && self.size.y <= whole.y;
         let reachable = monitors.iter().any(|m| {
             let m = Monitor { area: m.usable(), ..*m };
-            at.y >= m.area.min.y && m.covered(at, self.size).is_some_and(|r| r.width() >= REACHABLE.x * m.unit && r.height() >= REACHABLE.y * m.unit)
+            at.y >= m.area.min.y && m.covered(window).is_some_and(|r| r.width() >= REACHABLE.x * m.unit && r.height() >= REACHABLE.y * m.unit)
         });
         if fits && reachable {
             return Some((at, self.size));
@@ -93,8 +100,9 @@ impl Kept {
 
     /// Maximized or fullscreen on `monitor`: the size and place to go back to are on it too.
     fn follow_to(&mut self, monitor: &Monitor) {
-        if self.at.is_some_and(|at| !monitor.area.contains(Rect::from_min_size(at, self.size * monitor.unit).center())) {
+        if self.at.is_some_and(|at| !monitor.area.contains(Rect::from_min_size(at, self.size * self.unit).center())) {
             self.at = Some(monitor.centred(self.size.min(monitor.room())));
+            self.unit = monitor.unit;
         }
     }
 }
@@ -122,9 +130,16 @@ impl Monitor {
         (self.area.min + (self.area.size() - size * self.unit) * 0.5).max(self.area.min)
     }
 
-    /// The part of a window of `size` points at `at` that is on it.
-    fn covered(&self, at: Pos2, size: Vec2) -> Option<Rect> {
-        Some(Rect::from_min_size(at, size * self.unit).intersect(self.area)).filter(|r| r.is_positive())
+    /// The part of `window` that is on it.
+    fn covered(&self, window: Rect) -> Option<Rect> {
+        Some(window.intersect(self.area)).filter(|r| r.is_positive())
+    }
+
+    /// The window to go back to when it was never seen at its normal size: the default one, centred.
+    /// Without its place where the system doesn't say it (`placed` false).
+    fn first(&self, placed: bool) -> Kept {
+        let size = crate::WINDOW_SIZE.min(self.room()).max(crate::MIN_WINDOW_SIZE);
+        Kept { at: placed.then(|| self.centred(size)), size, unit: self.unit, maximized: false, fullscreen: false }
     }
 }
 
@@ -215,7 +230,8 @@ impl WindowPlace {
     }
 
     /// Keep the window's size and place. Maximized, fullscreen and minimized windows keep the ones they
-    /// go back to; before the first of those there is nothing to keep. Not in every frame: reading
+    /// go back to, or the default ones before the first of those (a small monitor's first window opens
+    /// maximized). Not in every frame: reading
     /// these states there can hang a macOS window without a frame (emilk/egui#3494). Ours has one.
     fn keep(&mut self, window: &Window) {
         if window.is_minimized() == Some(true) {
@@ -223,12 +239,16 @@ impl WindowPlace {
         }
         let (fullscreen, maximized) = (window.fullscreen().is_some(), window.is_maximized());
         if fullscreen || maximized {
+            let monitor = window.current_monitor().map(|m| Monitor::of(&m));
+            if self.kept.is_none() {
+                self.kept = monitor.map(|m| m.first(window.outer_position().is_ok()));
+            }
             if let Some(kept) = &mut self.kept {
                 kept.fullscreen = fullscreen;
                 // A fullscreen window on macOS also counts as maximized.
                 kept.maximized = maximized && !fullscreen;
-                if let Some(monitor) = window.current_monitor() {
-                    kept.follow_to(&Monitor::of(&monitor));
+                if let Some(monitor) = monitor {
+                    kept.follow_to(&monitor);
                 }
             }
             return;
@@ -238,10 +258,11 @@ impl WindowPlace {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let unit = if cfg!(target_os = "macos") { scale } else { 1.0 };
+        let (pixels, unit) = if cfg!(target_os = "macos") { (scale, 1.0) } else { (1.0, scale) };
         self.kept = Some(Kept {
-            at: window.outer_position().ok().map(|p| pos2(p.x as f32, p.y as f32) / unit),
+            at: window.outer_position().ok().map(|p| pos2(p.x as f32, p.y as f32) / pixels),
             size: vec2(size.width as f32, size.height as f32) / scale,
+            unit,
             maximized: false,
             fullscreen: false,
         });
@@ -278,7 +299,7 @@ mod tests {
     }
 
     fn kept(x: f32, y: f32, w: f32, h: f32) -> Kept {
-        Kept { at: Some(pos2(x, y)), size: vec2(w, h), maximized: false, fullscreen: false }
+        Kept { at: Some(pos2(x, y)), size: vec2(w, h), unit: 1.0, maximized: false, fullscreen: false }
     }
 
     #[test]
@@ -303,8 +324,36 @@ mod tests {
         // Larger than the monitor it is on, which stays the one it opens on.
         assert_eq!(place(kept(1900.0, 50.0, 2800.0, 1500.0), &two), Some((1920.0, 0.0, 2480.0, 1360.0)));
         // At 150 % a monitor of 1920 × 1080 pixels has room for 1280 × 720 points.
-        assert_eq!(place(kept(300.0, 200.0, 1400.0, 900.0), &[monitor(0.0, 0.0, 1920.0, 1080.0, 1.5)]), Some((120.0, 0.0, 1200.0, 640.0)));
+        assert_eq!(
+            place(Kept { unit: 1.5, ..kept(300.0, 200.0, 1400.0, 900.0) }, &[monitor(0.0, 0.0, 1920.0, 1080.0, 1.5)]),
+            Some((120.0, 0.0, 1200.0, 640.0))
+        );
         assert_eq!(Kept { at: None, ..kept(0.0, 0.0, 1200.0, 800.0) }.place(&one), None, "no place on Wayland");
+    }
+
+    /// A window mostly on a monitor of scale 1, beside one of scale 2 (physical pixels).
+    #[test]
+    fn monitors_of_other_scales_measure_the_same_window() {
+        let (a, b) = (monitor(0.0, 0.0, 1920.0, 1080.0, 1.0), monitor(1920.0, 0.0, 2560.0, 1440.0, 2.0));
+        let on_a = kept(1000.0, 100.0, 1200.0, 800.0);
+        assert_eq!(on_a.place(&[a, b]), Some((pos2(1000.0, 100.0), on_a.size)), "as left");
+        // Its title above the screen: back in view on the monitor it was most on.
+        let high = kept(1000.0, -300.0, 1200.0, 800.0);
+        assert_eq!(high.place(&[a, b]), Some((pos2(720.0, 0.0), high.size)));
+        // At the left edge of B with its own scale, it is B's.
+        let on_b = Kept { unit: 2.0, ..kept(1900.0, 100.0, 1000.0, 620.0) };
+        assert_eq!(on_b.place(&[a, b]), Some((pos2(1900.0, 100.0), on_b.size)));
+    }
+
+    /// The first window of a small monitor opens maximized, and is kept so.
+    #[test]
+    fn a_first_window_that_opens_maximized_is_kept() {
+        let small = monitor(0.0, 0.0, 1920.0, 1080.0, 1.25);
+        let first = small.first(true);
+        assert_eq!((first.size, first.unit), (vec2(1400.0, 784.0), 1.25));
+        let (at, size) = first.place(&[small]).unwrap();
+        assert!(small.area.contains_rect(Rect::from_min_size(at, size * 1.25)), "{at:?} {size:?}");
+        assert_eq!(small.first(false).at, None, "no place on Wayland");
     }
 
     #[test]
@@ -329,7 +378,7 @@ mod tests {
         first.save();
         assert!(!file.exists(), "nothing seen, nothing kept");
         for left in [
-            kept(-80.5, 60.0, 1200.0, 800.0),
+            Kept { unit: 1.25, ..kept(-80.5, 60.0, 1200.0, 800.0) },
             Kept { maximized: true, ..kept(0.0, 0.0, 1400.0, 900.0) },
             Kept { at: None, fullscreen: true, ..kept(0.0, 0.0, 1400.0, 900.0) },
         ] {
