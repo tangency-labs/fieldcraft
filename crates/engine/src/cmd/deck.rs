@@ -1,4 +1,4 @@
-//! Solver decks: write model data, or read a flat Abaqus deck into a new session.
+//! Solver decks: write model data, or read an Abaqus or LS-DYNA deck into a new session.
 
 use std::path::Path;
 
@@ -21,8 +21,8 @@ pub const WRITE: CommandSpec = CommandSpec {
 
 pub const READ: CommandSpec = CommandSpec {
     id: "deck.read",
-    label: "Read Abaqus Deck",
-    params: r#"{"format":"abaqus","path":"part.inp","units"?:"mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi"} — replaces the model with a flat Abaqus deck's mesh, sets, element surfaces, materials (elastic, density and rate-independent plasticity), sections and the linear history written by the current writer (static, frequency and buckling steps, boundary conditions and concentrated loads); input numbers use this consistent preset (default: the current display preset, ignoring overrides), then store SI; the reply states counts for nodes, elements by kind, sets, materials, sections, steps, boundary conditions and loads, plus units, unread keywords with original lines (first 100 and total count), and warnings. Unsupported history remains reported and is not stored; INCLUDE/parts/assemblies and unsupported physical variants are refused. Empty supported data is refused. Success clears old results/design/path/undo and is unsaved; errors leave the whole session intact."#,
+    label: "Read Solver Deck",
+    params: r#"{"format":"abaqus|lsdyna","path":"part.inp","units"?:"mm-t-s-N-MPa|m-kg-s-N-Pa|mm-kg-ms-kN-GPa|mm-g-ms-N-MPa|in-lbf-s-psi"} — replaces the model with a deck's. LS-DYNA: one implicit linear static case in long format (*KEYWORD long=y), as this app writes it for a solid model with nodal forces: nodes, solid elements, parts, *MAT_ELASTIC, node sets, *BOUNDARY_SPC and *LOAD_NODE rows times their curve at the end time; node and element ids are kept and `names` pairs part, material and node set ids with their names; any other keyword or field value, a missing reference, a missing *END and a *CONTROL_UNITS that differs from `units` is refused with its line. Abaqus: a flat deck's mesh, sets, element surfaces, materials (elastic, density and rate-independent plasticity), sections and the linear history written by the current writer (static, frequency and buckling steps, boundary conditions and concentrated loads); input numbers use this consistent preset (default: the current display preset, ignoring overrides), then store SI; the reply states counts for nodes, elements by kind, sets, materials, sections, steps, boundary conditions and loads, plus units, unread keywords with original lines (first 100 and total count), and warnings. Unsupported history remains reported and is not stored; INCLUDE/parts/assemblies and unsupported physical variants are refused. Empty supported data is refused. Success clears old results/design/path/undo and is unsaved; errors leave the whole session intact."#,
     form: Some(super::forms::DECK_READ),
     kind: CommandKind::Session,
     requires: &[],
@@ -31,8 +31,8 @@ pub const READ: CommandSpec = CommandSpec {
 
 fn read(s: &mut Session, p: &Value) -> Result<Value> {
     let format: &str = req(p, "format")?;
-    if format != "abaqus" {
-        return Err(EngineError::invalid("format", "only abaqus is supported by deck.read"));
+    if !matches!(format, "abaqus" | "lsdyna") {
+        return Err(EngineError::invalid("format", "deck.read reads abaqus and lsdyna"));
     }
     let units = match opt::<String>(p, "units")? {
         Some(label) => fieldcraft_model::units::Preset::from_label(&label)
@@ -47,6 +47,9 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
         elements: s.limits.max_import_elements,
         members: s.limits.max_import_members,
     };
+    if format == "lsdyna" {
+        return read_lsdyna(s, text, &path, units, limits);
+    }
     let imported = fieldcraft_decks::abaqus::read_analysis_limited(text, units, limits)?;
     let model = &imported.model;
     if model.nodes().is_empty()
@@ -60,18 +63,48 @@ fn read(s: &mut Session, p: &Value) -> Result<Value> {
             format!("the deck contains no supported model data ({} unread keywords); the current model is unchanged", imported.unknown_count),
         ));
     }
-    let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
-    for element in model.elements().values() {
-        *kinds.entry(element.kind.name()).or_default() += 1;
-    }
+    let kinds = element_kinds(model);
     let unknown: Vec<Value> = imported.unknown.iter().map(|u| json!({"keyword":u.keyword,"line":u.line})).collect();
     let reply = json!({"format":"abaqus","path":path,"units":units.label(),"nodes":model.nodes().len(),"elements":kinds,
         "sets":model.sets().len(),"materials":model.materials().len(),"sections":model.sections().len(),
         "steps":model.steps().len(),"boundary_conditions":model.boundary_conditions().len(),"loads":model.loads().len(),"unknown":unknown,
         "unknown_count":imported.unknown_count,"warnings":imported.warnings,"history_imported":!model.steps().is_empty()});
-    // The new, unsaved document has no journal, but still needs its own dirty revision.
-    let opened = Session { model: imported.model, revision: crate::next_revision(), non_journalled_base: true, ..Session::default() };
+    replace_model(s, imported.model);
+    Ok(reply)
+}
+
+fn element_kinds(model: &fieldcraft_model::Model) -> std::collections::BTreeMap<&'static str, usize> {
+    let mut kinds = std::collections::BTreeMap::new();
+    for element in model.elements().values() {
+        *kinds.entry(element.kind.name()).or_default() += 1;
+    }
+    kinds
+}
+
+/// The new, unsaved document has no journal, but still needs its own dirty revision.
+fn replace_model(s: &mut Session, model: fieldcraft_model::Model) {
+    let opened = Session { model, revision: crate::next_revision(), non_journalled_base: true, ..Session::default() };
     s.replace_with(opened);
+}
+
+fn read_lsdyna(
+    s: &mut Session,
+    text: &str,
+    path: &str,
+    units: fieldcraft_model::units::Preset,
+    limits: fieldcraft_decks::abaqus::Limits,
+) -> Result<Value> {
+    let r = fieldcraft_decks::lsdyna::read::read_limited(text, units, limits)?;
+    let model = &r.model;
+    let names: Vec<Value> = r.names.iter().take(super::LISTED).map(|n| json!({"kind": n.kind, "id": n.id, "name": n.name})).collect();
+    let reply = json!({
+        "format": "lsdyna", "path": path, "units": units.label(), "nodes": model.nodes().len(), "elements": element_kinds(model),
+        "sets": model.sets().len(), "materials": model.materials().len(), "sections": model.sections().len(),
+        "steps": model.steps().len(), "boundary_conditions": model.boundary_conditions().len(), "loads": model.loads().len(),
+        // Nothing is left unread: what the reader does not know is refused.
+        "names": names, "names_count": r.names.len(), "unknown": [], "unknown_count": 0, "warnings": r.warnings, "history_imported": true,
+    });
+    replace_model(s, r.model);
     Ok(reply)
 }
 

@@ -95,6 +95,7 @@
 
 mod card;
 mod elements;
+pub mod read;
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -84,6 +84,26 @@ pub(crate) fn connectivity(kind: ElementKind, nodes: &[u32]) -> Option<Vec<u32>>
     order(kind)?.iter().map(|&i| nodes.get(i).copied()).collect()
 }
 
+/// The model's node list from LS-DYNA's: the inverse of [`connectivity`]. `None` when `nodes` are
+/// not this kind's (a node repeated where the kind has two, or two where it repeats one).
+pub(crate) fn from_connectivity(kind: ElementKind, nodes: &[u32]) -> Option<Vec<u32>> {
+    let order = order(kind)?;
+    if order.len() != nodes.len() {
+        return None;
+    }
+    // No label is zero.
+    let mut model = vec![0; kind.node_count()];
+    for (&position, &node) in order.iter().zip(nodes) {
+        let slot = model.get_mut(position)?;
+        if *slot != 0 && *slot != node {
+            return None;
+        }
+        *slot = node;
+    }
+    let distinct: std::collections::BTreeSet<u32> = model.iter().copied().collect();
+    (distinct.len() == model.len() && !distinct.contains(&0)).then_some(model)
+}
+
 /// Hourglass control a reduced-integration formulation needs (`*HOURGLASS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Hourglass {

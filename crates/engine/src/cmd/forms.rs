@@ -4147,13 +4147,11 @@ pub const DECK: &[Field] = &[
 ];
 
 pub const DECK_READ: &[Field] = &[
-    choice("format", "Format", &[("abaqus", "Abaqus input (.inp)")])
-        .help("The Abaqus model-data and writer-linear-history input format to read.")
+    choice("format", "Format", &[("abaqus", "Abaqus input (.inp)"), ("lsdyna", "LS-DYNA keyword (.k)")])
+        .help("Abaqus model data with the linear history this app writes, or one implicit linear static LS-DYNA case of a solid model.")
         .req()
         .def("\"abaqus\""),
-    path("path", "Input deck", false)
-        .help("Abaqus model data plus writer linear history; replaces the current model only after a successful read.")
-        .req(),
+    path("path", "Input deck", false).help("The deck to read; replaces the current model only after a successful read.").req(),
     choice(
         "units",
         "Input units",

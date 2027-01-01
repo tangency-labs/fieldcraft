@@ -430,3 +430,77 @@ fn generalized_plane_strain_rows_on_a_set_with_the_reference_node_solve_to_theor
     let uz = reply["reference_points"][0]["displacement"][2].as_f64().unwrap();
     assert!(close(uz, expected, expected), "Uz {uz} vs {expected}");
 }
+
+/// The total reaction and the displacement of node 904, both along z.
+fn pulled_pair(s: &Session) -> (f64, f64) {
+    let step = s.model.steps()[0].name.clone();
+    let solved = fieldcraft_solver::solve_static(&s.model, Some(&step), &fieldcraft_solver::Limits::default()).unwrap();
+    let at = solved.nodes.iter().position(|n| *n == 904).unwrap();
+    (solved.reaction_total[2], solved.displacement[at][2])
+}
+
+#[test]
+fn an_ls_dyna_case_returns_with_its_ids_and_solves_to_the_theory() {
+    let dir = folder();
+    let path = dir.join("pair.k");
+    let mut s = Session::default();
+    // Two tets on the two sides of a fixed right triangle of 50 mm², each 10 mm high.
+    for (label, xyz) in [(71, [0, 0, 0]), (97, [10, 0, 0]), (503, [0, 10, 0]), (904, [0, 0, 10]), (11, [0, 0, -10])] {
+        s.execute("mesh.node.add", &json!({"label":label,"xyz":xyz})).unwrap();
+    }
+    s.run_script(&json!([
+        {"command":"mesh.element.add","params":{"label":310,"kind":"tet4","nodes":[71,97,503,904]}},
+        {"command":"mesh.element.add","params":{"label":620,"kind":"tet4","nodes":[71,503,97,11]}},
+        {"command":"model.set.create","params":{"name":"both","elements":[310,620]}},
+        {"command":"model.set.create","params":{"name":"base","nodes":[71,97,503]}},
+        {"command":"model.set.create","params":{"name":"apex","nodes":[904]}},
+        {"command":"model.material.create","params":{"name":"Soft","elastic":{"type":"isotropic","young":"2000 MPa","poisson":0},"density":"7800 kg/m^3"}},
+        {"command":"model.section.create","params":{"name":"Pair","set":"both","material":"Soft","kind":{"type":"solid"}}},
+        {"command":"model.boundary_condition.create","params":{"name":"clamp","type":"fixed","target":{"set":"base"}}},
+        {"command":"model.load.create","params":{"name":"pull","type":"force","target":{"set":"apex"},"vector":["0 N","0 N","10 N"]}},
+        {"command":"model.step.create","params":{"name":"Pull","procedure":{"type":"static"},"boundary_conditions":["clamp"],"loads":["pull"]}}
+    ]))
+    .unwrap();
+    s.execute("deck.write", &json!({"format":"lsdyna","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
+
+    let mut back = Session::default();
+    let reply = back.execute("deck.read", &json!({"format":"lsdyna","path":path,"units":"mm-t-s-N-MPa"})).unwrap();
+    assert_eq!((&reply["nodes"], &reply["elements"], &reply["unknown_count"]), (&json!(5), &json!({"tet4":2}), &json!(0)));
+    let names = reply["names"].as_array().unwrap();
+    for (kind, name) in [("material", "Soft"), ("part", "Pair"), ("node_set", "base"), ("node_set", "apex")] {
+        assert!(names.iter().any(|n| n["kind"] == kind && n["name"] == name && n["id"].is_u64()), "{kind} {name}: {names:?}");
+    }
+    assert_eq!(back.model.elements(), s.model.elements());
+    assert_eq!(back.model.resolve_set("apex").unwrap().nodes, [904]);
+    // 1000/6 mm³ on each side of the base, both with positive orientation.
+    for label in [310, 620] {
+        let p: Vec<_> = back.model.element(label).unwrap().nodes.iter().map(|n| back.model.node(*n).unwrap().xyz).collect();
+        let [a, b, c] = [1, 2, 3].map(|i| [0, 1, 2].map(|k| p[i][k] - p[0][k]));
+        let six = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        assert!((six * 1e9 - 1000.0).abs() < 1e-9, "element {label}: {six}");
+    }
+    // Constant strain u/h in the upper tet: F = E (u/h) V/h, so u = F h² / (E V) = 0.003 mm.
+    let (reaction, displacement) = pulled_pair(&back);
+    assert!((displacement * 1e3 - 0.003).abs() < 1e-12, "{displacement}");
+    assert!((reaction + 10.0).abs() < 1e-9, "{reaction}");
+
+    // A failed read leaves the model, its result and its history alone.
+    back.execute("solve.static", &json!({"step":"Pull"})).unwrap();
+    let good = std::fs::read_to_string(&path).unwrap();
+    let element = |part: u32| format!("{:>20}{part:>20}\n", 310);
+    assert!(good.contains(&element(1)));
+    let dangling = good.replacen(&element(1), &element(901), 1);
+    let cut = &good[..good.find("*DATABASE").unwrap()];
+    let before = back.clone();
+    let bad = dir.join("bad.k");
+    for (text, reason) in [(dangling.as_str(), "part 901"), (cut, "*END"), (&good.replacen("*NODE\n", "*INCLUDE\nmesh.k\n*NODE\n", 1), "*INCLUDE")] {
+        std::fs::write(&bad, text).unwrap();
+        let e = back.execute("deck.read", &json!({"format":"lsdyna","path":bad,"units":"mm-t-s-N-MPa"})).unwrap_err().to_string();
+        assert!(e.contains(reason) && e.contains("line"), "{e}");
+        assert_unchanged(&back, &before);
+    }
+    let e = back.execute("deck.read", &json!({"format":"lsdyna","path":path,"units":"m-kg-s-N-Pa"})).unwrap_err().to_string();
+    assert!(e.contains("mm-t-s-N-MPa"), "{e}");
+    assert_unchanged(&back, &before);
+    let _ = std::fs::remove_dir_all(dir);
+}
