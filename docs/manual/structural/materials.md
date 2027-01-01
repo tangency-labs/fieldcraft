@@ -3,7 +3,7 @@
 The constitutive models a material can carry and the procedures each acts in: linear elasticity
 (isotropic, or orthotropic by engineering constants), mass density, thermal properties, von
 Mises (J2) plasticity with bilinear, tabulated or Johnson–Cook hardening, Johnson–Cook damage
-with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh), and the
+with element erosion, hyperelasticity (neo-Hookean, Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce), and the
 specific volume of a polymer against temperature and pressure (two-domain Tait PVT). One material
 record serves every solver: each takes the parts it can use, warns about the parts it leaves out,
 and refuses by name what it cannot represent. The J2 return map is one implementation shared by
@@ -115,6 +115,8 @@ Damage and erosion need plasticity.
 | `type` | `neo_hookean` | — | W = μ/2 (Ī₁ − 3) + κ/2 (J − 1)² |
 | `type` | `mooney_rivlin` | — | `c01` in [0, μ/2]; C₁₀ = μ/2 − C₀₁ |
 | `type` | `yeoh` | — | `c20`, `c30` finite; C₁₀ = μ/2 |
+| `type` | `gent` | — | `limit` J_m > 0, the largest Ī₁ − 3 |
+| `type` | `arruda_boyce` | — | `locking_stretch` λ_m > 1 |
 
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
 hyperelastic material needs.
@@ -232,6 +234,14 @@ its Lie derivative from the deformation gradient. With the isochoric–volumetri
 - **Mooney–Rivlin and Yeoh**: W̄ = C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² + C₃₀ (Ī₁ − 3)³ with
   the same volume (Mooney 1940; Rivlin 1948; Yeoh 1993); stress and tangent from the fictitious
   τ̄ and c̄ (Holzapfel 2000, eqs. 6.168, 6.193). 2(C₁₀ + C₀₁) is the elastic μ.
+
+- **Gent**: W̄ = −(μ J_m/2) ln(1 − (Ī₁ − 3)/J_m) (Gent 1996), rubber that stiffens without bound as
+  its chains straighten. Past the limit there is no stress: a nonlinear static step cuts its
+  increment, and an explicit step stops and names the element.
+- **Arruda–Boyce** (the eight-chain model, 1993): W̄ = μ₀ [½ (Ī₁ − 3) + (Ī₁² − 9)/(20λ_m²) +
+  11 (Ī₁³ − 27)/(1050λ_m⁴) + 19 (Ī₁⁴ − 81)/(7000λ_m⁶) + 519 (Ī₁⁵ − 243)/(673750λ_m⁸)], five terms of
+  its series, with μ₀ such that the small-strain shear modulus is the elastic μ. Five terms stiffen
+  towards the locking stretch but do not lock: near it, use Gent.
 
 Every hyperelastic law's small-strain limit is the linear isotropic material, which the linear
 procedures use. Without a hyperelastic option an elastic material in a nonlinear step is
@@ -402,6 +412,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | Mooney–Rivlin uniaxial, equibiaxial, pure shear | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-mooney-rivlin-modes` |
 | Mooney–Rivlin tube inflated and stretched to λ_z = 1.5 (Rivlin's incompressible solution, ν = 0.4995) | theory | 0.62 % (3D), 0.66 % (axisymmetric) | 1 % | `nl-mooney-rivlin-tube`, `nl-mooney-rivlin-tube-axisymmetric` |
 | Yeoh uniaxial stretch λ = 2 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-yeoh-uniaxial` |
+| Gent and Arruda–Boyce uniaxial, equibiaxial, pure shear | theory | < 10⁻⁵ % | 10⁻⁷ rel. | `hyperelastic_models_in_the_homogeneous_modes` |
 | Hybrid nearly incompressible stretch, ν = 0.4999 | theory | < 10⁻⁴ % | 10⁻⁶ rel. | `nl-hybrid-incompressible` |
 | Explicit quasi-static neo-Hookean pull against the implicit solver | theory (cross-check) | −0.092 %, 0.026 % | 0.5 % | `explicit-neo-hookean-implicit` |
 | Free thermal expansion with orthotropic α, every solid | theory | displacement < 10⁻¹², stress < 10⁻⁶ | exact | `free_thermal_expansion_is_stress_free` |
@@ -440,7 +451,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
-| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), J2 |
+| `crates/fem/src/constitutive.rs` | `MaterialModel`: St Venant–Kirchhoff, neo-Hookean, polynomial (Mooney–Rivlin, Yeoh), Gent, Arruda–Boyce, J2 |
 | `crates/solver/src/system.rs` | `inelastic_warnings`; materials resolved per section |
 | `crates/explicit/src/system.rs` | the explicit solver's material and its refusals |
 
@@ -458,5 +469,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - M. Mooney. J. Appl. Phys. 11:582–592, 1940.
 - R. S. Rivlin. Phil. Trans. R. Soc. A 241:379–397, 1948.
 - O. H. Yeoh. Rubber Chem. Technol. 66(5):754–771, 1993.
+- A. N. Gent. *A new constitutive relation for rubber.* Rubber Chem. Technol. 69(1):59–61, 1996.
+- E. M. Arruda, M. C. Boyce. *A three-dimensional constitutive model for the large stretch behavior of rubber elastic materials.* J. Mech. Phys. Solids 41(2):389–412, 1993.
 - R. Y. Chang, C. H. Chen, K. S. Su. *Modifying the Tait equation with cooling-rate effects to predict the pressure–volume–temperature behaviors of amorphous polymers: modeling and experiments.* Polym. Eng. Sci. 36(13):1789–1795, 1996. doi:[10.1002/pen.10574](https://doi.org/10.1002/pen.10574)
 - T. Willerer, T. Brinkmann, K. Drechsler. *Development and Application of a Cooling Rate Dependent PVT Model for Injection Molding Simulation of Semi Crystalline Thermoplastics.* Polymers 16(22):3194, 2024. doi:[10.3390/polym16223194](https://doi.org/10.3390/polym16223194) (open access)

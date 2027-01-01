@@ -330,6 +330,12 @@ fn inverted(label: u32, time: f64) -> Error {
     Error::Unstable(format!("element {label} turned inside out at time {time:.6e} (its volume is no longer positive)"))
 }
 
+/// Why a hyperelastic element at deformation gradient `f` has no stress: inverted, or what its
+/// material says (a Gent material stretched past its limit).
+fn lost(e: Error, f: &Mat3, label: u32, time: f64) -> Error {
+    if fieldcraft_fem::dense::det3(f) > 0.0 { Error::Unstable(format!("element {label} at time {time:.6e}: {e}")) } else { inverted(label, time) }
+}
+
 /// The rotation of an increment for an element's state, advancing its polar decomposition when
 /// it is tracked.
 fn rotation_of(sys: &System, mat: &Material, es: &mut ElementState, g: &Mat3, label: u32, time: f64) -> Result<Mat3> {
@@ -972,7 +978,7 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
                 f[k][k] += 1.0;
             }
             let j = fieldcraft_fem::dense::det3(&f);
-            hyperelastic(model, mat, es, &f, j, None, &d, mid.volume).map_err(|_| inverted(h.label, m.time))?
+            hyperelastic(model, mat, es, &f, j, None, &d, mid.volume).map_err(|e| lost(e, &f, h.label, m.time))?
         }
         None => {
             update(mat, es, &q, &d, d[0] + d[1] + d[2], m.dt, rho, mid.volume);
@@ -1075,7 +1081,7 @@ fn tetrahedron(
             } else {
                 None
             };
-            hyperelastic(model, mat, es, &f, j, pressure, &d, inc.mid.volume).map_err(|_| inverted(t.label, m.time))?
+            hyperelastic(model, mat, es, &f, j, pressure, &d, inc.mid.volume).map_err(|e| lost(e, &f, t.label, m.time))?
         }
         None => {
             update(mat, es, &q, &d, averaged - 3.0 * thermal, m.dt, rho, inc.mid.volume);

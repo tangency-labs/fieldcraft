@@ -54,7 +54,8 @@ impl Quantities for Material {
             }
         }
         match hyperelastic {
-            Some(Hyperelastic::NeoHookean {}) | None => {}
+            // A chain's limit is a ratio of lengths.
+            Some(Hyperelastic::NeoHookean {} | Hyperelastic::Gent { .. } | Hyperelastic::ArrudaBoyce { .. }) | None => {}
             Some(Hyperelastic::MooneyRivlin { c01 }) => f(Q::Pressure, c01),
             Some(Hyperelastic::Yeoh { c20, c30 }) => {
                 f(Q::Pressure, c20);
