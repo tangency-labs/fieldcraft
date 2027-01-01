@@ -256,9 +256,68 @@ const HYPERELASTIC: Field = variants(
                 num("c30", "C30", D::Stress).help("Yeoh third-order constant.").req(),
             ],
         ),
+        variant(
+            "gent",
+            "Gent",
+            &[above_zero("limit", "Limit Jm", D::None)
+                .help("The value of I1 − 3 at which the chains are fully stretched; the stress grows without bound towards it.")
+                .req()],
+        ),
+        variant(
+            "arruda_boyce",
+            "Arruda–Boyce",
+            &[num("locking_stretch", "Locking stretch λm", D::None)
+                .help("The stretch, above 1, at which a molecular chain is fully extended.")
+                .req()],
+        ),
+        variant(
+            "holzapfel",
+            "Holzapfel–Gasser–Ogden (tissue)",
+            &[
+                above_zero("k1", "Fibre stiffness k1", D::Stress).help("The stiffness of a family of collagen fibres at small stretch.").req(),
+                num("k2", "Fibre exponent k2", D::None).help("How fast the fibres stiffen with stretch; zero or more.").req(),
+                range("dispersion", "Dispersion", D::None, 0.0, 1.0 / 3.0)
+                    .help("How the fibres spread about their direction: 0 all along it, 1/3 none preferred.")
+                    .def("0"),
+                xyz("fibre", "Fibre direction", D::None)
+                    .help("The fibres' direction before loading, in the global axes, of any length.")
+                    .req()
+                    .def("[1, 0, 0]"),
+                xyz("second_fibre", "Second family", D::None).help("The direction of a second family of fibres; none when empty."),
+                positive("active_stress", "Active stress", D::Stress)
+                    .help("The largest stress that muscle pulls with along the fibres. It comes on with the step's loads; 0 for a tissue that is not muscle.")
+                    .def("0"),
+                above("optimal_stretch", "Optimal stretch", D::None, 0.0, 10.0)
+                    .help("The stretch from the shape as drawn at which the muscle pulls hardest.")
+                    .def("1"),
+            ],
+        ),
+        variant(
+            "fung",
+            "Fung (tissue)",
+            &[
+                above_zero("c", "Constant c", D::Stress).help("The stress that scales the exponential.").req(),
+                vector("normal", "b11, b22, b33", D::None, &["b11", "b22", "b33"])
+                    .help("The exponents of the strains along the tissue's axes 1, 2 and 3; zero or more.")
+                    .req(),
+                vector("coupling", "b12, b13, b23", D::None, &["b12", "b13", "b23"])
+                    .help("The exponents of the products of two strains, each counted twice in Q; 0 when empty."),
+                vector("shear", "s12, s13, s23", D::None, &["s12", "s13", "s23"])
+                    .help("The exponents of the shear strains in the planes of two axes, each times E12² + E21²; zero or more.")
+                    .req(),
+                xyz("axis_1", "Axis 1", D::None)
+                    .help("The tissue's first axis before loading, in the global axes, of any length.")
+                    .req()
+                    .def("[1, 0, 0]"),
+                xyz("axis_2", "Axis 2", D::None)
+                    .help("The second axis; what of it lies along the first is left out. The third is normal to both.")
+                    .req()
+                    .def("[0, 1, 0]"),
+            ],
+        ),
     ],
 )
-.help("A large-strain rubber model (nonlinear steps), built on the isotropic constants.")
+.help("A large-strain rubber or soft-tissue model (nonlinear steps), built on the isotropic constants.")
 .hint("large strain in nonlinear steps, from the isotropic constants");
 
 /// The material axes 1, 2, 3 (the global X, Y, Z until material orientations land).
@@ -5485,5 +5544,114 @@ mod tests {
     fn image_form_types_its_size() {
         assert!(matches!(field_of("view.image.save", "size").kind, Kind::Tuple { min_len: 2, whole: true, .. }));
         assert!(matches!(field_of("view.image.save", "path").kind, Kind::Path { save: true }));
+    }
+
+    /// The rubbers of chains with a limit are made and edited by commands, keep their numbers, which have
+    /// no units, when the display changes, and one out of range makes no material.
+    #[test]
+    fn rubbers_with_a_chain_limit_are_made_and_edited_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let mut s = Session::default();
+        let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.49});
+        let give = |s: &mut Session, command: &str, name: &str, hyper: Value| {
+            s.execute(command, &json!({"name": name, "elastic": elastic, "hyperelastic": hyper}))
+        };
+        give(&mut s, "model.material.create", "Rubber", json!({"type": "gent", "limit": 50})).unwrap();
+        give(&mut s, "model.material.create", "Chain", json!({"type": "arruda_boyce", "locking_stretch": 2.5})).unwrap();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        assert_eq!(s.model.material("Rubber").unwrap().hyperelastic, Some(Hyperelastic::Gent { limit: 50.0 }));
+        assert_eq!(s.model.material("Chain").unwrap().hyperelastic, Some(Hyperelastic::ArrudaBoyce { locking_stretch: 2.5 }));
+        give(&mut s, "model.material.edit", "Rubber", json!({"type": "gent", "limit": 60})).unwrap();
+        assert_eq!(s.model.material("Rubber").unwrap().hyperelastic, Some(Hyperelastic::Gent { limit: 60.0 }));
+        for hyper in [
+            json!({"type": "gent", "limit": 0}),
+            json!({"type": "gent", "limit": -1}),
+            json!({"type": "gent", "limit": 1e300}),
+            json!({"type": "gent"}),
+            json!({"type": "arruda_boyce", "locking_stretch": 1}),
+            json!({"type": "arruda_boyce", "locking_stretch": "2.5 mm"}),
+        ] {
+            assert!(give(&mut s, "model.material.create", "Refused", hyper.clone()).is_err(), "{hyper}");
+            assert!(s.model.material("Refused").is_none(), "{hyper}");
+        }
+    }
+
+    /// A tissue is made and edited by commands: a stiffness typed in a unit is stored in Pa, and
+    /// constants out of range or a zero fibre direction make no material.
+    #[test]
+    fn a_fibre_tissue_is_made_and_edited_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let mut s = Session::default();
+        let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.49});
+        let artery = json!({"type": "holzapfel", "k1": "1 MPa", "k2": 10, "dispersion": 0.1, "fibre": [0, 1, 0], "second_fibre": [0, -1, 0]});
+        s.execute("model.material.create", &json!({"name": "Artery", "elastic": elastic, "hyperelastic": artery})).unwrap();
+        match s.model.material("Artery").unwrap().hyperelastic {
+            Some(Hyperelastic::Holzapfel { k1, k2, dispersion, second_fibre, .. }) => {
+                assert!((k1 - 1.0e6).abs() < 1e-6, "{k1}");
+                assert!(k2 == 10.0 && dispersion == 0.1 && second_fibre == Some([0.0, -1.0, 0.0]));
+            }
+            other => panic!("{other:?}"),
+        }
+        // Edited: the second family goes, the stiffness is the new one.
+        let edited = json!({"type": "holzapfel", "k1": "2 MPa", "k2": 10, "fibre": [0, 1, 0]});
+        s.execute("model.material.edit", &json!({"name": "Artery", "elastic": elastic, "hyperelastic": edited})).unwrap();
+        match s.model.material("Artery").unwrap().hyperelastic {
+            Some(Hyperelastic::Holzapfel { k1, second_fibre, .. }) => assert!((k1 - 2.0e6).abs() < 1e-6 && second_fibre.is_none(), "{k1}"),
+            other => panic!("{other:?}"),
+        }
+        let refused = [
+            ("Loose", json!({"type": "holzapfel", "k1": "-1 MPa", "k2": 10, "fibre": [0, 1, 0]})),
+            ("Nofibre", json!({"type": "holzapfel", "k1": "1 MPa", "k2": 10, "fibre": [0, 0, 0]})),
+        ];
+        for (name, hyper) in refused {
+            assert!(s.execute("model.material.create", &json!({"name": name, "elastic": elastic, "hyperelastic": hyper})).is_err(), "{name}");
+            assert!(s.model.material(name).is_none(), "{name}");
+        }
+    }
+
+    /// The law of each material made with `base` and the changes of `accepted`, after checking that
+    /// none of those in `refused` makes one.
+    fn hyperelastics(base: &Value, accepted: &[(&str, Value)], refused: &[Value]) -> Vec<fieldcraft_model::Hyperelastic> {
+        let mut s = Session::default();
+        let mut make = |name: &str, change: &Value| {
+            let mut hyper = base.clone();
+            hyper.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.3});
+            let made = s.execute("model.material.create", &json!({"name": name, "elastic": elastic, "hyperelastic": hyper}));
+            (made, s.model.material(name).and_then(|m| m.hyperelastic))
+        };
+        for change in refused {
+            let (made, kept) = make("Refused", change);
+            assert!(made.is_err() && kept.is_none(), "{change}");
+        }
+        let all = accepted.iter().map(|(name, change)| {
+            let (made, kept) = make(name, change);
+            made.unwrap();
+            kept.unwrap()
+        });
+        all.collect()
+    }
+
+    /// Fung's law is made by commands: its constant typed in a unit or in the display's is stored in
+    /// Pa, the coupling may be left out, and one without axes or with a falling exponent is refused.
+    #[test]
+    fn a_fung_tissue_is_made_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let base = json!({"type": "fung", "c": "27 kPa", "normal": [1, 0.4, 0.1], "shear": [5, 0, 0], "axis_1": [1, 0, 0], "axis_2": [0, 1, 0]});
+        let typed = [("Typed", json!({})), ("Bare", json!({"c": 0.027}))];
+        let refused = [
+            json!({"c": "-27 kPa"}),
+            json!({"c": "27 mm"}),
+            json!({"c": null}),
+            json!({"normal": [1, -0.1, 1]}),
+            json!({"normal": [1, 1]}),
+            json!({"coupling": [1e300, 0, 0]}),
+            json!({"shear": [0, -1, 0]}),
+            json!({"axis_2": [-2, 0, 0]}),
+        ];
+        for made in hyperelastics(&base, &typed, &refused) {
+            let Hyperelastic::Fung { c, coupling, .. } = made else { panic!("{made:?}") };
+            assert!((c - 27e3).abs() < 1e-6 && coupling == [0.0; 3], "{c} {coupling:?}");
+        }
     }
 }

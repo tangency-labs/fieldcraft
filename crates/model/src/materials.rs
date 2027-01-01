@@ -16,6 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::bcs::cross as vector_product;
 use crate::curves::TemperatureDependent;
 use crate::pvt::Pvt;
 use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, not_in_use, positive, remove_existing, replace_existing};
@@ -76,6 +77,10 @@ impl Elastic {
     }
 }
 
+/// The largest chain limit (Gent's J_m, Arruda and Boyce's λ_m): beyond it both models are the
+/// neo-Hookean one to the last digit, and a bound keeps their powers finite.
+pub const MAX_CHAIN_LIMIT: f64 = 1e20;
+
 /// Hyperelastic behaviour of an isotropic material at large strain, in nonlinear steps.
 ///
 /// The constants are the material's isotropic elastic ones: the shear modulus μ = E / (2(1 + ν))
@@ -100,7 +105,114 @@ pub enum Hyperelastic {
     /// elastic constants (the small-strain shear modulus); `c20` (often negative) and `c30`
     /// shape the large-strain response.
     Yeoh { c20: f64, c30: f64 },
+    /// Gent (A. N. Gent, *A new constitutive relation for rubber*, Rubber Chem. Technol.
+    /// 69(1):59–61, 1996), decoupled: W = −(μ J_m/2) ln(1 − (Ī₁ − 3)/J_m) + κ/2 (J − 1)². `limit` is
+    /// J_m > 0, the value of Ī₁ − 3 at which the molecular chains are fully stretched: the stress
+    /// grows without bound as it is approached, and nothing lies beyond.
+    Gent { limit: f64 },
+    /// Arruda–Boyce, the eight-chain model (E. M. Arruda, M. C. Boyce, *A three-dimensional
+    /// constitutive model for the large stretch behavior of rubber elastic materials*, J. Mech.
+    /// Phys. Solids 41(2):389–412, 1993), decoupled, as the first five terms of its series:
+    /// W = μ₀ Σ aᵢ λ_m^(2−2i) (Ī₁ⁱ − 3ⁱ) + κ/2 (J − 1)² ([`Self::arruda_boyce`]). `locking_stretch` is
+    /// λ_m > 1, the stretch at which a chain is fully extended (√N of N rigid links).
+    ArrudaBoyce { locking_stretch: f64 },
+    /// Holzapfel–Gasser–Ogden, soft tissue with one or two families of collagen fibres (G. A.
+    /// Holzapfel, T. C. Gasser, R. W. Ogden, *A new constitutive framework for arterial wall
+    /// mechanics and a comparative study of material models*, J. Elasticity 61:1–48, 2000), with
+    /// the dispersion of T. C. Gasser, R. W. Ogden, G. A. Holzapfel, *Hyperelastic modelling of
+    /// arterial layers with distributed collagen fibre orientations*, J. R. Soc. Interface
+    /// 3(6):15–35, 2006, decoupled:
+    /// W = μ/2 (Ī₁ − 3) + Σ k₁/(2k₂) (exp(k₂ ⟨Eᵢ⟩²) − 1) + κ/2 (J − 1)² with the fibre strain
+    /// Eᵢ = κ_d (Ī₁ − 3) + (1 − 3κ_d)(Ī₄ᵢ − 1), Ī₄ᵢ = J^(−2/3) |F aᵢ|². Fibres carry tension only
+    /// (⟨E⟩ = max(E, 0)). `k1` > 0 is a stress, `k2` ≥ 0 a number, `dispersion` κ_d from 0 (all
+    /// fibres along a) to 1/3 (no preferred direction).
+    Holzapfel {
+        k1: f64,
+        k2: f64,
+        #[serde(default)]
+        dispersion: f64,
+        /// The direction of the fibres before loading, in the global axes, of any length.
+        fibre: [f64; 3],
+        /// The second family's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        second_fibre: Option<[f64; 3]>,
+        /// The largest stress muscle fibres along these directions pull with; 0 for a tissue that is not
+        /// muscle. It comes on with a nonlinear step's load factor and stays on in the steps that
+        /// continue from it. S. S. Blemker, P. M. Pinsky, S. L. Delp, *A 3D model of muscle reveals the
+        /// causes of nonuniform strains in the biceps brachii*, J. Biomech. 38:657–665, 2005, eqs. 5–7:
+        /// λ̄ ∂W/∂λ̄ = σ f(λ̄/λ₀) λ̄/λ₀ with λ̄ = √Ī₄ and the force–length curve f of
+        /// [`muscle_force`].
+        #[serde(default, skip_serializing_if = "is_zero")]
+        active_stress: f64,
+        /// λ₀, the stretch at which the muscle pulls hardest.
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        optimal_stretch: f64,
+    },
+    /// Fung's exponential law of an orthotropic soft tissue (C. J. Chuong, Y. C. Fung,
+    /// *Three-dimensional stress distribution in arteries*, J. Biomech. Eng. 105:268–274, 1983; with
+    /// shear and other axes, J. M. Guccione, A. D. McCulloch, L. K. Waldman, *Passive material
+    /// properties of intact ventricular myocardium determined from a cylindrical model*, J. Biomech.
+    /// Eng. 113:42–55, 1991), in a neo-Hookean matrix and decoupled:
+    /// W = μ/2 (Ī₁ − 3) + c/2 (exp Q − 1) + κ/2 (J − 1)², where Ē = ½ (J^(−2/3) FᵀF − I) in the
+    /// tissue's axes 1, 2, 3 and
+    /// Q = b₁₁ Ē₁₁² + b₂₂ Ē₂₂² + b₃₃ Ē₃₃² + 2 b₁₂ Ē₁₁ Ē₂₂ + 2 b₁₃ Ē₁₁ Ē₃₃ + 2 b₂₃ Ē₂₂ Ē₃₃ +
+    /// s₁₂ (Ē₁₂² + Ē₂₁²) + s₁₃ (Ē₁₃² + Ē₃₁²) + s₂₃ (Ē₂₃² + Ē₃₂²).
+    /// Q is never negative ([`Self::validate`]), so the tissue is stable at rest.
+    Fung {
+        /// A stress, above 0.
+        c: f64,
+        /// b₁₁, b₂₂, b₃₃.
+        normal: [f64; 3],
+        /// b₁₂, b₁₃, b₂₃.
+        #[serde(default)]
+        coupling: [f64; 3],
+        /// s₁₂, s₁₃, s₂₃.
+        shear: [f64; 3],
+        /// The direction of axis 1 before loading, in the global axes, of any length.
+        axis_1: [f64; 3],
+        /// Of axis 2, of which the part along axis 1 is left out; axis 3 is normal to both.
+        axis_2: [f64; 3],
+    },
 }
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
+}
+
+/// The largest optimal stretch λ₀ of a muscle: beyond any tissue, and a bound keeps its powers finite.
+const MAX_OPTIMAL_STRETCH: f64 = 10.0;
+
+/// The share of its largest force that an active muscle fibre has at the stretch `x` over its optimal
+/// one, and the slope: 1 at x = 1, and 0 below 0.4 and above 1.6 (Blemker et al. 2005, table 1).
+pub fn muscle_force(x: f64) -> [f64; 2] {
+    if x > 0.6 && x < 1.4 {
+        [1.0 - 4.0 * (1.0 - x) * (1.0 - x), 8.0 * (1.0 - x)]
+    } else if x > 0.4 && x < 1.6 {
+        let end = if x < 1.0 { 0.4 } else { 1.6 };
+        [9.0 * (x - end) * (x - end), 18.0 * (x - end)]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+/// `v` over its length; `None` when it is zero or not finite.
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let largest = v.iter().fold(0.0f64, |m, c| m.max(c.abs()));
+    if !(largest > 0.0 && v.iter().all(|c| c.is_finite())) {
+        return None;
+    }
+    let s = v.map(|c| c / largest);
+    let length = (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt();
+    Some(s.map(|c| c / length))
+}
+
+/// The least sine of the angle between the two directions that a tissue's axes are given by: closer
+/// ones do not say where the second is.
+const MIN_AXES_SINE: f64 = 1e-3; // unit-factors: a sine, not a conversion
 
 impl Hyperelastic {
     /// The shear and bulk moduli μ = E / (2(1 + ν)) and κ = E / (3(1 − 2ν)) the model takes from
@@ -115,15 +227,90 @@ impl Hyperelastic {
             Hyperelastic::NeoHookean {} => "neo-Hookean",
             Hyperelastic::MooneyRivlin { .. } => "Mooney–Rivlin",
             Hyperelastic::Yeoh { .. } => "Yeoh",
+            Hyperelastic::Gent { .. } => "Gent",
+            Hyperelastic::ArrudaBoyce { .. } => "Arruda–Boyce",
+            Hyperelastic::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
+            Hyperelastic::Fung { .. } => "Fung",
         }
     }
 
-    /// The polynomial constants (C₁₀, C₀₁, C₂₀, C₃₀) for the shear modulus μ.
+    /// The unit axes 1, 2 and 3 of a Fung tissue; `None` for another model, or when the directions
+    /// given do not make axes.
+    pub fn axes(&self) -> Option<[[f64; 3]; 3]> {
+        let Hyperelastic::Fung { axis_1, axis_2, .. } = *self else { return None };
+        let first = unit(axis_1)?;
+        let normal = vector_product(first, unit(axis_2)?);
+        if !(normal.iter().map(|c| c * c).sum::<f64>() >= MIN_AXES_SINE * MIN_AXES_SINE) {
+            return None;
+        }
+        let third = unit(normal)?;
+        Some([first, unit(vector_product(third, first))?, third])
+    }
+
+    /// Whether the material has directions of its own.
+    pub fn is_anisotropic(&self) -> bool {
+        matches!(self, Hyperelastic::Holzapfel { .. } | Hyperelastic::Fung { .. })
+    }
+
+    /// The unit directions of the fibre families, none for an isotropic model.
+    pub fn fibres(&self) -> [Option<[f64; 3]>; 2] {
+        match *self {
+            Hyperelastic::Holzapfel { fibre, second_fibre, .. } => [unit(fibre), second_fibre.and_then(unit)],
+            _ => [None, None],
+        }
+    }
+
+    /// Whether the material mirrors about the XY plane, as a 2D element's motion does: each fibre
+    /// lies in the plane or along Z, or the two families are each other's mirror images; of a Fung
+    /// tissue's axes, one is along Z.
+    pub fn mirrors_about_xy(&self) -> bool {
+        /// Components of unit vectors closer than this are equal.
+        const SAME: f64 = 1e-9; // unit-factors: a tolerance on direction cosines
+        // In the plane (no Z component), or along Z (no X or Y component, a unit vector).
+        let alone = |a: [f64; 3]| a[2].abs() <= SAME || libm::hypot(a[0], a[1]) <= SAME;
+        if matches!(self, Hyperelastic::Fung { .. }) {
+            return self.axes().is_some_and(|axes| axes.iter().any(|a| libm::hypot(a[0], a[1]) <= SAME));
+        }
+        match self.fibres() {
+            [Some(a), Some(b)] if !(alone(a) && alone(b)) => {
+                [1.0_f64, -1.0].iter().any(|s| (a[0] - s * b[0]).abs() <= SAME && (a[1] - s * b[1]).abs() <= SAME && (a[2] + s * b[2]).abs() <= SAME)
+            }
+            [a, b] => a.is_none_or(alone) && b.is_none_or(alone),
+        }
+    }
+
+    /// The constants Cᵢ of the Arruda–Boyce series W̄ = Σ Cᵢ (Ī₁ⁱ − 3ⁱ), i = 1 to 5, for the
+    /// small-strain shear modulus μ: Cᵢ = μ₀ aᵢ λ_m^(2−2i) with the coefficients aᵢ = 1/2, 1/20,
+    /// 11/1050, 19/7000, 519/673750 of the inverse Langevin function's expansion, and μ₀ the rubbery
+    /// modulus whose series has the slope μ/2 at Ī₁ = 3 (Arruda & Boyce 1993).
+    pub fn arruda_boyce(shear: f64, locking_stretch: f64) -> [f64; 5] {
+        let square = 1.0 / (locking_stretch * locking_stretch);
+        let mut c = [1.0 / 2.0, 1.0 / 20.0, 11.0 / 1050.0, 19.0 / 7000.0, 519.0 / 673_750.0];
+        // Terms aᵢ λ_m^(2−2i), and the sum of i 3^(i−1) of each: half the ratio μ/μ₀.
+        let (mut power, mut three, mut slope) = (1.0, 1.0, 0.0);
+        for (i, a) in (1u32..).zip(&mut c) {
+            *a *= power;
+            slope += f64::from(i) * three * *a;
+            power *= square;
+            three *= 3.0;
+        }
+        c.map(|a| a * shear / (2.0 * slope))
+    }
+
+    /// The polynomial constants (C₁₀, C₀₁, C₂₀, C₃₀) for the shear modulus μ: the whole energy of the
+    /// neo-Hookean, Mooney–Rivlin and Yeoh models, and the expansion to third order in Ī₁ − 3 of the
+    /// Gent and Arruda–Boyce ones; the matrix's alone for the Holzapfel–Gasser–Ogden and Fung ones.
     pub fn constants(&self, shear: f64) -> [f64; 4] {
         match *self {
-            Hyperelastic::NeoHookean {} => [shear / 2.0, 0.0, 0.0, 0.0],
+            Hyperelastic::NeoHookean {} | Hyperelastic::Holzapfel { .. } | Hyperelastic::Fung { .. } => [shear / 2.0, 0.0, 0.0, 0.0],
             Hyperelastic::MooneyRivlin { c01 } => [shear / 2.0 - c01, c01, 0.0, 0.0],
             Hyperelastic::Yeoh { c20, c30 } => [shear / 2.0, 0.0, c20, c30],
+            Hyperelastic::Gent { limit } => [shear / 2.0, 0.0, shear / (4.0 * limit), shear / (6.0 * limit * limit)],
+            Hyperelastic::ArrudaBoyce { locking_stretch } => {
+                // The binomial expansion of Σ Cᵢ (3 + x)ⁱ.
+                let [_, c2, c3, c4, c5] = Self::arruda_boyce(shear, locking_stretch);
+                [shear / 2.0, 0.0, c2 + 9.0 * c3 + 54.0 * c4 + 270.0 * c5, c3 + 12.0 * c4 + 90.0 * c5]
+            }
         }
     }
 
@@ -142,6 +329,87 @@ impl Hyperelastic {
             Hyperelastic::Yeoh { c20, c30 } => {
                 finite("Yeoh C20", c20)?;
                 finite("Yeoh C30", c30)?;
+            }
+            Hyperelastic::Gent { limit } => {
+                if !(limit > 0.0 && limit <= MAX_CHAIN_LIMIT) {
+                    return Err(Error::Invalid(format!(
+                        "the Gent limit J_m = {limit} must be above 0 and at most {MAX_CHAIN_LIMIT:e} (the largest Ī₁ − 3)"
+                    )));
+                }
+                if !self.constants(shear).iter().all(|c| c.is_finite()) {
+                    return Err(Error::Invalid(format!(
+                        "the Gent limit J_m = {limit} is too small for the shear modulus μ = {shear}: its constants overflow"
+                    )));
+                }
+            }
+            Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre, active_stress, optimal_stretch } => {
+                if !(k1 > 0.0 && k1.is_finite()) {
+                    return Err(Error::Invalid(format!("the fibre stiffness k1 = {k1} must be a positive stress")));
+                }
+                if !(k2 >= 0.0 && k2.is_finite()) {
+                    return Err(Error::Invalid(format!("the fibre exponent k2 = {k2} must be zero or more")));
+                }
+                if !(0.0..=1.0 / 3.0).contains(&dispersion) {
+                    return Err(Error::Invalid(format!(
+                        "the fibre dispersion {dispersion} must be from 0 (all along the fibre direction) to 1/3 (no preferred direction)"
+                    )));
+                }
+                if unit(fibre).is_none() || second_fibre.is_some_and(|b| unit(b).is_none()) {
+                    return Err(Error::Invalid("a fibre direction must be a finite vector other than zero".into()));
+                }
+                if !(active_stress >= 0.0 && active_stress.is_finite()) {
+                    return Err(Error::Invalid(format!("the active stress {active_stress} of the muscle must be zero or more")));
+                }
+                if !(optimal_stretch > 0.0 && optimal_stretch <= MAX_OPTIMAL_STRETCH) {
+                    return Err(Error::Invalid(format!(
+                        "the optimal stretch {optimal_stretch} of the muscle must be above 0 and at most {MAX_OPTIMAL_STRETCH}"
+                    )));
+                }
+            }
+            Hyperelastic::Fung { c, normal, coupling, shear: shears, .. } => {
+                if !(c > 0.0 && c.is_finite()) {
+                    return Err(Error::Invalid(format!("the Fung constant c = {c} must be a positive stress")));
+                }
+                if let Some(s) = shears.iter().find(|s| !(**s >= 0.0 && s.is_finite())) {
+                    return Err(Error::Invalid(format!("the Fung shear exponent {s} must be zero or more")));
+                }
+                // Q ≥ 0 at every strain: no principal minor of the normal strains' matrix is negative.
+                // A minor may fall below zero by round-off of the size of its own terms, so each is checked against
+                // those, not the largest entry: a boundary case such as a rank-one matrix passes, and a small block
+                // beside a large exponent does not hide a negative minor.
+                let ([b11, b22, b33], [b12, b13, b23]) = (normal, coupling);
+                let roundoff = 1e-12; // unit-factors: relative round-off
+                let minors = [
+                    (b11, b11.abs()),
+                    (b22, b22.abs()),
+                    (b33, b33.abs()),
+                    (b11 * b22 - b12 * b12, (b11 * b22).abs() + b12 * b12),
+                    (b11 * b33 - b13 * b13, (b11 * b33).abs() + b13 * b13),
+                    (b22 * b33 - b23 * b23, (b22 * b33).abs() + b23 * b23),
+                    (
+                        b11 * (b22 * b33 - b23 * b23) - b12 * (b12 * b33 - b13 * b23) + b13 * (b12 * b23 - b13 * b22),
+                        b11.abs() * ((b22 * b33).abs() + b23 * b23)
+                            + b12.abs() * ((b12 * b33).abs() + (b13 * b23).abs())
+                            + b13.abs() * ((b12 * b23).abs() + (b13 * b22).abs()),
+                    ),
+                ];
+                if !minors.iter().all(|(m, terms)| m.is_finite() && *m >= -roundoff * terms) {
+                    return Err(Error::Invalid(format!(
+                        "the Fung exponents normal {normal:?} and coupling {coupling:?} must give Q ≥ 0 at every strain: none of `normal` below 0, and `coupling` small enough beside them (b12² at most b11 b22, and so on)"
+                    )));
+                }
+                if self.axes().is_none() {
+                    return Err(Error::Invalid(
+                        "the Fung tissue's axis_1 and axis_2 must be finite vectors other than zero, not along one line".into(),
+                    ));
+                }
+            }
+            Hyperelastic::ArrudaBoyce { locking_stretch } => {
+                if !(locking_stretch > 1.0 && locking_stretch <= MAX_CHAIN_LIMIT) {
+                    return Err(Error::Invalid(format!(
+                        "the Arruda–Boyce locking stretch λ_m = {locking_stretch} must be above 1 and at most {MAX_CHAIN_LIMIT:e}"
+                    )));
+                }
             }
         }
         Ok(())
@@ -1355,6 +1623,102 @@ mod tests {
         assert!(serde_json::from_value::<Material>(serde_json::json!({"density": 1, "phase_change": {"latent_heat": 1}})).is_err());
     }
 
+    /// The force–length curve is smooth where its pieces meet, and a file without a muscle says nothing of it.
+    #[test]
+    fn muscle_pulls_hardest_at_its_optimal_stretch() {
+        assert_eq!(muscle_force(1.0), [1.0, 0.0]);
+        assert_eq!([muscle_force(0.3), muscle_force(1.7), muscle_force(f64::NAN)], [[0.0; 2]; 3]);
+        for x in [0.4, 0.6, 1.4, 1.6] {
+            let (a, b) = (muscle_force(x - 1e-9), muscle_force(x + 1e-9));
+            assert!((a[0] - b[0]).abs() < 1e-7, "{x}: {a:?} {b:?}");
+        }
+        for x in [0.5, 0.8, 1.2, 1.5] {
+            let slope = (muscle_force(x + 1e-6)[0] - muscle_force(x - 1e-6)[0]) / 2e-6;
+            assert!((slope - muscle_force(x)[1]).abs() < 1e-6, "{x}");
+        }
+        let of = |v: serde_json::Value| serde_json::from_value::<Hyperelastic>(v).unwrap();
+        let tissue = of(serde_json::json!({"type": "holzapfel", "k1": 2.0, "k2": 0.8, "fibre": [1, 0, 0]}));
+        assert_eq!(serde_json::to_value(tissue).unwrap().as_object().unwrap().len(), 5, "{tissue:?}");
+        let muscle = |stress: f64, stretch: f64| {
+            of(
+                serde_json::json!({"type": "holzapfel", "k1": 2.0, "k2": 0.8, "fibre": [1, 0, 0], "active_stress": stress, "optimal_stretch": stretch}),
+            )
+        };
+        assert!(muscle(300.0, 1.4).validate(1.0).is_ok());
+        assert!(muscle(-1.0, 1.0).validate(1.0).is_err() && muscle(1.0, 0.0).validate(1.0).is_err() && muscle(1.0, 1e9).validate(1.0).is_err());
+    }
+
+    /// A Fung tissue has right-handed unit axes, an exponent that is never negative, and in 2D an axis
+    /// along the normal.
+    #[test]
+    fn a_fung_tissue_has_axes_and_a_stable_exponent() {
+        let of = |axis_1: [f64; 3], axis_2: [f64; 3]| Hyperelastic::Fung {
+            c: 26.95,
+            normal: [0.9925, 0.4180, 0.0089],
+            coupling: [0.0749, 0.0193, 0.0295],
+            shear: [5.0, 0.0, 0.0],
+            axis_1,
+            axis_2,
+        };
+        let artery = of([0.0, 0.0, 2.0], [0.0, 3.0, 1.0]);
+        artery.validate(1.0).unwrap();
+        assert_eq!(artery.axes(), Some([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]));
+        assert!(artery.mirrors_about_xy() && of([3.0, 4.0, 0.0], [1.0, 0.0, 0.0]).mirrors_about_xy());
+        assert!(!of([0.0, 1.0, 1.0], [1.0, 0.0, 0.0]).mirrors_about_xy());
+        for (a, b) in [([0.0; 3], [1.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [-2.0, 0.0, 0.0]), ([1.0, 0.0, 0.0], [f64::NAN, 1.0, 0.0])] {
+            assert!(of(a, b).validate(1.0).is_err(), "{a:?} {b:?}");
+        }
+        for (c, normal, coupling, shear) in [
+            (0.0, [1.0; 3], [0.0; 3], [0.0; 3]),
+            (1.0, [1.0, -0.1, 1.0], [0.0; 3], [0.0; 3]),
+            (1.0, [1.0; 3], [1.1, 0.0, 0.0], [0.0; 3]),
+            // Each pair is stable, all three together are not.
+            (1.0, [1.0; 3], [0.9, 0.9, -0.9], [0.0; 3]),
+            (1.0, [1.0; 3], [0.0; 3], [0.0, -1.0, 0.0]),
+            (1.0, [f64::INFINITY, 1.0, 1.0], [0.0; 3], [0.0; 3]),
+        ] {
+            let bad = Hyperelastic::Fung { c, normal, coupling, shear, axis_1: [1.0, 0.0, 0.0], axis_2: [0.0, 1.0, 0.0] };
+            assert!(bad.validate(1.0).is_err(), "{bad:?}");
+        }
+        let text = r#"{"type": "fung", "c": 1, "normal": [1, 0, 0], "shear": [0, 0, 0], "axis_1": [1, 0, 0], "axis_2": [0, 1, 0]}"#;
+        serde_json::from_str::<Hyperelastic>(text).unwrap().validate(1.0).unwrap();
+    }
+
+    /// Fibres need a stiffness and a direction, and a 2D model their mirror images.
+    #[test]
+    fn fibres_have_a_direction_and_mirror_in_2d() {
+        let of = |v: serde_json::Value| serde_json::from_value::<Hyperelastic>(v).unwrap();
+        let one = of(serde_json::json!({"type": "holzapfel", "k1": 2.0, "k2": 0.8, "fibre": [3, 4, 0]}));
+        assert!(one.validate(1.0).is_ok() && one.mirrors_about_xy());
+        assert_eq!(one.fibres(), [Some([0.6, 0.8, 0.0]), None]);
+        assert_eq!(serde_json::to_value(one).unwrap().get("second_fibre"), None);
+        let pair = |a: [f64; 3], b: [f64; 3]| Hyperelastic::Holzapfel {
+            k1: 2.0,
+            k2: 0.8,
+            dispersion: 0.1,
+            fibre: a,
+            second_fibre: Some(b),
+            active_stress: 0.0,
+            optimal_stretch: 1.0,
+        };
+        assert!(pair([0.0, 1.0, 2.0], [0.0, -2.0, 4.0]).mirrors_about_xy());
+        assert!(pair([1.0, 0.0, 0.0], [0.0, 0.0, -5.0]).mirrors_about_xy());
+        assert!(!pair([0.0, 1.0, 2.0], [0.0, 1.0, 3.0]).mirrors_about_xy());
+        assert!(!pair([0.0, 1.0, 2.0], [1.0, 0.0, 0.0]).mirrors_about_xy());
+        for (k1, k2, dispersion, fibre) in [
+            (0.0, 1.0, 0.0, [1.0, 0.0, 0.0]),
+            (f64::NAN, 1.0, 0.0, [1.0, 0.0, 0.0]),
+            (1.0, -1.0, 0.0, [1.0, 0.0, 0.0]),
+            (1.0, 1.0, 0.4, [1.0, 0.0, 0.0]),
+            (1.0, 1.0, -0.1, [1.0, 0.0, 0.0]),
+            (1.0, 1.0, 0.0, [0.0; 3]),
+            (1.0, 1.0, 0.0, [f64::INFINITY, 0.0, 0.0]),
+        ] {
+            let bad = Hyperelastic::Holzapfel { k1, k2, dispersion, fibre, second_fibre: None, active_stress: 0.0, optimal_stretch: 1.0 };
+            assert!(bad.validate(1.0).is_err(), "{bad:?}");
+        }
+    }
+
     #[test]
     fn hyperelasticity_builds_on_isotropic_constants() {
         let m: Material = serde_json::from_value(serde_json::json!({
@@ -1390,8 +1754,44 @@ mod tests {
             Hyperelastic::MooneyRivlin { c01: f64::NAN },
             Hyperelastic::Yeoh { c20: f64::INFINITY, c30: 0.0 },
             Hyperelastic::Yeoh { c20: 0.0, c30: f64::NAN },
+            Hyperelastic::Gent { limit: 0.0 },
+            Hyperelastic::Gent { limit: 1e-200 },
+            Hyperelastic::Gent { limit: -5.0 },
+            Hyperelastic::Gent { limit: f64::INFINITY },
+            Hyperelastic::ArrudaBoyce { locking_stretch: 1.0 },
+            Hyperelastic::ArrudaBoyce { locking_stretch: f64::NAN },
         ] {
             assert!(Material { hyperelastic: Some(bad), ..m.clone() }.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    /// The Arruda–Boyce constants keep the elastic μ: μ/μ₀ = 1 + 3/(5λ_m²) + 99/(175λ_m⁴) +
+    /// 513/(875λ_m⁶) + 42039/(67375λ_m⁸), the series' own; and both chain models tend to the
+    /// neo-Hookean one as their limit goes to infinity.
+    #[test]
+    fn chain_models_keep_the_elastic_shear_modulus() {
+        let (mu, stretch) = (1.7, 2.5_f64);
+        let c = Hyperelastic::arruda_boyce(mu, stretch);
+        let s = stretch.powi(-2);
+        let ratio = 1.0 + 3.0 / 5.0 * s + 99.0 / 175.0 * s * s + 513.0 / 875.0 * s.powi(3) + 42039.0 / 67375.0 * s.powi(4);
+        assert!((c[0] * 2.0 * ratio / mu - 1.0).abs() < 1e-14, "{c:?}");
+        let slope: f64 = (0..5).map(|i| (i + 1) as f64 * 3f64.powi(i) * c[i as usize]).sum();
+        assert!((2.0 * slope / mu - 1.0).abs() < 1e-14);
+        // The expansion about Ī₁ = 3 against the energies themselves.
+        let x = 1e-2_f64;
+        let series: f64 = (0..5).map(|i| c[i as usize] * ((3.0 + x).powi(i + 1) - 3f64.powi(i + 1))).sum();
+        let gent = -0.5 * mu * 30.0 * (-x / 30.0_f64).ln_1p();
+        for (model, energy) in [(Hyperelastic::ArrudaBoyce { locking_stretch: stretch }, series), (Hyperelastic::Gent { limit: 30.0 }, gent)] {
+            let [c10, _, c20, c30] = model.constants(mu);
+            assert!((c10 * x + c20 * x * x + c30 * x * x * x - energy).abs() < 1e-9 * mu, "{}", model.name());
+        }
+        for model in [Hyperelastic::ArrudaBoyce { locking_stretch: MAX_CHAIN_LIMIT }, Hyperelastic::Gent { limit: MAX_CHAIN_LIMIT }] {
+            model.validate(mu).unwrap();
+            let far = model.constants(mu);
+            assert!(far[0] == mu / 2.0 && far[2] < 1e-19 && far[3] < 1e-19, "{far:?}");
+        }
+        for text in [r#"{"type": "gent", "limit": 50}"#, r#"{"type": "arruda_boyce", "locking_stretch": 4}"#] {
+            serde_json::from_str::<Hyperelastic>(text).unwrap().validate(mu).unwrap();
         }
     }
 
