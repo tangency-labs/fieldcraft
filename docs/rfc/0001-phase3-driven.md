@@ -113,6 +113,13 @@ medium carries the line's TEM mode (Pozar §3.1). It needs no edge-element eigen
 - **Which mode:** taken from the faces, with no new parameter: a ring between conductors is TEM,
   a rectangle TE₁₀, anything else is refused, as are a ring with a rim off the conductors and one
   with a conductor between its rims.
+- **Two strips in a shield:** three conductors carry two TEM modes (#2353). φ₁ and φ₂ are each 1
+  on one strip and 0 on the other conductors, W_ij = ∫ ∇φᵢ · ∇φⱼ dS, and the modes are the strips
+  at equal voltages and what is orthogonal to that: even and odd for identical strips, with
+  Z₀ₑ = η / (W₁₁ + W₁₂) and Z₀ₒ = η / (W₁₁ − W₁₂) (S. B. Cohn, IRE Trans. Microwave Theory Tech.
+  3(5):29–38, 1955). H_z jumps across a strip without thickness, so the next cutoff is found on
+  faces cut open along it. The mode solve is there and tested; the port condition still takes one
+  mode a port, so a step does not use it yet.
 
 ### 3.2 Lumped ports
 

@@ -281,7 +281,7 @@ pub(crate) fn walls(
 
 /// The connected parts of a graph given by its links, by their smallest member, each part's
 /// members ascending (union–find, the smaller root kept).
-fn connected<T: Ord + Copy>(links: impl IntoIterator<Item = (T, T)>) -> BTreeMap<T, Vec<T>> {
+pub(crate) fn connected<T: Ord + Copy>(links: impl IntoIterator<Item = (T, T)>) -> BTreeMap<T, Vec<T>> {
     fn find<T: Ord + Copy>(root: &mut BTreeMap<T, T>, n: T) -> T {
         let mut r = n;
         while let Some(&p) = root.get(&r).filter(|p| **p != r) {

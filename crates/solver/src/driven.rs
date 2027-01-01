@@ -153,7 +153,7 @@ use crate::excitation::{PlaneWave, dipole_load};
 use crate::ldlt::LdltFactor;
 use crate::radiation::{FieldElement, Huygens, SurfacePoint, box_surface, evaluate, locate, surface_points};
 use crate::sparse::{Csr, add_entry};
-use crate::tem::{TemMode, Triangle};
+use crate::tem::{TemModes, Triangle};
 use crate::{Error, Limits, Result};
 
 /// One frequency of the sweep.
@@ -350,7 +350,7 @@ enum Mode {
     /// side's lower edge.
     Te10 { across: usize, along: usize, start: f64 },
     /// A ring's TEM mode, its field by the place of the port's faces.
-    Tem(TemMode),
+    Tem { field: Vec<[Vec3; 3]>, next_cutoff2: f64 },
     /// A lumped port: the axis of the gap, which way along it the voltage counts (±1), and R.
     Lumped { along: usize, sign: f64, resistance: f64 },
 }
@@ -395,7 +395,7 @@ impl Port {
                 let amplitude = sign * self.uniform();
                 std::array::from_fn(|k| if k == *along { amplitude } else { 0.0 })
             }
-            Mode::Tem(mode) => match (self.faces.get(face), mode.field.get(face)) {
+            Mode::Tem { field, .. } => match (self.faces.get(face), field.get(face)) {
                 (Some(face), Some(field)) => {
                     face.corners.iter().zip(field).fold([0.0; 3], |e, (k, v)| add(e, scale(*v, l.get(*k).copied().unwrap_or(0.0))))
                 }
@@ -408,7 +408,7 @@ impl Port {
     fn result_name(&self) -> &'static str {
         match self.mode {
             Mode::Te10 { .. } => "TE10",
-            Mode::Tem(_) => "TEM",
+            Mode::Tem { .. } => "TEM",
             Mode::Lumped { .. } => LUMPED,
         }
     }
@@ -417,7 +417,7 @@ impl Port {
     fn display_name(&self) -> &'static str {
         match self.mode {
             Mode::Te10 { .. } => "TE₁₀",
-            Mode::Tem(_) => "TEM",
+            Mode::Tem { .. } => "TEM",
             Mode::Lumped { .. } => LUMPED,
         }
     }
@@ -442,7 +442,7 @@ impl Port {
                 let k = std::f64::consts::PI / self.width;
                 k * k
             }
-            Mode::Tem(_) | Mode::Lumped { .. } => 0.0,
+            Mode::Tem { .. } | Mode::Lumped { .. } => 0.0,
         }
     }
 
@@ -454,7 +454,7 @@ impl Port {
                 let (k20, k01) = (2.0 * std::f64::consts::PI / self.width, std::f64::consts::PI / self.height);
                 (k20 * k20).min(k01 * k01)
             }
-            Mode::Tem(mode) => mode.next_cutoff2,
+            Mode::Tem { next_cutoff2, .. } => *next_cutoff2,
             Mode::Lumped { .. } => 0.0,
         }
     }
@@ -565,7 +565,8 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
         return Port { number, faces, width: across, height: gap, mode, nu, eps, behind }.finite(name);
     }
     if let Some(ring) = crate::tem::find_ring(name, &triangles, axis, |e| system.conductor_edge(&e))? {
-        let mode = Mode::Tem(crate::tem::solve(&triangles, &ring, degree, limits)?);
+        let TemModes { fields: [field], next_cutoff2, .. } = crate::tem::solve(&triangles, &ring, degree, limits)?;
+        let mode = Mode::Tem { field, next_cutoff2 };
         return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps, behind }.finite(name);
     }
     let edges =
@@ -649,7 +650,7 @@ impl Port {
         let values = [self.width, self.height, self.hz(self.cutoff2()), self.hz(self.next_cutoff2())];
         let field = match &self.mode {
             Mode::Te10 { .. } => true,
-            Mode::Tem(m) => m.impedance_over_eta.is_finite() && m.field.iter().flatten().flatten().all(|v| v.is_finite()),
+            Mode::Tem { field, .. } => field.iter().flatten().flatten().all(|v| v.is_finite()),
             Mode::Lumped { .. } => self.uniform().is_finite() && self.sheet().is_some_and(|z| z.is_finite() && z > 0.0),
         };
         if !(field && values.iter().all(|v| v.is_finite())) {
