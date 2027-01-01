@@ -896,6 +896,15 @@ pub struct NonlinearStatic {
     /// `None` starts undeformed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continues_from: Option<String>,
+    /// The time the step takes, in seconds: the time at step fraction t is t times it. Materials
+    /// with creep flow over it. `None`: the step is instantaneous, and nothing creeps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    /// The largest estimated error of the equivalent creep strain an increment may make at any
+    /// point (a strain): an increment above it is cut back. `None`: the increments follow the
+    /// convergence of the equilibrium iterations alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub creep_tolerance: Option<f64>,
 }
 
 /// The constraint of an arc-length step.
@@ -994,6 +1003,8 @@ impl Default for NonlinearStatic {
             imperfection: None,
             arc_length: None,
             continues_from: None,
+            duration: None,
+            creep_tolerance: None,
         }
     }
 }
@@ -1017,6 +1028,22 @@ impl NonlinearStatic {
             }
             if self.load_path.is_some() || !self.load_paths.is_empty() {
                 return Err(Error::Invalid("an arc-length step finds its own load factor; it takes no load path".into()));
+            }
+        }
+        if let Some(d) = self.duration {
+            if !(d.is_finite() && d > 0.0) {
+                return Err(Error::Invalid(format!("a nonlinear static step's duration is a positive time, got {d}")));
+            }
+            if self.arc_length.is_some() {
+                return Err(Error::Invalid("an arc-length step finds its own load factor and has no time; it takes no duration".into()));
+            }
+        }
+        if let Some(t) = self.creep_tolerance {
+            if !(t > 0.0 && t < 1.0) {
+                return Err(Error::Invalid(format!("the creep tolerance is a strain in (0, 1), got {t}")));
+            }
+            if self.duration.is_none() {
+                return Err(Error::Invalid("a creep tolerance needs the step's duration: nothing creeps in an instantaneous step".into()));
             }
         }
         if let Some(imp) = &self.imperfection {

@@ -213,6 +213,77 @@ const PLASTIC: Field = variants(
     ],
 ).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, or Johnson–Cook.");
 
+const ACTIVATION_TEMPERATURE: Field = positive("activation_temperature", "Activation temperature Q/R", D::TemperatureDifference)
+    .help("The activation energy over the gas constant 8.314 J/(mol K). 0 is a rate that does not depend on the temperature.")
+    .req();
+const CREEP_TEMPERATURE: Field = num("temperature", "Temperature", D::Temperature)
+    .help("The temperature of the material in a step that gives none; a step's own temperatures take its place.")
+    .req();
+
+const CREEP: Field = variants(
+    "creep",
+    "Creep",
+    &[variant(
+        "norton",
+        "Norton power law",
+        &[
+            above_zero("reference_stress", "Reference stress σ₀", D::Stress)
+                .help("The von Mises stress at which the reference rate holds.")
+                .req(),
+            positive("reference_rate", "Reference rate ε̇₀", D::StrainRate)
+                .help("The equivalent creep strain rate at the reference stress. In the form A σⁿ it is A σ₀ⁿ.")
+                .req(),
+            range("exponent", "Stress exponent n", D::None, 1.0, fieldcraft_model::Creep::MAX_EXPONENT)
+                .help("1 is linear (diffusion) creep; metals in dislocation creep are often 3 to 8.")
+                .req(),
+        ],
+    ),
+    variant(
+        "hyperbolic_sine",
+        "Hyperbolic sine (Garofalo)",
+        &[
+            above_zero("reference_stress", "Reference stress σ₀", D::Stress)
+                .help("Where the power law breaks down: well below it the rate grows as σⁿ, above it exponentially. It is 1/α in the form sinh(α σ)ⁿ.")
+                .req(),
+            positive("rate", "Rate factor A", D::StrainRate).help("The factor in front of the Arrhenius term e^(−Q/(R T)).").req(),
+            range("exponent", "Stress exponent n", D::None, 1.0, fieldcraft_model::Creep::MAX_EXPONENT)
+                .help("The exponent of the hyperbolic sine.")
+                .req(),
+            ACTIVATION_TEMPERATURE,
+            CREEP_TEMPERATURE,
+        ],
+    ),
+    variant(
+        "anand",
+        "Anand viscoplasticity",
+        &[
+            above_zero("initial_resistance", "Initial resistance s₀", D::Stress)
+                .help("The deformation resistance s before any flow. The rate depends on ξ σ/s.")
+                .req(),
+            positive("rate", "Rate factor A", D::StrainRate).help("The factor in front of the Arrhenius term e^(−Q/(R T)).").req(),
+            ACTIVATION_TEMPERATURE,
+            above_zero("stress_multiplier", "Stress multiplier ξ", D::None).help("Multiplies the stress in the hyperbolic sine.").req(),
+            range("rate_sensitivity", "Rate sensitivity m", D::None, 1.0 / fieldcraft_model::Creep::MAX_EXPONENT, 1.0)
+                .help("The rate is sinh(ξ σ/s) to the power 1/m.")
+                .req(),
+            positive("hardening_modulus", "Hardening modulus h₀", D::Stress)
+                .help("How fast the resistance moves towards its saturation, per unit of creep strain. 0 keeps it at s₀.")
+                .req(),
+            above_zero("saturation_resistance", "Saturation resistance ŝ", D::Stress)
+                .help("The resistance saturates at ŝ (ε̇ e^(Q/(R T))/A)ⁿ.")
+                .req(),
+            range("saturation_exponent", "Saturation exponent n", D::None, 0.0, 1.0)
+                .help("How the saturation resistance grows with the rate; n times a must be below 1.")
+                .req(),
+            range("hardening_exponent", "Hardening exponent a", D::None, 1.0, fieldcraft_model::Creep::MAX_HARDENING_EXPONENT)
+                .help("The hardening rate is h₀ (1 − s/s*) to the power a.")
+                .req(),
+            CREEP_TEMPERATURE,
+        ],
+    )],
+)
+.help("Flow under a held load or displacement in a nonlinear static step with a duration, at small strain. Your own data: FieldCraft ships none. Norton's law holds at one temperature; the other two follow the step's.");
+
 const DAMAGE: Field = variants(
     "damage",
     "Damage",
@@ -421,6 +492,7 @@ pub const MATERIAL: &[Field] = &[
     positive("density", "Density", D::Density)
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
+    CREEP.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
     EROSION.adds(BEHAVIOUR),
@@ -495,6 +567,8 @@ pub const MATERIAL: &[Field] = &[
 
 pub const MATERIAL_PLASTICITY: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PLASTIC.req().def(r#"{"type": "bilinear"}"#)];
+pub const MATERIAL_CREEP: &[Field] =
+    &[reference("name", "Material", C::Material).help("The material to change.").req(), CREEP.req().def(r#"{"type": "norton"}"#)];
 pub const MATERIAL_PVT: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PVT.req().def(r#"{"type": "tait"}"#)];
 pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
@@ -1858,6 +1932,12 @@ const PROCEDURE: Field = variants(
                     .existing()
                     .help("An earlier nonlinear static step whose final displacements, stresses, plastic history and contact state this step starts from.")
                     .hint("undeformed when empty"),
+                above_zero("duration", "Duration", D::Time)
+                    .help("The time the step takes, over which materials with creep flow. Leave it empty in the step that applies the load, and give it in the step that holds it.")
+                    .hint("instantaneous when empty"),
+                between("creep_tolerance", "Creep tolerance", D::None, 0.0, 1.0)
+                    .help("The largest estimated error of the creep strain in one increment (a strain, e.g. 1e-5); a larger one is cut back. Needs a duration.")
+                    .hint("not controlled when empty"),
                 range("initial_increment", "Initial increment", D::None, 0.0, 1.0)
                     .help("First increment, as a fraction of the step (0.1 = 10 %).")
                     .def("0.1"),
@@ -4581,6 +4661,7 @@ const CONTOUR_FIELDS: &[(&str, &str)] = &[
     ("stress_xz", "Stress XZ"),
     ("stress_yz", "Stress YZ"),
     ("equivalent_plastic_strain", "Equivalent plastic strain"),
+    ("equivalent_creep_strain", "Equivalent creep strain"),
     ("contact_pressure", "Contact pressure"),
     ("contact_gap", "Contact gap"),
     ("contact_status", "Contact status"),

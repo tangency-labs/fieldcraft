@@ -445,6 +445,9 @@ pub enum Field {
     /// The equivalent plastic strain (nonlinear static steps with a plastic material, averaged at
     /// the nodes over the plastic elements; explicit frames, averaged over the elements).
     PlasticStrain,
+    /// The equivalent creep strain (nonlinear static steps with a creeping material, averaged at
+    /// the nodes over the creeping elements).
+    CreepStrain,
     /// log₁₀ of the fatigue life: cycles of a constant amplitude loading, blocks of a history
     /// (linear static steps with a fatigue assessment, [`crate::fatigue`]); infinite below the
     /// endurance limit.
@@ -456,7 +459,7 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 52] = [
+    pub const ALL: [Field; 53] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -479,6 +482,7 @@ impl Field {
         Field::StressXz,
         Field::StressYz,
         Field::PlasticStrain,
+        Field::CreepStrain,
         Field::Temperature,
         Field::HeatFlux,
         Field::WallHeatFlux,
@@ -536,6 +540,7 @@ impl Field {
             Field::StressXz => "stress_xz",
             Field::StressYz => "stress_yz",
             Field::PlasticStrain => "equivalent_plastic_strain",
+            Field::CreepStrain => "equivalent_creep_strain",
             Field::Temperature => "temperature",
             Field::HeatFlux => "heat_flux",
             Field::WallHeatFlux => "wall_heat_flux",
@@ -577,6 +582,7 @@ impl Field {
             Field::StressXz => "Stress XZ",
             Field::StressYz => "Stress YZ",
             Field::PlasticStrain => "Equivalent plastic strain",
+            Field::CreepStrain => "Equivalent creep strain",
             Field::Temperature => "Temperature",
             Field::HeatFlux => "Heat flux magnitude",
             Field::WallHeatFlux => "Wall heat flux (into wall)",
@@ -611,6 +617,7 @@ impl Field {
             Field::ContactStatus
             | Field::SafetyFactor
             | Field::PlasticStrain
+            | Field::CreepStrain
             | Field::Electric(_)
             | Field::Magnetic(_)
             | Field::FatigueLogLife
@@ -702,6 +709,7 @@ impl Field {
                 | Field::HeatFlux
                 | Field::WallHeatFlux
                 | Field::PlasticStrain
+                | Field::CreepStrain
         ) && !self.is_finite_volume()
             && !self.is_contact()
             && !self.is_electromagnetic()
@@ -785,6 +793,7 @@ impl Field {
             Kind::Explicit(e) => e.frames.last().is_some_and(|f| !f.plastic_strain.is_empty()),
             _ => false,
         };
+        let creep = matches!(r.kind(), Kind::Static(s) if s.nonlinear.as_ref().is_some_and(|h| h.creep_strain(None).is_some()));
         let (stress, velocity, temperature, flux) = match r.kind() {
             Kind::Static(s) => (true, false, s.temperature.is_some(), false),
             Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
@@ -831,6 +840,7 @@ impl Field {
                 Field::Temperature => temperature,
                 Field::HeatFlux => flux,
                 Field::PlasticStrain => plastic,
+                Field::CreepStrain => creep,
                 f if f.is_contact() => contact,
                 f if f.is_electromagnetic() || f.is_harmonic() => false,
                 f => stress || !f.is_stress(),
@@ -1266,6 +1276,24 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         },
         Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip => match r.kind() {
             Kind::Static(s) if !s.contacts.is_empty() => Ok(contact_values(&s.nodes, frame_fields.map_or(&s.contacts, |f| &f.contacts), field)),
+            _ => Err(unavailable()),
+        },
+        Field::CreepStrain => match r.kind() {
+            Kind::Static(StaticResult { step, displacement, nonlinear: Some(h), .. }) => {
+                if h.creep_strain(None).is_none() {
+                    return Err(unavailable());
+                }
+                // A frame's own, or the final state's at the final frame.
+                let k = pick.frame.filter(|k| !h.is_final_frame(*k, displacement));
+                h.creep_strain(k).map(<[f64]>::to_vec).ok_or_else(|| {
+                    EngineError::Params(format!(
+                        "{} was not saved at nonlinear increment {} of step `{step}` (frames keep fields up to {} values); only its final state is available",
+                        field.label(),
+                        k.unwrap_or_default(),
+                        fieldcraft_solver::nonlinear::MAX_FIELD_VALUES
+                    ))
+                })
+            }
             _ => Err(unavailable()),
         },
         Field::PlasticStrain => match r.kind() {
@@ -2062,8 +2090,8 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 37,
-            "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic, the finite-volume and the fatigue fields"
+            Field::ALL.len() - 38,
+            "all but velocity, pressure, the creep strain, the thermal, the contact, the electromagnetic, the harmonic, the finite-volume and the fatigue fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
         assert!(field_values(&s.model, modes, Field::Displacement, Pick { mode: 9, frame: None }).is_err());

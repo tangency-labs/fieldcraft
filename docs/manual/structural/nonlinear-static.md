@@ -13,7 +13,7 @@ materials from locking.
 | **Step procedure** | `"nonlinear_static"` |
 | **Solver** | `crates/solver` (CPU, f64): `fieldcraft_solver::nonlinear`, `fieldcraft_solver::contact`; element and material kernels in `crates/fem` |
 | **Method** | Total Lagrangian finite strain, Newton–Raphson with the consistent tangent (Bathe 2014 §8.4; Crisfield 1991 ch. 9); J2 plasticity by Simo's exponential return map (Simo 1992) or the Lagrangian logarithmic-strain return (Miehe, Apel & Lambrecht 2002); arc length after Riks (1979) and Crisfield (1981) |
-| **Verified by** | `crates/solver/tests/{nonlinear,plasticity,hybrid,nonlinear_thermal,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
+| **Verified by** | `crates/solver/tests/{nonlinear,plasticity,creep,hybrid,nonlinear_thermal,arc_length}.rs`; oracle cases `nl-*`, `j2-bauschinger`, `j2-heated-bar`, `plastic-thick-cylinder`, `plastic-hinge-cantilever`, `arc-shallow-arch` |
 
 ## Synopsis
 
@@ -51,6 +51,8 @@ the step.
 | `load_path` | `[[fraction, factor], …]`, 2 to 1000 points | none (factor = fraction) | Piecewise linear load factor against the step fraction, from `[0, 0]` to fraction 1, fractions increasing. Increments end at its points, and the extrapolated predictor scales with the change of the load factor, so it turns with the path. |
 | `arc_length` | `{"constraint": "cylindrical" \| "spherical", "max_load_factor": 1, "displacement_limit": {"node", "direction": 1–3, "displacement"}}` | none (load control) | Arc-length control: the load factor becomes an unknown. `max_load_factor` > 0; a displacement limit is non-zero. Takes no load path. |
 | `imperfection` | `{"step", "mode", "scale"}` | none | Mode `mode` (from 1) of buckling step `step`, scaled so its largest component is `scale` (a length), added to the node coordinates before the step is solved. |
+| `duration` | > 0, a time | none (instantaneous) | The time the step takes: the time at step fraction t is t times it, whatever the load factor does. Materials with [creep](materials.md#creep-creep-set-by-modelmaterialcreep-null-removes-it) flow over it. Not with arc length. |
+| `creep_tolerance` | (0, 1), a strain | none (not controlled) | The largest estimated error of the equivalent creep strain in one increment, at any integration point; an increment above it is cut back. Needs a `duration`. |
 
 Command `solve.nonlinear`:
 
@@ -86,7 +88,7 @@ come down or reverse within a step (cyclic loading).
 When `continues_from` names an earlier nonlinear static step, the step starts from that
 predecessor's converged end state instead of an undeformed mesh:
 
-- **Carried state.** Total displacements u₀, element internal variables (equivalent plastic strain,
+- **Carried state.** Total displacements u₀, element internal variables (equivalent plastic strain, creep strain,
   kinematic back stress, incompatible modes), and committed contact states (multipliers,
   tangential tractions, slip reference displacements) are taken directly from the end of the
   predecessor step. Frame 0 of the continued step records that starting state and its reactions.
@@ -113,6 +115,44 @@ predecessor's converged end state instead of an undeformed mesh:
   edit to a predecessor step (or its loads, boundary conditions, materials or temperatures) marks
   every dependent continued step stale too.
 
+### Time, creep and stress relaxation
+
+A step with a `duration` runs in physical time, which is separate from the load factor: an
+increment from step fraction t₀ to t₁ takes Δt = (t₁ − t₀) times the duration. A step without one
+is instantaneous, and nothing creeps in it. A creep or relaxation test is therefore two steps:
+one without a duration applies the load or displacement, and one with a duration, which
+`continues_from` it with the same loads and supports, holds it.
+
+A material with `creep` follows Norton's law (Norton 1929) with the von Mises flow rule
+(Odqvist 1966), at small strain:
+
+```text
+ε = εₑ + ε_c,   dε_c/dt = (3/2) ε̇ s/q,   ε̇ = ε̇₀ (q/σ₀)ⁿ
+```
+
+with s the deviatoric stress and q its von Mises stress. Each increment is integrated by backward
+Euler (Simo & Hughes 1998, §2.7): the deviatoric stress returns along its trial direction by the
+equivalent creep strain increment Δ that solves q* − 3G Δ = q, Δ = Δt ε̇₀ (q/σ₀)ⁿ. That is one
+increasing, convex scalar equation, solved by Newton's method from an upper bound, and its
+derivative gives the consistent tangent. The method is unconditionally stable and first-order
+accurate: halving the increments halves the error in time.
+
+The hyperbolic sine and Anand laws (Garofalo 1963; Anand 1985; Brown, Kim & Anand 1989) have the
+same flow rule and integration with the rate ε̇ = A e^(−Q/(R T)) sinh(ξ q/s)^(1/m). T is the
+temperature at the integration point, interpolated from the step's temperatures as they ramp
+with the load factor (temperature loads, or a conduction solution), or the law's `temperature` in a
+step without any; a material with an expansion coefficient is at its reference temperature where
+the field gives none. Anand's deformation resistance s is history like the creep strain and is
+carried into a continued step. Its increment and the creep strain increment are solved together,
+both at the end of the time increment, and the tangent includes the change of s.
+
+`creep_tolerance` controls that error. Per increment and integration point it is estimated by the
+difference between the backward Euler and trapezoidal rules, ½ Δt |ε̇ₙ₊₁ − ε̇ₙ| (Hairer & Wanner
+1996, §IV.8). An increment whose largest estimate is above the tolerance is cut back; after an
+accepted one, the next is at most √(tolerance/estimate) times as long, as the estimate grows with
+Δt². Without a tolerance choose `max_increment` for the accuracy you need, and check the reply's
+`creep_error`.
+
 ### Material point
 
 Given the deformation gradient F and the history committed at the end of the last converged
@@ -134,6 +174,8 @@ converges, so a cut-back increment leaves no trace.
 | Isotropic elastic with `"hyperelastic": {"type": "neo_hookean"}` | Compressible neo-Hookean with the isochoric–volumetric split, W = μ/2 (Ī₁ − 3) + κ/2 (J − 1)², μ and κ from E and ν (C₁₀ = μ/2, D₁ = 2/κ). Its small-strain limit is the linear material, which linear steps use. |
 | Isotropic elastic with `{"type": "mooney_rivlin", "c01"}` or `{"type": "yeoh", "c20", "c30"}` | Decoupled polynomials W̄ = C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² + C₃₀ (Ī₁ − 3)³ with the same volume term κ/2 (J − 1)²: Mooney–Rivlin with C₁₀ = μ/2 − C₀₁ (0 ≤ C₀₁ ≤ μ/2), Yeoh with C₁₀ = μ/2, so 2(C₁₀ + C₀₁) is the elastic μ and the small-strain material stays the elastic one. Stress and tangent from the fictitious τ̄ and c̄ (Holzapfel 2000, eqs. 6.168, 6.193). |
 | Isotropic elastic with `"plastic"` (bilinear isotropic or kinematic, table, Johnson–Cook) | J2 plasticity (`fieldcraft_fem::elastoplastic`). At finite strain, isotropic hardening uses Simo's multiplicative model with a Hencky elastic energy, τ = K ln J I + 2G dev ½ ln bₑ, history Cₚ⁻¹ and the equivalent plastic strain, integrated by the exponential return map on the principal logarithmic strains. Linear kinematic hardening uses the Lagrangian logarithmic-strain model below. At small strain, both use the additive radial return with the back stress. All call `J2::radial_return`, the update explicit dynamics uses, and its consistent tangent `J2::tangent`. |
+
+| Isotropic elastic with `"creep"` | Creep by the material's law over the step's duration (`fieldcraft_fem::creep`), small strain only: see above. |
 
 "Isotropic elastic" means the same thing everywhere: the neo-Hookean model is chosen only by the
 explicit option.
@@ -359,6 +401,8 @@ The reply of `solve.nonlinear`:
 | `critical_points` | Arc length: `kind` (limit or bifurcation), `increment`, `load_factor`, `negative_before`, `negative_after` |
 | `contacts` | Per contact: `normal_force`, `force`, `max_pressure`, `closed_nodes`, `slipping_nodes`, `penetration`, `augmentations` |
 | `max_displacement`, `max_von_mises`, `max_plastic_strain` | The largest values and where |
+| `times` | With a `duration`: the time of every frame since the start of the step |
+| `max_creep_strain`, `creep_error` | With a creeping material: the largest equivalent creep strain at an integration point and where, and the largest estimated integration error of an increment (a strain) |
 | `applied_total`, `reaction_total` | Load and reaction resultants |
 | `reference_points` | Each coupled point's six displacements and reactions |
 | `warnings` | Including an unstable equilibrium kept by a converged state (negative eigenvalues), the follower-pressure skew part, and what acts in explicit dynamics only |
@@ -383,12 +427,15 @@ zone; a negative extrapolated value is taken as zero, since the equivalent plast
 decreases from zero (its rate is √(2/3) times the non-negative consistency parameter, Simo and
 Hughes 1998, Box 3.2). The VTU export writes it per frame as point
 data `plastic_strain`, and per element the largest value at its integration points as cell data
-`plastic_strain_max`. `solve.history` returns, per frame, the load
-factor and per set the mean displacement of its nodes and the sum of their reactions (a
+`plastic_strain_max`. The equivalent creep strain of creeping elements is averaged at the nodes
+the same way and kept in every frame, whatever the step's `output` (the
+`equivalent_creep_strain` contour, `creep_strain` in `solve.probe` and in the VTU export); at the
+integration points it is kept for the final state. `solve.history` returns, per frame, the load
+factor, with a `duration` the `time`, and per set the mean displacement of its nodes and the sum of their reactions (a
 force–travel curve).
 
 Decks: Abaqus `*STEP, NLGEOM=YES|NO, INC=` with `*STATIC` (initial, period 1, minimum, maximum)
-and `*CONTROLS, PARAMETERS=LINE SEARCH`; the neo-Hookean option as `*HYPERELASTIC, NEO HOOKE`,
+and `*CONTROLS, PARAMETERS=LINE SEARCH`; a step with a `duration` is refused in every deck so far; the neo-Hookean option as `*HYPERELASTIC, NEO HOOKE`,
 Mooney–Rivlin and Yeoh as `*HYPERELASTIC, MOONEY-RIVLIN` / `YEOH`; plasticity as `*PLASTIC`;
 arc length as `*STATIC, RIKS` (cylindrical only). Abaqus refuses a load path (it would be an
 amplitude on every load and boundary condition). Multiple general steps with plasticity export
@@ -525,6 +572,16 @@ Tests:
   strain) and 2.3 (finite strain) in a plastic cantilever; a cantilever's collapse 3.1 % above
   the hinge load, converged under refinement; the refusals and the softening material that stops
   at the minimum increment.
+- `crates/solver/tests/creep.rs`, `crates/fem/src/creep.rs`: a uniform bar with E = 100 000 MPa and
+  dε_c/dt = 10⁻⁷ σ (MPa, s) from 100 MPa: under a held stress a creep strain of 0.001 after 100 s, in
+  hex8 (full, incompatible modes, hybrid), hex20 and tet10; under a held strain the backward Euler
+  value at every increment size, converging at first order to 100 exp(−1) = 36.7879 MPa; the
+  closed form of relaxation for n = 3; a hold stopped at 50 s and continued against one hold;
+  constant stress for a zero rate or no duration; the hyperbolic sine's rate at the temperature of a
+  temperature load and its closed form of relaxation for n = 1; Anand's saturation stress
+  (ŝ/ξ) yⁿ asinh(yᵐ), y = ε̇ e^(Q/(R T))/A, at a constant strain rate in the bar and, between 233 K and
+  398 K, at a point; increments under `creep_tolerance`; the
+  consistent tangent against central differences.
 - `crates/solver/tests/hybrid.rs`: a block in uniaxial strain at ν = 0.4999 for hybrid hex8,
   hex20 and tet10 (displacements to 10⁻⁹, stresses to 10⁻⁶ of the closed form); Lamé's thick cylinder in plane strain at ν = 0.4999, the bore
   displacement within 1 % (hex8 hybrid), 10⁻⁴ (hex20 hybrid) and 0.5 % (tet10 hybrid), while the
@@ -563,8 +620,12 @@ Tests:
 - Hybrid tet4, wedge6 and tri3 are refused; nonlinear hybrid hex8, hex20 and tet10 need the
   neo-Hookean (or another hyperelastic) option. A continuous nodal pressure (Taylor–Hood) is not
   implemented.
-- Refused in nonlinear steps: the Johnson–Cook strain-rate term (C ≠ 0; a static step has no time), centrifugal
+- Refused in nonlinear steps: the Johnson–Cook strain-rate term (C ≠ 0; not implemented, with or without a `duration`), centrifugal
   loads. Damage, erosion and adiabatic heating act in explicit dynamics only (a warning says so).
+- Creep is of isotropic elastic materials at small strain: with nonlinear geometry and a `duration`
+  it is refused, and it does not combine with plasticity or hyperelasticity. Norton's constants do
+  not follow temperatures (a warning says so). Time and strain hardening laws are not implemented,
+  and Anand's deformation resistance is not shown as a result.
 - Kinematic couplings enforce finite rotations on `SO(3)` when `nonlinear_geometry` is enabled;
   distributing couplings under `nonlinear_geometry` are refused; ties remain small-displacement
   linear constraints; springs act along their fixed directions; dashpots are ignored with a
@@ -586,6 +647,7 @@ Tests:
   Mooney–Rivlin, Yeoh), Kirchhoff stress and spatial tangent.
 - `crates/fem/src/elastoplastic.rs`: finite- and small-strain J2 with consistent tangents;
   `crates/fem/src/plasticity.rs`: `J2::radial_return`, `J2::tangent`.
+- `crates/fem/src/creep.rs`: `Creep::small`, the creep laws by backward Euler, and `Creep::error`.
 - `crates/fem/src/finite.rs`: total Lagrangian element loops, `Kinematics`, `Temperature`.
 - `crates/fem/src/hybrid.rs`, `crates/fem/src/plane.rs`: hybrid pressure fields and mean
   dilatation.
@@ -607,7 +669,15 @@ Tests:
 - M. Feng, D. Perić, D. R. J. Owen. *A new criterion for determination of initial loading parameter in arc-length methods.* Comput. Struct. 58(3):479–485, 1996.
 - J. C. Simo. CMAME 99:61–112, 1992 (the exponential return map of finite-strain plasticity).
 - E. Hinton, J. S. Campbell. *Local and global smoothing of discontinuous finite element functions using a least squares method.* IJNME 8:461–480, 1974 (extrapolating integration-point values to the nodes).
-- J. C. Simo, T. J. R. Hughes. *Computational Inelasticity*, Springer 1998 (Box 3.2).
+- J. C. Simo, T. J. R. Hughes. *Computational Inelasticity*, Springer 1998 (§2.7, Box 3.2).
+- F. H. Norton. *The Creep of Steel at High Temperatures*, McGraw-Hill 1929.
+- F. K. G. Odqvist. *Mathematical Theory of Creep and Creep Rupture*, Oxford 1966.
+- E. Hairer, G. Wanner. *Solving Ordinary Differential Equations II*, 2nd ed., Springer 1996 (§IV.8).
+- F. Garofalo. An empirical relation defining the stress dependence of minimum creep rate in metals.
+  *Trans. Metall. Soc. AIME* 227 (1963) 351–356.
+- L. Anand. Constitutive equations for hot-working of metals. *Int. J. Plasticity* 1 (1985) 213–231.
+- S. B. Brown, K. H. Kim, L. Anand. An internal variable constitutive model for hot working of metals.
+  *Int. J. Plasticity* 5 (1989) 95–130.
 - J. C. Simo, F. Armero. *Geometrically non-linear enhanced strain mixed methods and the method of incompatible modes.* IJNME 33:1413–1449, 1992.
 - P. Wriggers, S. Reese. *A note on enhanced strain methods for large deformations.* CMAME 135:201–209, 1996.
 - S. Glaser, F. Armero. *On the formulation of enhanced strain finite elements in finite deformations.* Engineering Computations 14(7):759–791, 1997.

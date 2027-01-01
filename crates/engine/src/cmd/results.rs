@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), equivalent_creep_strain (materials with creep: nonlinear static steps, averaged at the nodes over the creeping elements), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -1498,6 +1498,13 @@ fn vtu_fields(
                 };
                 let labels: Vec<u32> = st.elements.iter().map(|e| e.label).collect();
                 add("plastic_strain_max", cell, 1, spread(elements, &labels, &largest), false);
+            }
+            let before_the_end = match state {
+                State::Frame(k) if !last => Some(k),
+                _ => None,
+            };
+            if let Some(creep) = st.nonlinear.as_ref().and_then(|h| h.creep_strain(before_the_end)) {
+                add("creep_strain", point, 1, spread(nodes, &st.nodes, &scalars(creep)), false);
             }
             if let Some(t) = st.temperature.as_ref().filter(|_| last) {
                 add("temperature", point, 1, spread(nodes, &st.nodes, &scalars(t)), false);

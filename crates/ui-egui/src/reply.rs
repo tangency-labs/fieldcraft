@@ -1186,7 +1186,7 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         let word = face(body, name);
         if several { format!("{word} of {body}") } else { word }
     };
-    let rows: [(&str, &str, Row); 31] = [
+    let rows: [(&str, &str, Row); 32] = [
         ("step", "Step", Row::Text),
         ("body", "Body", Row::Text),
         ("material", "Material", Row::Text),
@@ -1197,6 +1197,7 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
         ("highest_temperature", "Highest T reached", Row::Peak(Quantity::Temperature)),
         ("lowest_temperature", "Lowest T reached", Row::Peak(Quantity::Temperature)),
         ("max_plastic_strain", "Max plastic strain", Row::Peak(Quantity::Dimensionless)),
+        ("max_creep_strain", "Max creep strain", Row::Peak(Quantity::Dimensionless)),
         ("applied_total", "Applied force", Row::Vector(Quantity::Force)),
         ("reaction_total", "Reaction force", Row::Vector(Quantity::Force)),
         ("heat_supplied", "Heat flow through", Row::Number(Quantity::Power)),
@@ -1233,7 +1234,11 @@ fn solve_summary(ui: &mut egui::Ui, t: &Tokens, v: &Value, units: Option<&Displa
             let text = match row {
                 Row::Number(q) => x.as_f64().map(|f| with_unit(number(f), unit(*q, units).as_deref())),
                 Row::Peak(q) => x["value"].as_f64().map(|f| {
-                    let at = x["node"].as_u64().map_or_else(String::new, |n| format!(" at node {n}"));
+                    let at = x["node"]
+                        .as_u64()
+                        .map(|n| format!(" at node {n}"))
+                        .or_else(|| x["element"].as_u64().map(|e| format!(" at element {e}")))
+                        .unwrap_or_default();
                     format!("{}{at}", with_unit(number(f), unit(*q, units).as_deref()))
                 }),
                 Row::Vector(q) => {

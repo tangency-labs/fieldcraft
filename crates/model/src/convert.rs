@@ -31,6 +31,7 @@ impl Quantities for Material {
             density,
             fluid,
             plastic,
+            creep,
             damage,
             erosion,
             thermal,
@@ -124,6 +125,38 @@ impl Quantities for Material {
                 if let Some(c) = specific_heat {
                     f(Q::SpecificHeat, c);
                 }
+            }
+            None => {}
+        }
+        match creep {
+            Some(Creep::Norton { reference_stress, reference_rate, exponent: _ }) => {
+                f(Q::Pressure, reference_stress);
+                f(Q::StrainRate, reference_rate);
+            }
+            Some(Creep::HyperbolicSine { reference_stress, rate, exponent: _, activation_temperature, temperature }) => {
+                f(Q::Pressure, reference_stress);
+                f(Q::StrainRate, rate);
+                f(Q::TemperatureDifference, activation_temperature);
+                f(Q::Temperature, temperature);
+            }
+            Some(Creep::Anand {
+                initial_resistance,
+                rate,
+                activation_temperature,
+                stress_multiplier: _,
+                rate_sensitivity: _,
+                hardening_modulus,
+                saturation_resistance,
+                saturation_exponent: _,
+                hardening_exponent: _,
+                temperature,
+            }) => {
+                f(Q::Pressure, initial_resistance);
+                f(Q::StrainRate, rate);
+                f(Q::TemperatureDifference, activation_temperature);
+                f(Q::Pressure, hardening_modulus);
+                f(Q::Pressure, saturation_resistance);
+                f(Q::Temperature, temperature);
             }
             None => {}
         }
@@ -694,7 +727,13 @@ impl Quantities for Step {
                     imperfection,
                     arc_length,
                     continues_from: _,
+                    duration,
+                    // A strain.
+                    creep_tolerance: _,
                 } = n;
+                if let Some(t) = duration {
+                    f(Q::Time, t);
+                }
                 // The buckling mode, scaled to a largest component of one, times `scale`.
                 if let Some(Imperfection { step: _, mode: _, scale }) = imperfection {
                     f(Q::Length, scale);

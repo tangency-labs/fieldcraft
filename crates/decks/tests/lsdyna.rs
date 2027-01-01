@@ -994,6 +994,9 @@ fn nonlinear_static_steps() {
     let own = NonlinearStatic { load_paths: [("tip_load".to_string(), vec![[0.0, 0.0], [1.0, 1.0]])].into(), ..controls.clone() };
     m.replace_step(step("Bend", Procedure::NonlinearStatic(own), &["clamp"], &["tip_load"])).unwrap();
     unsupported(&m, "step `Bend`: load `tip_load`'s own load path");
+    let timed = NonlinearStatic { duration: Some(100.0), ..controls.clone() };
+    m.replace_step(step("Bend", Procedure::NonlinearStatic(timed), &["clamp"], &["tip_load"])).unwrap();
+    unsupported(&m, "step `Bend`: a duration");
 
     m.replace_step(step(
         "Bend",

@@ -21,7 +21,7 @@ use fieldcraft_model::DisplaySystem;
 pub const XY: CommandSpec = CommandSpec {
     id: "results.xy",
     label: "XY Plot",
-    params: r#"{"step": "Load", "y": {"field": "displacement_z", "node": 21}, "x": "auto", "every": 1, "path": "tip.csv"} — a quantity of a solved step against its natural axis: `x` "load_factor" (nonlinear static), "time" (explicit, transient heat), "mode" (frequency and buckling), "frequency" (harmonic: one point per frequency of the sweep, a frequency response) or "auto" (the step's own, the default). `y` is {"field": <a contour field id>, "node": <label>} (a nodal field per frame or mode: on nonlinear static steps the displacements, whose frames start at load factor 0, and the stress, equivalent plastic strain and contact fields when every frame kept them; on heat steps the temperature; on harmonic steps the displacements (the real part), amplitude, phase and imaginary part), {"energy": "kinetic|internal|hourglass|viscous|external|constraint|contact|friction|plastic|eroded|added_kinetic|balance"}, {"history": "constraint_force_x|_y|_z|momentum_x|_y|_z|increment"}, {"history_node": 21, "quantity": "displacement|displacement_x|…|velocity_z"} (explicit histories), {"reaction": "top", "component": "x|y|z|magnitude"} (nonlinear static: the reaction sum on a set per frame), "frequency" (frequency steps) or "load_factor" (buckling steps). On nonlinear static steps `x` may instead be {"displacement": "top", "component": "x|y|z|magnitude"} (the mean displacement of a set's nodes per frame) or {"displacement_node": 21, "component": …}: a reaction against it is a force–travel curve. An explicit step's `constraint_force` history is its reaction against time. At most 100000 points: `every` keeps one in so many (by default enough to fit). A stale result is refused. With `path` the series is written as CSV (a header line, then x,y rows). Replies {step, x: {label, values}, y: {label, values}, points, every, frames?} (`frames`: the field frame of each point, for results.frame)"#,
+    params: r#"{"step": "Load", "y": {"field": "displacement_z", "node": 21}, "x": "auto", "every": 1, "path": "tip.csv"} — a quantity of a solved step against its natural axis: `x` "load_factor" (nonlinear static), "time" (explicit, transient heat, nonlinear static with a duration), "mode" (frequency and buckling), "frequency" (harmonic: one point per frequency of the sweep, a frequency response) or "auto" (the step's own, the default). `y` is {"field": <a contour field id>, "node": <label>} (a nodal field per frame or mode: on nonlinear static steps the displacements, whose frames start at load factor 0, and the stress, equivalent plastic and creep strain and contact fields when every frame kept them; on heat steps the temperature; on harmonic steps the displacements (the real part), amplitude, phase and imaginary part), {"energy": "kinetic|internal|hourglass|viscous|external|constraint|contact|friction|plastic|eroded|added_kinetic|balance"}, {"history": "constraint_force_x|_y|_z|momentum_x|_y|_z|increment"}, {"history_node": 21, "quantity": "displacement|displacement_x|…|velocity_z"} (explicit histories), {"reaction": "top", "component": "x|y|z|magnitude"} (nonlinear static: the reaction sum on a set per frame), "frequency" (frequency steps) or "load_factor" (buckling steps). On nonlinear static steps `x` may instead be {"displacement": "top", "component": "x|y|z|magnitude"} (the mean displacement of a set's nodes per frame) or {"displacement_node": 21, "component": …}: a reaction against it is a force–travel curve. An explicit step's `constraint_force` history is its reaction against time. At most 100000 points: `every` keeps one in so many (by default enough to fit). A stale result is refused. With `path` the series is written as CSV (a header line, then x,y rows). Replies {step, x: {label, values}, y: {label, values}, points, every, frames?} (`frames`: the field frame of each point, for results.frame)"#,
     form: Some(super::forms::RESULTS_XY),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -137,12 +137,15 @@ pub fn plottable(r: &StepResult) -> Vec<Field> {
         // Nonlinear frames keep their stress and plastic strain (when the step's output requests
         // them) and contact fields while the step had room for them: a field plots when every
         // frame kept it.
-        Kind::Static(StaticResult { nonlinear: Some(h), .. }) => {
+        Kind::Static(StaticResult { displacement, nonlinear: Some(h), .. }) => {
             let stress = h.frames.iter().all(|f| f.has_stress());
             let plastic = h.frames.iter().all(|f| f.has_plastic_strain());
             let contact = h.frames.iter().all(|f| f.has_contacts());
+            // The final frame's is the final state's, as the reader takes it.
+            let creep = (0..h.frames.len()).all(|k| h.creep_strain(Some(k).filter(|k| !h.is_final_frame(*k, displacement))).is_some());
             let kept = |f: &Field| match f {
                 Field::PlasticStrain => plastic,
+                Field::CreepStrain => creep,
                 f if f.is_stress() => stress,
                 f => contact && f.is_contact(),
             };
@@ -226,7 +229,8 @@ fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepR
                 let h = st.nonlinear.as_ref().ok_or_else(|| {
                     y_error(format!("step `{step}` is a linear static step: one state, nothing to plot against (a nonlinear static step keeps a frame per increment)"))
                 })?;
-                (h.frames.len(), true, Box::new(move |i| h.frames.get(i).map_or(f64::NAN, |f| f.load_factor)))
+                let times = h.times();
+                (h.frames.len(), true, Box::new(move |i| progress_at(times, h, i)))
             }
             Kind::Explicit(e) => (e.frames.len(), true, Box::new(move |i| e.frames.get(i).map_or(f64::NAN, |f| f.time))),
             Kind::Heat(h) => (h.frames.len(), true, Box::new(move |i| h.times.get(i).copied().unwrap_or(f64::NAN))),
@@ -257,21 +261,23 @@ fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepR
         });
     }
     if let Some(set) = y.get("reaction") {
-        let frames = nonlinear_frames(step, r).map_err(y_error)?;
+        let history = nonlinear_steps(step, r).map_err(y_error)?;
+        let frames = history.frames.as_slice();
         let set = set.as_str().ok_or_else(|| y_error("`reaction` must be a set name"))?;
         let (suffix, title) = vector_component(y).map_err(y_error)?;
         let at = set_indices(s, r, set)?;
+        let times = history.times();
         let point = move |i: usize| -> Result<(f64, f64)> {
             let Some(f) = frames.get(i) else { return Ok((f64::NAN, f64::NAN)) };
             let sum = at.iter().map(|k| f.reaction_at(*k)).fold([0.0; 3], |a, v| std::array::from_fn(|c| a[c] + v[c]));
-            Ok((f.load_factor, component(&sum, suffix).unwrap_or(f64::NAN)))
+            Ok((progress_at(times, history, i), component(&sum, suffix).unwrap_or(f64::NAN)))
         };
         return Ok(Series {
             x_label,
             y_label: format!("{} on {set}", with_unit(&format!("Reaction {title}"), unit(Quantity::Force).as_deref())),
             len: frames.len(),
             point: Box::new(point),
-            x_shown: plain(),
+            x_shown: x_shown(),
             y_shown: shown_as(units, Quantity::Force),
             frames: true,
         });
@@ -381,8 +387,24 @@ fn series<'a>(s: &'a Session, units: &'a DisplaySystem, step: &str, r: &'a StepR
 
 /// The frames of a nonlinear static step.
 fn nonlinear_frames<'a>(step: &str, r: &'a StepResult) -> std::result::Result<&'a [fieldcraft_solver::nonlinear::Frame], String> {
+    nonlinear_steps(step, r).map(|h| h.frames.as_slice())
+}
+
+/// Where frame `i` of a nonlinear static step is on the step's own axis: its time when the step
+/// has a duration, its load factor otherwise. `times` is `h.times()`, resolved once per series
+/// (it scans every frame).
+fn progress_at(times: Option<&[f64]>, h: &fieldcraft_solver::nonlinear::History, i: usize) -> f64 {
+    match times {
+        Some(t) => t.get(i).copied(),
+        None => h.frames.get(i).map(|f| f.load_factor),
+    }
+    .unwrap_or(f64::NAN)
+}
+
+/// The history of a nonlinear static step.
+fn nonlinear_steps<'a>(step: &str, r: &'a StepResult) -> std::result::Result<&'a fieldcraft_solver::nonlinear::History, String> {
     match r.kind() {
-        Kind::Static(st) => st.nonlinear.as_ref().map(|h| h.frames.as_slice()).ok_or_else(|| {
+        Kind::Static(st) => st.nonlinear.as_ref().ok_or_else(|| {
             format!("step `{step}` is a linear static step: one state (a nonlinear static step keeps its reactions and displacements per increment)")
         }),
         _ => Err(format!(
@@ -445,6 +467,7 @@ fn travel<'a>(s: &'a Session, step: &str, r: &'a StepResult, x: &Value) -> Resul
 /// The step's own axis.
 fn natural(step: &str, r: &StepResult) -> Result<Axis> {
     match r.kind() {
+        Kind::Static(st) if st.nonlinear.as_ref().is_some_and(|h| h.times().is_some()) => Ok(Axis::Time),
         Kind::Static(st) if st.nonlinear.is_some() => Ok(Axis::LoadFactor),
         Kind::Static(_) => Err(EngineError::Params(format!(
             "step `{step}` is a linear static step: one state, nothing to plot against (a nonlinear static step keeps a frame per increment)"
