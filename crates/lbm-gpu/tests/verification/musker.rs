@@ -256,4 +256,7 @@ fn the_musker_walls_cpu_only_modes_are_refused() {
     let mut held = flow.clone();
     held.hold_eddy_viscosity(vec![0.0; held.grid().len()]).unwrap();
     assert!(refusal(&held).contains("eddy viscosity held"), "{}", refusal(&held));
+    let mut linked = flow;
+    linked.set_musker_first_link(true).unwrap();
+    assert!(refusal(&linked).contains("first link"), "{}", refusal(&linked));
 }

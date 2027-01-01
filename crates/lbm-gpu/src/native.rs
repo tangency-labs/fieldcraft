@@ -795,6 +795,12 @@ impl GpuFlow {
                 "radiation from conducting solids is not on the GPU backend yet: solve on the CPU (`backend: \"cpu\"`)".into(),
             ));
         }
+        if flow.musker_first_link() {
+            return Err(Error::Invalid(
+                "the first link of the Musker wall (`set_musker_first_link`) is not on the GPU backend yet: solve on the CPU (`backend: \"cpu\"`)"
+                    .into(),
+            ));
+        }
         if flow.eddy_viscosity_held() {
             return Err(Error::Invalid("an eddy viscosity held at a given field (a test mode) is not on the GPU backend: solve on the CPU".into()));
         }

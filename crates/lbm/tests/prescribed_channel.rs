@@ -20,7 +20,8 @@
 mod common;
 
 use common::*;
-use fieldcraft_lbm::wall::{musker, musker_friction, wall_law};
+use fieldcraft_lbm::lattice::Q;
+use fieldcraft_lbm::wall::{first_link_viscosity, musker, musker_friction, wall_law};
 use fieldcraft_lbm::{Backend, Flow};
 use fieldcraft_model::{Collision, FaceCondition, HrrSigma, Procedure, Turbulence, WallModel};
 
@@ -45,6 +46,7 @@ struct Case {
     n: usize,
     held: Held,
     collision: Collision,
+    first_link: bool,
 }
 
 impl Case {
@@ -127,7 +129,10 @@ fn steady(case: &Case) -> (Vec<f64>, f64) {
         let (wall, nu_t) = wall_law(target, 0.5, 1.5, nu);
         viscosity[0] = nu + nu_t;
         let mut sigma = vec![hybrid; n];
-        sigma[0] = hybrid;
+        if case.first_link {
+            viscosity[0] = first_link_viscosity(target, a, nu).unwrap();
+            sigma[0] = 1.0;
+        }
         let omega: Vec<f64> = viscosity.iter().map(|v| 1.0 / (3.0 * v + 0.5)).collect();
         // Affine functions of the velocities: n coefficients and a constant.
         let add = |terms: &[(f64, &[f64])]| -> Vec<f64> { (0..=n).map(|k| terms.iter().map(|(c, v)| c * v[k]).sum()).collect() };
@@ -204,6 +209,7 @@ fn channel(case: &Case) -> Flow {
     flow.set_equilibrium(|cell| (1.0, [start[row(cell, &grid)], 0.0, 0.0]));
     let (nu, held) = (ut * n as f64 / case.re, case.viscosities(ut));
     flow.hold_eddy_viscosity((0..grid.len()).map(|cell| (held[row(cell, &grid)] - nu).max(0.0)).collect()).unwrap();
+    flow.set_musker_first_link(case.first_link).unwrap();
     flow
 }
 
@@ -267,15 +273,50 @@ const ROWS: f64 = 5e-5;
 /// row is where the steady solution puts it.
 #[test]
 fn the_musker_wall_steps_to_its_second_cell_by_the_trapezoid_rule() {
-    let case = |collision| Case { re: 1000.0, n: 8, held: Held::Law, collision };
+    let case = |collision| Case { re: 1000.0, n: 8, held: Held::Law, collision, first_link: false };
     let read = [check(&case(Collision::Regularized)), check(&case(Collision::Hrr))];
     assert!(read.iter().all(|r| *r > 1.05), "{read:?}");
+}
+
+/// With the first link on, the wall reproduces its law and the exact transfer of the stress: with the regularized
+/// collision it reads the wall's own friction velocity to the run's bar. With the hybrid one what is left is the blend's
+/// in the rows above, as derived.
+#[test]
+fn the_first_link_reads_the_walls_own_friction_velocity() {
+    let case = |collision| Case { re: 1000.0, n: 8, held: Held::Law, collision, first_link: true };
+    let read = [check(&case(Collision::Regularized)), check(&case(Collision::Hrr))];
+    assert!((read[0] - 1.0).abs() < ROWS, "{read:?}");
+    assert!((read[1] - steady(&case(Collision::Hrr)).1).abs() < ROWS, "{read:?}");
+}
+
+/// The first link is refused outside its premises and in a checkpoint; turned off again, the flow is the one it would be
+/// without it, bit for bit.
+#[test]
+fn the_first_link_is_refused_outside_its_premises_and_off_changes_nothing() {
+    let case = Case { re: 1000.0, n: 8, held: Held::Law, collision: Collision::Hrr, first_link: false };
+    let mut trt = channel(&Case { collision: Collision::Trt, ..case });
+    assert!(trt.set_musker_first_link(true).unwrap_err().to_string().contains("regularized"));
+    let (_, mut laminar) = prepare(&model(1.0, 0.01, domain([0.0; 3], [1.0; 3], 0.25), collide(1.0, 0.1, None, Collision::Regularized)), &[]);
+    assert!(laminar.set_musker_first_link(true).unwrap_err().to_string().contains("musker"));
+    assert!(!laminar.musker_first_link());
+    let (mut plain, mut off, mut on) = (channel(&case), channel(&case), channel(&case));
+    off.set_musker_first_link(true).unwrap();
+    off.set_musker_first_link(false).unwrap();
+    on.set_musker_first_link(true).unwrap();
+    for _ in 0..100 {
+        for f in [&mut plain, &mut off, &mut on] {
+            f.step().unwrap();
+        }
+    }
+    let bits = |f: &Flow| -> Vec<u64> { (0..Q).flat_map(|q| (0..f.grid().len()).map(move |c| f.population(q, c).to_bits())).collect() };
+    assert!(bits(&plain) == bits(&off), "off is not the plain flow bit for bit");
+    assert!(bits(&plain) != bits(&on));
 }
 
 /// A held eddy viscosity needs Smagorinsky's model and one finite value ≥ 0 per cell, and a checkpoint refuses it.
 #[test]
 fn a_bad_held_eddy_viscosity_is_refused() {
-    let mut flow = channel(&Case { re: 1000.0, n: 8, held: Held::Law, collision: Collision::Regularized });
+    let mut flow = channel(&Case { re: 1000.0, n: 8, held: Held::Law, collision: Collision::Regularized, first_link: false });
     let n = flow.grid().len();
     for bad in [vec![0.0; n - 1], vec![f64::NAN; n], vec![f64::INFINITY; n], vec![-1e-3; n]] {
         assert!(flow.hold_eddy_viscosity(bad).is_err());
@@ -292,6 +333,9 @@ fn a_bad_held_eddy_viscosity_is_refused() {
     assert_eq!(counted[0], counted[1]);
     let refused = flow.checkpoint(&mut Sink).unwrap_err().to_string();
     assert!(refused.contains("eddy viscosity"), "{refused}");
+    flow.set_musker_first_link(true).unwrap();
+    let refused = flow.checkpoint(&mut Sink).unwrap_err().to_string();
+    assert!(refused.contains("first link"), "{refused}");
     let (_, mut laminar) = prepare(&model(1.0, 0.01, domain([0.0; 3], [1.0; 3], 0.25), collide(1.0, 0.1, None, Collision::Regularized)), &[]);
     assert!(laminar.hold_eddy_viscosity(vec![0.0; 64]).is_err());
 }
@@ -312,7 +356,9 @@ impl fieldcraft_lbm::checkpoint::Archive for Sink {
 fn finer_grids(held: Held) {
     for collision in [Collision::Regularized, Collision::Hrr] {
         for (re, n) in [(1000.0, 16), (1000.0, 32), (2000.0, 16), (2000.0, 32)] {
-            check(&Case { re, n, held, collision });
+            for first_link in [false, true] {
+                check(&Case { re, n, held, collision, first_link });
+            }
         }
     }
 }

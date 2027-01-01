@@ -129,6 +129,17 @@ cell x₂ one link further along the wall normal:
    profile's shear at y₁: (κ y₁ (1 − e^(−y₁⁺/A⁺)))² |∂ũ/∂y|, with κ = 0.384 and A⁺ = 26. Smagorinsky's
    viscosity applies everywhere else.
 
+**The first link** (`Flow::set_musker_first_link`, solver API, off by default; `crates/lbm/src/wall.rs`). Step 2 puts
+u₁ on Musker's profile, but the lattice decides what stress the step from x₁ to x₂ carries. In steady flow along a
+plane wall it is the trapezoid rule on the shear at the two nodes,
+u₂ − u₁ = ½ ((u_τ² − 5a/6)/ν₁ + T₂/ν₂) + a (a the body acceleration, ν = ν + ν_t; derived in the module), which on a log
+profile is above the law's own difference. The u_τ read at x₂ then comes out above the wall's. On, step 6 takes for x₁
+the viscosity with which that step is the law's, ν₁* = (u_τ² − 5a/6) / (2 (ũ(y₂) − ũ(y₁) − a) − ∂ũ/∂y(y₂)), and the
+hybrid collision keeps σ = 1 in the wall cells. It needs the regularized or the hybrid collision (the identity's
+premise); the GPU and a checkpoint refuse it. It corrects the steady viscous transfer only: in turbulent flow the
+resolved fluctuations carry much of the stress at x₂, and the model still takes too little drag there. Its effect is in
+[verification](../../verification.md#musker-wall-the-steady-channel-and-the-first-link-1290).
+
 **Collision.** The D3Q19 multiple-relaxation-time operator maps the populations to 19 orthogonal
 moments, each relaxed at its own rate:
 

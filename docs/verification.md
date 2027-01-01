@@ -794,6 +794,44 @@ U_b drifted 7.81 % and wall stress 13.62 %; neither passed. To run only the othe
 use `FIELDCRAFT_MUSKER_CHANNEL_GPU=30:0.10`. This avoids repeating the completed case
 without shortening either averaging window.
 
+### Musker wall: the steady channel and the first link (#1290)
+
+`crates/lbm/tests/prescribed_channel.rs`. A channel driven by a body force, one cell along x and z, ν_t held at a given
+field (`Flow::hold_eddy_viscosity`) in every row but the wall's, which keeps the wall model's. The velocity of every row
+then follows from the lattice's steady momentum balance, derived in the test's module docs for the regularized and the
+hybrid collision (σ 0.99). Asserted: every row within 5e-5 u_τ of it (2.0e-5 at most measured), and with the first link
+on (`Flow::set_musker_first_link`) and the regularized collision, u_τ* = u_τ to that bar where Musker's profile is the
+exact solution. Trunk: Re_τ 1000, N 8 (4 s). Heavy: the rows below (164 s and 152 s, Apple M1 Pro).
+
+u_τ* is the friction velocity the model reads at x₂, C_f the error against the exact profile's bulk velocity. Centre-line
+speed 0.2 in lattice units: with the hybrid collision the results depend on it, since the blend's weight against the
+viscous stress is (1 − σ)/(6ν).
+
+ν + ν_t held so that Musker's profile is the exact solution:
+
+| Re_τ | N per δ | regularized: u_τ*/u_τ off → on | C_f off → on | hybrid: u_τ*/u_τ off → on | C_f off → on |
+|---|---|---|---|---|---|
+| 1000 | 16 | 1.2593 → 1.0000 | −36.92 → −1.72 % | 1.1879 → 1.0068 | −29.67 → −3.40 % |
+| 1000 | 32 | 1.3241 → 1.0000 | −40.53 → −1.53 % | 1.2033 → 1.0091 | −29.65 → −3.76 % |
+| 2000 | 16 | 1.1777 → 1.0000 | −27.93 → −1.40 % | 1.1198 → 1.0064 | −20.89 → −2.94 % |
+| 2000 | 32 | 1.2727 → 1.0000 | −35.92 → −1.23 % | 1.1957 → 1.0071 | −28.54 → −2.88 % |
+
+ν_t held at Prandtl's mixing length, l = κ y (1 − exp(−y⁺/26)), κ 0.4, whose profile is not Musker's:
+
+| Re_τ | N per δ | regularized: u_τ*/u_τ off → on | C_f off → on | hybrid: u_τ*/u_τ off → on | C_f off → on |
+|---|---|---|---|---|---|
+| 1000 | 16 | 1.2559 → 0.9964 | −34.99 → +2.49 % | 1.1858 → 1.0029 | −27.47 → +0.77 % |
+| 1000 | 32 | 1.3329 → 1.0076 | −40.03 → +0.24 % | 1.2211 → 1.0161 | −29.85 → −1.93 % |
+| 2000 | 16 | 1.1738 → 0.9959 | −25.05 → +3.37 % | 1.1164 → 1.0021 | −17.60 → +1.77 % |
+| 2000 | 32 | 1.2731 → 1.0004 | −33.91 → +2.82 % | 1.1987 → 1.0073 | −26.42 → +1.13 % |
+
+What is left with the first link on is the trapezoid rule on the links above x₂, the bulk's sum over N rows, the blend in
+the rows above the wall's (hybrid) and the law's own difference from the held profile (mixing length). These are not the
+numbers of #1290's table, whose mixing length, collision and lattice speed are not recorded.
+
+**This does not fix the turbulent channel.** The first link corrects the steady viscous transfer; resolved fluctuations
+carry stress past it. The runs below stand.
+
 ### Wall-modelled channel at Re_τ 1000 on the regularised collision (#785)
 
 > Probe runs of 2026-11-23/24 on develop 655d92fe: 2πδ × 2δ × πδ, constant force u_τ²/δ, Smagorinsky C 0.1, the

@@ -919,6 +919,8 @@ pub struct Flow {
     held_nu_t: Option<Vec<f64>>,
     /// Whether the wall cells relax with the wall model's viscosity.
     wall_model: bool,
+    /// Whether the wall model's first link is on ([`Flow::set_musker_first_link`]).
+    musker_first_link: bool,
     /// Whether the wall-function bounce gives the walls their stress (`spalding_bounce_halfway`).
     wall_bounce: bool,
     /// Tests only: run the general collision where the plain one would apply.
@@ -1967,6 +1969,7 @@ impl Flow {
             walls,
             held_nu_t: None,
             wall_model: setup.wall_model == Some(WallModel::Musker),
+            musker_first_link: false,
             wall_bounce: setup.wall_model == Some(WallModel::SpaldingBounceHalfway),
             #[cfg(test)]
             general_collision: false,
@@ -2582,6 +2585,28 @@ impl Flow {
         self.eddy_ratio
     }
 
+    /// Turn the first link of the `musker` wall model on or off ([`crate::wall`], "The first link"): on, each wall cell
+    /// on a lattice-plane wall relaxes with the viscosity that steps the velocity to its second cell by Musker's own
+    /// difference, and the hybrid collision keeps σ = 1 in the wall cells; off (the default), with the model's
+    /// mixing length, bit for bit. Refused unless the flow has the `musker` wall model and the regularized or the
+    /// hybrid collision, the rule's premises. Not part of a checkpoint (one with it on is refused); the GPU backend
+    /// refuses the flow.
+    pub fn set_musker_first_link(&mut self, on: bool) -> Result<()> {
+        if on && !self.wall_model {
+            return Err(Error::Invalid("the first link needs the `musker` wall model".into()));
+        }
+        if on && !self.collision.is_regularized() {
+            return Err(Error::Invalid("the first link needs the regularized or the hybrid collision (`regularized`, `hrr`)".into()));
+        }
+        self.musker_first_link = on;
+        Ok(())
+    }
+
+    /// Whether the `musker` wall model's first link is on ([`Flow::set_musker_first_link`]).
+    pub fn musker_first_link(&self) -> bool {
+        self.musker_first_link
+    }
+
     /// With Smagorinsky's model and a fixed σ: hold the eddy viscosity at `values` (lattice units, one finite value
     /// ≥ 0 per cell) in place of the model's, for verification against a closed form. A cell to which a wall model
     /// gives its own rate keeps that rate. Refused in a checkpoint and on the GPU.
@@ -3143,7 +3168,7 @@ impl Flow {
             return;
         }
         let Some(mut walls) = self.walls.take() else { return };
-        walls.sample(|cell| self.moments(cell).map_or([0.0; 3], |m| m.1));
+        walls.sample(|cell| self.moments(cell).map_or([0.0; 3], |m| m.1), |cell| self.musker_first_link.then(|| self.force_at(cell)));
         self.walls = Some(walls);
     }
 
@@ -3521,6 +3546,7 @@ impl Flow {
         let walls = self.walls.as_ref();
         let wall_model = self.wall_model;
         let model_walls = walls.filter(|_| wall_model);
+        let first_link = self.musker_first_link;
         // The matched wall's layer cells relax with their own rates ([`WallNodes::layer_rate`]).
         let layer = self.nodes.as_ref();
         let rheology = self.rheology.as_ref();
@@ -3701,6 +3727,10 @@ impl Flow {
                             sigma_stats[1] += s;
                             sigma_stats[2] += 1.0;
                             s
+                        } else if first_link && wall_rate.is_some() {
+                            // The one-sided difference over the first link is not the wall cell's shear
+                            // ([`crate::wall`], "The first link").
+                            1.0
                         } else {
                             sigma
                         };
@@ -4169,6 +4199,9 @@ impl crate::backend::Backend for Flow {
         if self.sa_nu_tilde_held() {
             return Err(Error::Invalid("not supported yet: a checkpoint with ν̃ held at a given field".into()));
         }
+        if self.musker_first_link {
+            return Err(Error::Invalid("not supported yet: a checkpoint with the Musker wall's first link on".into()));
+        }
         if self.eddy_viscosity_held() {
             return Err(Error::Invalid("not supported yet: a checkpoint with the eddy viscosity held at a given field".into()));
         }
@@ -4201,6 +4234,7 @@ impl crate::backend::Backend for Flow {
             walls,
             // Refused above.
             held_nu_t: _,
+            musker_first_link: _,
             wall_model,
             wall_bounce,
             #[cfg(test)]
