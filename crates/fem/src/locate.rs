@@ -518,7 +518,7 @@ impl Dual {
 }
 
 /// Enclose both the world-relative position `F(xi) - origin` and the Jacobian `J[a][k] = dF_k/dxi_a`
-/// over the natural box `xi`. Higher-order elements (`Tet10`, `Hex20`) separate the linear/trilinear
+/// over the natural box `xi`. Higher-order elements (`Tet10`, `Pyramid13`, `Hex20`) separate the linear/trilinear
 /// corner map from the mid-side edge-sagitta deviations so undistorted elements incur zero quadratic
 /// interval bloat.
 fn interval_map_and_jacobian(kind: ElementKind, coords: &[[Interval; 3]], xi: [Interval; 3]) -> ([Interval; 3], [[Interval; 3]; 3]) {
@@ -588,8 +588,8 @@ fn interval_map_and_jacobian(kind: ElementKind, coords: &[[Interval; 3]], xi: [I
                 }
             }
         }
-        ElementKind::Pyramid5 => {
-            let weights = interval_weights(kind, xi);
+        ElementKind::Pyramid5 | ElementKind::Pyramid13 => {
+            let weights = interval_weights(ElementKind::Pyramid5, xi);
             for (x, n) in coords.iter().zip(weights).take(5) {
                 for k in 0..3 {
                     pos[k] = pos[k].add(x[k].mul(n));
@@ -613,40 +613,39 @@ fn interval_map_and_jacobian(kind: ElementKind, coords: &[[Interval; 3]], xi: [I
                     jac[2][k] = jac[2][k].add(apex[k]);
                 }
             }
-        }
-        ElementKind::Pyramid13 => {
-            // The collapsed-chart weights with their derivatives (the basis of `interval_weights`).
-            let c = |v: Interval| Dual { v, d: [Interval::ZERO; 3] };
-            let (rr, ss, tt) = (
-                Dual { v: r, d: [one, Interval::ZERO, Interval::ZERO] },
-                Dual { v: s, d: [Interval::ZERO, one, Interval::ZERO] },
-                Dual { v: t, d: [Interval::ZERO, Interval::ZERO, one] },
-            );
-            let w = c(one).sub(tt);
-            let w2 = w.mul(w);
-            let (r2, s2) = (rr.mul(rr), ss.mul(ss));
-            let base = [
-                c(one).sub(r2).mul(c(one).sub(ss)).mul(w2).scale(0.5),
-                c(one).sub(s2).mul(c(one).add(rr)).mul(w2).scale(0.5),
-                c(one).sub(r2).mul(c(one).add(ss)).mul(w2).scale(0.5),
-                c(one).sub(s2).mul(c(one).sub(rr)).mul(w2).scale(0.5),
-            ];
-            let mut weights = [c(Interval::ZERO); 13];
-            let mut apex = tt;
-            for (i, corner) in crate::shape::HEX_CORNERS.iter().take(4).enumerate() {
-                let linear = c(one).add(rr.scale(corner[0])).mul(c(one).add(ss.scale(corner[1]))).mul(w).scale(0.25);
-                let side = linear.mul(tt).scale(4.0);
-                weights[5 + i] = base[i];
-                weights[9 + i] = side;
-                weights[i] = linear.sub(base[i].add(base[(i + 3) % 4]).add(side).scale(0.5));
-                apex = apex.sub(side.scale(0.5));
-            }
-            weights[4] = apex;
-            for (x, n) in coords.iter().zip(weights) {
-                for k in 0..3 {
-                    pos[k] = pos[k].add(x[k].mul(n.v));
-                    for a in 0..3 {
-                        jac[a][k] = jac[a][k].add(x[k].mul(n.d[a]));
+            if kind == ElementKind::Pyramid13 {
+                // The midside weights in the collapsed chart, with their derivatives (the basis
+                // of `interval_weights`), on the midsides' distances from the middle of their edges.
+                let c = |v: Interval| Dual { v, d: [Interval::ZERO; 3] };
+                let (rr, ss, tt) = (
+                    Dual { v: r, d: [one, Interval::ZERO, Interval::ZERO] },
+                    Dual { v: s, d: [Interval::ZERO, one, Interval::ZERO] },
+                    Dual { v: t, d: [Interval::ZERO, Interval::ZERO, one] },
+                );
+                let w = c(one).sub(tt);
+                let w2 = w.mul(w);
+                let (r2, s2) = (rr.mul(rr), ss.mul(ss));
+                let side = |[a, b, _]: [f64; 3]| c(one).add(rr.scale(a)).mul(c(one).add(ss.scale(b))).mul(w).mul(tt);
+                let [c0, c1, c2, c3, ..] = crate::shape::HEX_CORNERS;
+                let weights = [
+                    c(one).sub(r2).mul(c(one).sub(ss)).mul(w2).scale(0.5),
+                    c(one).sub(s2).mul(c(one).add(rr)).mul(w2).scale(0.5),
+                    c(one).sub(r2).mul(c(one).add(ss)).mul(w2).scale(0.5),
+                    c(one).sub(s2).mul(c(one).sub(rr)).mul(w2).scale(0.5),
+                    side(c0),
+                    side(c1),
+                    side(c2),
+                    side(c3),
+                ];
+                for (edge, n) in kind.edges().iter().zip(weights) {
+                    let [a, b, m] = **edge else { continue };
+                    let (Some(xa), Some(xb), Some(xm)) = (coords.get(a), coords.get(b), coords.get(m)) else { continue };
+                    for k in 0..3 {
+                        let delta = xm[k].sub(xa[k].add(xb[k]).scale(0.5));
+                        pos[k] = pos[k].add(delta.mul(n.v));
+                        for d in 0..3 {
+                            jac[d][k] = jac[d][k].add(delta.mul(n.d[d]));
+                        }
                     }
                 }
             }
