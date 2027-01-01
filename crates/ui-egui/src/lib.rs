@@ -1128,6 +1128,8 @@ impl ModelApp {
         self.ensure_idle().map_err(|message| Failure { message, refused: None })?;
         let (revision, view, result) = (self.session.revision(), self.session.view.clone(), self.result_on_show());
         let wireframe = self.session.wireframe.clone();
+        // The viewport's style is the session's, so a saved view and a picture take it.
+        self.session.style = self.ui.style;
         let spec = fieldcraft_engine::find_command(id);
         let label = spec.map_or(id, |c| c.label);
         let r = self.session.execute(id, &params).map_err(|e| match e {
@@ -1138,6 +1140,7 @@ impl ModelApp {
             }
             e => Failure { message: e.to_string(), refused: None },
         });
+        self.ui.style = self.session.style;
         if r.is_ok() && matches!(id, "results.animate" | "results.import.vtu") {
             self.external_clock = None;
         }
@@ -1277,6 +1280,9 @@ impl ModelApp {
         // A script waits for the background job, as a command does: the job's session would
         // replace what it changed.
         self.ensure_idle()?;
+        // The viewport's style is the session's, as for a command: a script's view and picture take it,
+        // and the style it leaves is the viewport's.
+        self.session.style = self.ui.style;
         let mut last_tab = None;
         let r = self
             .session
@@ -1290,6 +1296,7 @@ impl ModelApp {
             })
             .map(|_| ())
             .map_err(|e| e.to_string());
+        self.ui.style = self.session.style;
         self.model_changed();
         if r.is_ok()
             && let Some(tab) = last_tab
@@ -4003,12 +4010,16 @@ impl ModelApp {
             self.ui.select_tab(Tab::View);
             self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::IfOffscreen);
         }
-        // A one-cell-deep finite-volume result opens looking along its normal, its edges off.
+        // A one-cell-deep finite-volume result opens looking along its normal, its edges off
+        // (in the style of the saved view that shows it, when that keeps one).
+        let styled = self.session.view.current.as_deref().and_then(|v| self.session.view.saved(v)).is_some_and(|v| v.style.is_some());
         if shown
             && !self.results_shown
             && let Some((view, style)) = framing::opening_view(results::shown_normal(&self.session))
         {
-            self.ui.style = style;
+            if !styled {
+                self.ui.style = style;
+            }
             self.set_view(view);
         }
         self.results_shown = shown;
@@ -5136,6 +5147,25 @@ mod tests {
         app.cam.yaw = 1.0;
         app.follow_camera();
         assert_eq!(app.cam.yaw, 1.0);
+    }
+
+    /// #1961: a saved view keeps the viewport's style, and showing it draws the viewport in it.
+    #[test]
+    fn a_saved_view_brings_back_the_viewports_style_and_section() {
+        let mut app = ModelApp::new(Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.ui.style = Style::Shaded;
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        assert_eq!(app.ui.style, Style::Shaded, "another command leaves it");
+        let plane = app.session.section;
+        app.run("view.save", json!({"name": "Cut"})).unwrap();
+        app.ui.style = Style::Wireframe;
+        app.run("view.section", json!({"off": true})).unwrap();
+        app.run("view.restore", json!({"name": "Cut"})).unwrap();
+        assert_eq!((app.ui.style, app.session.section.is_some()), (Style::Shaded, plane.is_some()));
+        // A new model is drawn in the viewport's style.
+        app.run("file.new", json!({})).unwrap();
+        assert_eq!(app.ui.style, Style::Shaded);
     }
 
     #[test]

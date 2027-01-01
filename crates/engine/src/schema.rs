@@ -60,6 +60,9 @@ pub struct Field {
     /// draws with the help's words where the field is one value with its label beside it (not for
     /// a row of options, a list or a group). Empty for none. Form-only.
     pub picture: &'static str,
+    /// For a switch: left unset, it is what the switch of this key beside it is, which a form shows.
+    /// Empty for none. Form-only.
+    pub follows: &'static str,
     /// For a reference: it names one that exists already (the step a new step goes before), so a
     /// form offers no button to create one from it. Form-only.
     pub existing: bool,
@@ -674,6 +677,7 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
         one_of: "",
         automatic: false,
         picture: "",
+        follows: "",
         existing: false,
         value_first: false,
         unit_of: None,
@@ -697,6 +701,10 @@ impl Field {
     /// Starts with this JSON value.
     pub const fn def(self, json: &'static str) -> Field {
         Field { default: Some(json), ..self }
+    }
+    /// Unset, this switch is what the one of `key` beside it is ([`Field::follows`]).
+    pub const fn follows(self, key: &'static str) -> Field {
+        Field { follows: key, ..self }
     }
     /// What an empty field means.
     pub const fn hint(self, hint: &'static str) -> Field {

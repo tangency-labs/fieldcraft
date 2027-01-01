@@ -63,12 +63,12 @@ pub struct ResultsSetup {
     pub streamlines: Option<Params>,
 }
 
-/// A named view: a camera and what the results display shows.
+/// A named view: a camera, what the results display shows and how the model is drawn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedView {
     pub name: String,
-    /// The unit system the bare numbers of `camera` and `results` are in.
+    /// The unit system the bare numbers of `camera`, `results` and `section` are in.
     pub units: DisplaySystem,
     /// `ui.camera`'s parameters (`yaw`, `pitch`, `distance`, `target`, `fit`, `fov`, `roll`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +78,17 @@ pub struct SavedView {
     pub external_camera: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub results: Option<ResultsSetup>,
+    /// The section plane, as `view.section` takes it: `{"origin", "normal"}` (the side the normal
+    /// points to is taken away), or `{"off": true}` for a view that draws the model whole. Left
+    /// out, showing the view leaves the section as it is; so for `style` and `wireframe`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<Params>,
+    /// How the model is drawn: `view.style`'s `style`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// The bodies drawn as wireframe (`view.wireframe`), every other one shaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireframe: Option<Vec<String>>,
 }
 
 /// Which frames a render draws: every one, or those from `from` to `to` (inclusive, from 0).
@@ -231,6 +242,16 @@ pub(crate) fn check(views: &[SavedView], current: Option<&str>, renders: &[Rende
         if let Some(r) = &v.results {
             fieldcraft_model::check_name("step", &r.step).map_err(|e| Error::Invalid(format!("view `{}`: {e}", v.name)))?;
         }
+        if let Some(bodies) = &v.wireframe
+            && (bodies.len() > crate::MAX_HIDDEN || bodies.iter().any(|b| b.is_empty() || b.len() > crate::MAX_HIDDEN_NAME))
+        {
+            return invalid(format!(
+                "view `{}`: it draws at most {} bodies as wireframe, each named in 1 to {} bytes",
+                v.name,
+                crate::MAX_HIDDEN,
+                crate::MAX_HIDDEN_NAME
+            ));
+        }
     }
     if let Some(c) = current
         && !names.contains(c)
@@ -290,7 +311,16 @@ mod tests {
 
     #[test]
     fn views_and_renders_refer_to_each_other() {
-        let view = |name: &str| SavedView { name: name.into(), units: DisplaySystem::default(), camera: None, external_camera: false, results: None };
+        let view = |name: &str| SavedView {
+            name: name.into(),
+            units: DisplaySystem::default(),
+            camera: None,
+            external_camera: false,
+            results: None,
+            section: None,
+            style: None,
+            wireframe: None,
+        };
         let render = |name: &str, view: &str| Render { name: name.into(), view: view.into(), ..Render::default() };
         assert!(check(&[view("A"), view("B")], Some("B"), &[render("R", "A")]).is_ok());
         assert!(check(&[view("A"), view("A")], None, &[]).is_err());
@@ -299,6 +329,10 @@ mod tests {
         assert!(check(&[view("A")], None, &[render("R", "A"), render("R", "A")]).is_err());
         assert!(check(&[view(" ")], None, &[]).is_err());
         assert!(check(&[view("a\nb")], None, &[]).is_err());
+        let wire = |bodies: Vec<String>| [SavedView { wireframe: Some(bodies), ..view("A") }];
+        assert!(check(&wire(vec!["Base".into()]), None, &[]).is_ok());
+        assert!(check(&wire(vec![String::new()]), None, &[]).is_err());
+        assert!(check(&wire(vec!["x".repeat(crate::MAX_HIDDEN_NAME + 1)]), None, &[]).is_err());
         let many: Vec<SavedView> = (0..=MAX_VIEWS).map(|i| view(&format!("V{i}"))).collect();
         assert!(matches!(check(&many, None, &[]), Err(Error::Limit(_))));
     }

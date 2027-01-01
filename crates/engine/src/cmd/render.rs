@@ -187,8 +187,12 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let path = file_param(s, p, "path", Access::Write)?;
     // What the session shows is put back afterwards: exporting is not looking.
     let kept = (s.results_view.clone(), s.camera.clone(), s.view.current.clone(), s.pending_view.clone(), s.camera_requests);
+    let external = s.external_view.clone();
+    let drawn = (s.section, s.style, s.wireframe.clone());
     let out = draw_clip(s, &render, &path);
     (s.results_view, s.camera, s.view.current, s.pending_view, s.camera_requests) = kept;
+    s.external_view = external;
+    (s.section, s.style, s.wireframe) = drawn;
     out
 }
 
@@ -287,6 +291,8 @@ fn draw_clip(s: &mut Session, render: &Render, path: &str) -> Result<Value> {
         "size": size,
         "fps": render.fps,
         "renderer": renderer,
+        // What of the view no longer applies (a wireframe body the model has not).
+        "warnings": shown_view["warnings"],
         "ffmpeg": ffmpeg(path, render.fps),
     }))
 }
@@ -426,5 +432,37 @@ mod tests {
         assert_eq!(picture_path("/a/b/clip.mp4", 7), "/a/b/clip_00007.png");
         assert_eq!(ffmpeg("/a/it's.gif", 10), "ffmpeg -framerate 10 -i '/a/it'\\''s_%05d.png' '/a/it'\\''s.gif'");
         assert!(ffmpeg("/a/clip.png", 12).ends_with("'/a/clip.mp4'"));
+    }
+
+    /// #1961: a render cuts and draws the model as its view was saved, whatever the session shows
+    /// now, and leaves the session's section and style alone, when it fails too.
+    #[test]
+    fn a_render_keeps_its_views_section_and_the_sessions_own() {
+        let d = dir("section");
+        let mut s = Session::default();
+        crate::cmd::solve::tests::cantilever(&mut s);
+        s.execute("solve.static", &json!({})).unwrap();
+        s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
+        s.execute("view.section", &json!({"plane": "x"})).unwrap();
+        s.execute("view.style", &json!({"style": "shaded"})).unwrap();
+        s.execute("view.save", &json!({"name": "Cut", "camera": {"yaw": 50, "pitch": 25, "fit": true}})).unwrap();
+        s.execute("results.render.save", &json!({"name": "Clip", "view": "Cut", "size": [96, 64]})).unwrap();
+        let export = |s: &mut Session, name: &str| {
+            let path = d.join(name);
+            let r = s.execute("results.export.animation", &json!({"render": "Clip", "path": path})).unwrap();
+            assert_eq!(r["warnings"], json!([]), "{r}");
+            std::fs::read(picture_path(&path.to_string_lossy(), 0)).unwrap()
+        };
+        let first = export(&mut s, "a.mp4");
+        s.execute("view.section", &json!({"off": true})).unwrap();
+        s.execute("view.style", &json!({"style": "wireframe"})).unwrap();
+        let shown = (s.section, s.style, s.wireframe.clone(), s.results_view.clone(), s.revision(), s.journal.len());
+        assert_eq!(export(&mut s, "b.mp4"), first);
+        assert_eq!((s.section, s.style, s.wireframe.clone(), s.results_view.clone(), s.revision(), s.journal.len()), shown);
+        // Refused after the view was shown: put back all the same.
+        s.execute("results.render.save", &json!({"name": "Bad", "view": "Cut", "step": "Modes", "size": [96, 64]})).unwrap();
+        assert!(s.execute("results.export.animation", &json!({"render": "Bad", "path": d.join("c.mp4")})).is_err());
+        assert_eq!((s.section, s.style), (None, crate::view::Style::Wireframe));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

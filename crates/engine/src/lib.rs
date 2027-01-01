@@ -441,7 +441,7 @@ pub struct Session {
     /// How pictures draw the model (`view.style`): shaded with element edges by default.
     pub style: view::Style,
     /// The bodies whose mesh is drawn as wireframe, its element edges only (`view.wireframe`),
-    /// while the others are shaded. View state like the style: not saved, no edit.
+    /// while the others are shaded. View state like the style: no edit, kept by saved views only.
     pub wireframe: std::collections::BTreeSet<String>,
     /// The default work caps of commands; a file replacing the session keeps them.
     pub limits: Limits,
@@ -1059,8 +1059,8 @@ impl Session {
     }
 
     /// An empty session to open a whole model into off the host's thread: this one's work caps,
-    /// file access, crash journal, command origin, usage recorder and display units, and its count
-    /// of camera requests, so a view the opened model shows is a request the host has not seen yet.
+    /// file access, crash journal, command origin, usage recorder, display units and drawing
+    /// style, and its count of camera requests, so a view the opened model shows is a request the host has not seen yet.
     pub fn empty_like(&self) -> Session {
         Session {
             limits: self.limits,
@@ -1070,6 +1070,7 @@ impl Session {
             origin: self.origin,
             usage: self.usage.clone(),
             default_units: self.default_units.clone(),
+            style: self.style,
             camera_requests: self.camera_requests,
             spacemouse: self.spacemouse,
             ..Session::default()

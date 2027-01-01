@@ -3743,6 +3743,9 @@ pub const VIEW_SAVE: &[Field] = &[
     text("name", "Name").help("The view's name; a view of that name is replaced.").req(),
     group("camera", "Camera", CAMERA).help("The camera kept: where it looks from and at.").hint("the camera last aimed"),
     flag("results", "Results display").help("Keep what the results display shows with the camera.").def("true"),
+    flag("display", "Section and style")
+        .follows("results")
+        .help("Keep the section plane, the drawing style and the wireframe bodies with the camera. Unset, it follows Results display."),
 ];
 pub const SOLVE_SETTINGS: &[Field] = &[
     reference("step", "Step", C::Step).help("The fluid step the preference is for; other steps choose no backend.").hint("list every step's"),

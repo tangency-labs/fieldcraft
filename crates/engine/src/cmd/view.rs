@@ -71,7 +71,7 @@ pub const WIREFRAME: CommandSpec = CommandSpec {
     params: concat!(
         r#"{"bodies": ["Bracket"], "on"?: true}"#,
         " — draws these bodies' meshes as their element edges only (`on` false: shaded again), in every display style,",
-        " while the other bodies stay shaded, so what lies behind them is seen. View state: not saved, no edit"
+        " while the other bodies stay shaded, so what lies behind them is seen. View state: no edit, kept only by a saved view (view.save)"
     ),
     form: Some(super::forms::VIEW_WIREFRAME),
     kind: CommandKind::Session,
@@ -108,7 +108,7 @@ pub const SECTION: CommandSpec = CommandSpec {
         " — cuts the viewport and pictures by a plane: what lies on the side the normal points to (+X, +Y or +Z, or the other with",
         " `flip`) is taken away, and the cut is closed: the mesh's solid elements are sliced on the plane, a contour plot's field",
         " interpolated onto it, and the design's bodies drawn as faces capped in their colours; `off` draws the model whole.",
-        " View state: not saved, no edit. Replies the plane (origin and unit normal)"
+        " View state: no edit, kept only by a saved view (view.save). Replies the plane (origin and unit normal)"
     ),
     form: Some(super::forms::VIEW_SECTION),
     kind: CommandKind::Session,
@@ -119,7 +119,7 @@ pub const SECTION: CommandSpec = CommandSpec {
 pub const STYLE: CommandSpec = CommandSpec {
     id: "view.style",
     label: "Display Style",
-    params: r#"{"style": "shaded_edges" | "shaded" | "wireframe"} — how pictures (MCP screenshots, view.image.save headless, fieldcraft-cli snapshot) draw the model: shaded with element edges (the default), shaded without them, or element edges only. View state: not saved, no edit"#,
+    params: r#"{"style": "shaded_edges" | "shaded" | "wireframe"} — how pictures (MCP screenshots, view.image.save headless, fieldcraft-cli snapshot) draw the model: shaded with element edges (the default), shaded without them, or element edges only; the app's viewport follows it. View state: no edit, kept only by a saved view (view.save)"#,
     form: Some(super::forms::VIEW_STYLE),
     kind: CommandKind::Session,
     requires: &[],

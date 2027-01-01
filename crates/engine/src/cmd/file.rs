@@ -502,6 +502,8 @@ impl Session {
         opened.usage = self.usage.clone();
         opened.default_units = self.default_units.clone();
         opened.spacemouse = self.spacemouse;
+        // How the host draws, until a view the file shows says otherwise.
+        opened.style = self.style;
         // The hosts count camera requests across documents.
         opened.camera_requests = self.camera_requests;
         opened.clear_history();
