@@ -218,7 +218,8 @@ pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptio
     mesh.discrete.add_damping(&mut c)?;
     fieldcraft_model::progress::check()?;
     let (q_re, q_im) = (red.rhs(&f_re, &k), red.rhs(&f_im, &k));
-    let [kff, mff, cff] = red.reduce([&k, &m, &c])?;
+    let [mut kff, mff, cff] = red.reduce([&k, &m, &c])?;
+    crate::joint::hold_loose(&mesh, &red, &mut kff, [Some(&mff), Some(&cff)], &[&q_re, &q_im])?;
     drop((k, m, c));
     if [&mff, &cff].iter().any(|x| x.ptr != kff.ptr || x.idx != kff.idx) {
         return Err(Error::Internal("the stiffness, mass and damping patterns differ".into()));

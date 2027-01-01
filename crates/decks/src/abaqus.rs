@@ -1600,6 +1600,53 @@ impl Deck {
                 }
             }
         }
+        self.releases(model, r)
+    }
+
+    /// `*RELEASE`: the moments a beam's end does not carry, per element and end (S1, S2): M1 and M2 about the section's
+    /// first and second axes, the profile's width and height, and T about the beam. Forces cannot be released with it.
+    /// A rotation every beam at a node releases has no stiffness in the deck, which Abaqus/Standard warns of as a zero
+    /// pivot; a boundary condition on it would be one the model does not have, so a comment says what the warning is.
+    fn releases(&mut self, model: &Model, r: &Resolved) -> Result<()> {
+        let mut lines = Vec::new();
+        let axisymmetric = model.sections().values().filter(|s| matches!(s.kind, SectionKind::AxisymmetricShell { .. }));
+        let shells: BTreeSet<u32> = axisymmetric.filter_map(|s| r.sets.get(&s.set)).flat_map(|s| s.elements.iter().copied()).collect();
+        for (label, releases) in model.released_beams() {
+            if shells.contains(&label) {
+                return Err(Error::Unsupported {
+                    format: FORMAT,
+                    what: format!("element {label}: released ends of an axisymmetric shell (*RELEASE is for beam elements)"),
+                });
+            }
+            for (end, released) in ["S1", "S2"].into_iter().zip(releases.0) {
+                let [n, vy, vz, t, m1, m2] = released;
+                if n || vy || vz {
+                    return Err(Error::Unsupported {
+                        format: FORMAT,
+                        what: format!("element {label}: a beam end that releases a force (*RELEASE takes the moments and the torque only)"),
+                    });
+                }
+                // A planar beam has the moment about its first axis alone.
+                let (t, m2) = (t && !r.is_planar(), m2 && !r.is_planar());
+                let code = match (m1, m2, t) {
+                    (false, false, false) => continue,
+                    (true, true, true) => "ALLM",
+                    (true, true, false) => "M1-M2",
+                    (true, false, true) => "M1-T",
+                    (false, true, true) => "M2-T",
+                    (true, false, false) => "M1",
+                    (false, true, false) => "M2",
+                    (false, false, true) => "T",
+                };
+                lines.push(format!("{label}, {end}, {code}"));
+            }
+        }
+        if !lines.is_empty() {
+            self.comment("Released beam ends. Where every beam at a node releases the same rotation, nothing holds it there:");
+            self.comment("a zero pivot warning about it is expected, and a moment on it has nothing to carry it.");
+            self.line("*RELEASE");
+            lines.iter().for_each(|l| self.line(l));
+        }
         Ok(())
     }
 

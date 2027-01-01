@@ -524,6 +524,9 @@ impl System {
         if let Some(name) = model.connectors().keys().next() {
             return Err(Error::NotSupported(format!("connectors (connector `{name}`) in explicit dynamics")));
         }
+        if let Some((label, _)) = model.released_beams().next() {
+            return Err(Error::NotSupported(format!("released beam ends (element {label}) in explicit dynamics")));
+        }
 
         // Elements by label, with their section's material.
         let mut materials: Vec<Material> = Vec::new();

@@ -87,6 +87,85 @@ fn grounded_oscillator_amplitude_and_phase() {
     assert!(r.frames.iter().all(|f| f.displacement[0][1] == 0.0 && f.displacement_imag[0][2] == 0.0), "Y and Z are held");
 }
 
+/// A rotary inertia J on a node that a beam is pinned to: the node turns by itself, θ = −M/(J ω²) under a moment
+/// M cos ωt about the released axis, as nothing but its inertia resists it.
+#[test]
+fn an_inertia_on_a_pinned_joint_turns_freely() {
+    let (inertia, moment, f): (f64, f64, f64) = (2.0, 5.0, 3.0);
+    let mut model = Model::default();
+    model.set_node(1, [0.0; 3]).unwrap();
+    model.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    model.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    model.set_beam_releases(1, BeamReleases([[false; 6], BeamReleases::PINNED])).unwrap();
+    model.add_set("beam", Set { elements: vec![1], ..Set::default() }).unwrap();
+    model.add_set("root", Set { nodes: vec![1], ..Set::default() }).unwrap();
+    model.add_set("tip", Set { nodes: vec![2], ..Set::default() }).unwrap();
+    model.add_material("Steel", Material { elastic: Some(iso(2.1e11, 0.3)), density: Some(7850.0), ..Material::default() }).unwrap();
+    let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.05, height: 0.1 }, orientation: [0.0, 1.0, 0.0] };
+    let section = Section { set: "beam".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None };
+    model.add_section("beam", section).unwrap();
+    let tip = Target::Set("tip".into());
+    let wheel = PointMass { target: tip.clone(), mass: None, inertia: Some([inertia, inertia, inertia, 0.0, 0.0, 0.0]) };
+    model.add_mass("wheel", wheel).unwrap();
+    model.add_boundary_condition("root", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    let values = [Some(0.0), Some(0.0), Some(0.0), None, None, None];
+    model.add_boundary_condition("tip", BoundaryCondition::Displacement { target: tip.clone(), values }).unwrap();
+    model.add_load("turn", Load::Moment { target: tip, vector: [0.0, moment, 0.0], distribution: Distribution::Total }).unwrap();
+    let mut step = Step::new("Shake", Procedure::Harmonic(Harmonic::new(f, f, 1)));
+    step.boundary_conditions.extend(["root".to_string(), "tip".to_string()]);
+    step.loads.insert("turn".into());
+    model.add_step(step, None).unwrap();
+    let r = solve(&model, "Shake");
+    let got = r.frames[0].rotation[1];
+    let want = -moment / (inertia * (2.0 * PI * f).powi(2));
+    assert!((got[1] - want).abs() < 1e-9 * want.abs() && got[2].abs() < 1e-9 * want.abs(), "{got:?}, not {want} about Y");
+}
+
+/// A dashpot from a pinned joint to the tip of another beam: the joint has nothing else to resist it and follows the
+/// tip, so it takes no moment and the tip moves as without it.
+#[test]
+fn a_dashpot_on_a_pinned_joint_is_no_hold() {
+    let model = |dashpot: bool| {
+        let mut model = Model::default();
+        for (label, xyz) in [(1, [0.0; 3]), (2, [1.0, 0.0, 0.0]), (3, [0.0, 1.0, 0.0]), (4, [1.0, 1.0, 0.0])] {
+            model.set_node(label, xyz).unwrap();
+        }
+        model.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+        model.set_element(2, ElementKind::Beam2, vec![3, 4]).unwrap();
+        model.set_beam_releases(1, BeamReleases([[false; 6], BeamReleases::PINNED])).unwrap();
+        model.add_set("beams", Set { elements: vec![1, 2], ..Set::default() }).unwrap();
+        for (name, nodes) in [("roots", vec![1, 3]), ("tips", vec![2, 4]), ("pinned", vec![2]), ("tip", vec![4])] {
+            model.add_set(name, Set { nodes, ..Set::default() }).unwrap();
+        }
+        let set = |name: &str| Target::Set(name.into());
+        model.add_material("Steel", Material { elastic: Some(iso(2.1e11, 0.3)), density: Some(7850.0), ..Material::default() }).unwrap();
+        let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.05, height: 0.1 }, orientation: [0.0, 1.0, 0.0] };
+        let section = Section { set: "beams".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None };
+        model.add_section("beams", section).unwrap();
+        if dashpot {
+            let link = Spring::Dashpot { first: set("pinned"), second: Some(set("tip")), direction: Direction::Dof(5), coefficient: 1e5 };
+            model.add_spring("link", link).unwrap();
+        }
+        model.add_boundary_condition("roots", BoundaryCondition::Fixed { target: set("roots") }).unwrap();
+        let values = [Some(0.0), Some(0.0), Some(0.0), None, None, None];
+        model.add_boundary_condition("tips", BoundaryCondition::Displacement { target: set("tips"), values }).unwrap();
+        model.add_load("turn", Load::Moment { target: set("tip"), vector: [0.0, 100.0, 0.0], distribution: Distribution::Total }).unwrap();
+        let mut step = Step::new("Shake", Procedure::Harmonic(Harmonic::new(30.0, 30.0, 1)));
+        step.boundary_conditions.extend(["roots".to_string(), "tips".to_string()]);
+        step.loads.insert("turn".into());
+        model.add_step(step, None).unwrap();
+        model
+    };
+    let (with, without) = (solve(&model(true), "Shake"), solve(&model(false), "Shake"));
+    let turn = |r: &HarmonicResult, node: usize| (r.frames[0].rotation[node][1], r.frames[0].rotation_imag[node][1]);
+    let (want, _) = turn(&without, 3);
+    assert!(want != 0.0 && turn(&without, 1).0.abs() < 1e-12 * want.abs());
+    for node in [1, 3] {
+        let (re, im) = turn(&with, node);
+        assert!((re - want).abs() < 1e-9 * want.abs() && im.abs() < 1e-9 * want.abs(), "{node}: {re} + {im}i, not {want}");
+    }
+}
+
 /// Structural damping alone (η = 0.05, no dashpot) at the natural frequency √(k/m)/2π: the
 /// spring's k − mω² cancels to round-off, so |U| = F/(kη) = 8/(400 · 0.05) = 0.4 m, lagging the
 /// force by a quarter turn.

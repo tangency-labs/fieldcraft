@@ -325,6 +325,10 @@ fn golden_beam_frame() {
     assert_eq!(deck.orientations.len(), 4, "the truss has no orientation");
     assert_eq!(deck.elements[&5], vec![1, 3]);
     assert_eq!(deck.parts.len(), 5);
+    // Released ends are refused, never written as joined.
+    let mut pinned = frame();
+    pinned.set_beam_releases(1, fieldcraft_model::BeamReleases([[false; 6], fieldcraft_model::BeamReleases::PINNED])).unwrap();
+    assert!(lsdyna::write(&pinned).unwrap_err().to_string().contains("element 1"));
 }
 
 /// Every beam section's `*SECTION_BEAM` is the resultant beam (ELFORM 2) with the profile's own

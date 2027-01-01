@@ -521,6 +521,11 @@ impl<'m> Deck<'m> {
                     self.add_property(sname, Property::Shell { mid, thickness, offset, mcid }, elements.iter().copied())?;
                 }
                 SectionKind::Beam { profile, orientation } => {
+                    if let Some(e) = elements.iter().find(|e| model.beam_releases(**e).0.contains(&[true; 6])) {
+                        self.problems.insert(format!(
+                            "element {e}: a beam end released in all six section forces (pin flags name at most five of its directions)"
+                        ));
+                    }
                     if elements.iter().any(|e| kind_of(*e) == Some(ElementKind::Beam3)) {
                         self.problems.insert(format!("section `{sname}`: three-node beams (beam3; the CBEAM written here has two grids)"));
                     }
@@ -1088,7 +1093,10 @@ impl<'m> Deck<'m> {
             let card = match property {
                 Property::Beam { orientation, .. } => {
                     let orient = self.model.beam_orientation(*label).unwrap_or(*orientation);
-                    card.reals(self.beam_vector(&el.nodes, orient))
+                    let card = card.reals(self.beam_vector(&el.nodes, orient));
+                    let releases = self.model.beam_releases(*label);
+                    // PA and PB follow the offset field, blank here (CBAR's OFFT, CBEAM's BIT).
+                    if releases.is_none() { card } else { card.blank().opt(pin_flags(releases.0[0])).opt(pin_flags(releases.0[1])) }
                 }
                 // CQUAD8 has four corner thicknesses before the material axes and the offset.
                 Property::Shell { offset, mcid, .. } if el.kind == ElementKind::Quad8 => card.blank().blank().blank().blank().opt(*mcid).opt(*offset),
@@ -1303,6 +1311,15 @@ impl<'m> Deck<'m> {
         let t = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         [t[1] * o[2] - t[2] * o[1], t[2] * o[0] - t[0] * o[2], t[0] * o[1] - t[1] * o[0]]
     }
+}
+
+/// The pin flags (PA, PB) of a released beam end: the element's own directions it does not carry, as the digits of one
+/// number, five at most (Quick Reference Guide, the CBAR and CBEAM entries; an end released in all six is refused). In the element axes of [`Deck::beam_vector`] y is the
+/// profile's height and z the opposite of its width, so N, V_y, V_z, T, M_y, M_z are directions 1, 3, 2, 4, 6, 5.
+fn pin_flags(released: [bool; 6]) -> Option<u32> {
+    let [n, vy, vz, t, my, mz] = released;
+    let digits = [(n, 1), (vz, 2), (vy, 3), (t, 4), (mz, 5), (my, 6)];
+    Some(digits.into_iter().filter(|(released, _)| *released).fold(0, |all, (_, digit)| 10 * all + digit)).filter(|all| *all > 0)
 }
 
 /// A beam section's property entry: `PBEAML` with a shape's dimensions, or `PBEAM` with a general

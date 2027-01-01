@@ -11,8 +11,8 @@ mod common;
 use common::nastran;
 use fieldcraft_decks::{Error, with_steps};
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Coupling, CouplingKind, Distribution, Dofs, Elastic, ElementFace, ElementKind, Formulation,
-    Integration, Load, Material, Model, Procedure, ReferencePoint, Section, SectionKind, Set, Step, Target,
+    BeamProfile, BeamReleases, BeamTheory, BoundaryCondition, Coupling, CouplingKind, Distribution, Dofs, Elastic, ElementFace, ElementKind,
+    Formulation, Integration, Load, Material, Model, Procedure, ReferencePoint, Section, SectionKind, Set, Step, Target,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -747,6 +747,31 @@ fn euler_bernoulli_beams_are_bars_without_shear_flexibility() {
     let axis = [2.0, 0.0, 0.0];
     let z = [axis[1] * v[2] - axis[2] * v[1], axis[2] * v[0] - axis[0] * v[2], axis[0] * v[1] - axis[1] * v[0]];
     assert!(z[0] == 0.0 && z[1] == 0.0 && z[2] != 0.0, "element z along the orientation: {z:?}");
+    assert!(cbar[7..].iter().all(|f| f.is_empty()), "joined in full: no pin flags: {cbar:?}");
+
+    // Pin flags PA and PB, in the element's axes: y the profile's height, z along its width. So the moment about the
+    // width (M_y) is direction 6, the one about the height (M_z) 5, and the shear along the width (V_y) 3.
+    let only = |names: &[&str]| fieldcraft_model::SECTION_FORCES.map(|n| names.contains(&n));
+    for (theory, card) in [(BeamTheory::EulerBernoulli, "CBAR"), (BeamTheory::Timoshenko, "CBEAM")] {
+        let mut section = m.section("beam").unwrap().clone();
+        section.formulation.beam_theory = theory;
+        m.replace_section("beam", section).unwrap();
+        for (first, second, pins) in [
+            (BeamReleases::PINNED, only(&["M_y"]), ["56", "6"]),
+            ([false; 6], only(&["N", "V_y", "T"]), ["", "134"]),
+            (only(&["V_z", "M_z"]), [false; 6], ["25", ""]),
+        ] {
+            m.set_beam_releases(10, BeamReleases([first, second])).unwrap();
+            let r = read(&nastran::write(&m).unwrap());
+            let c = r.cards(card).next().unwrap();
+            let field = |i: usize| c.get(i).map_or("", String::as_str);
+            assert_eq!([field(7), field(8), field(9)], ["", pins[0], pins[1]], "{c:?}");
+        }
+        // Five directions at most: an end that lets go of all six has no pin flags.
+        m.set_beam_releases(10, BeamReleases([[false; 6], [true; 6]])).unwrap();
+        let why = nastran::write(&m).unwrap_err().to_string();
+        assert!(why.contains("element 10: a beam end released in all six"), "{why}");
+    }
 }
 
 /// A general profile is a uniform `PBEAM`: I1 is the model's I_y (plane 1 bends across the

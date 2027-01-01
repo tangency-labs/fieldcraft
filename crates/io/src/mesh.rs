@@ -24,7 +24,7 @@
 //! every value through the model's own checked methods.
 
 use fieldcraft_model::geometry::MAX_ENTITIES;
-use fieldcraft_model::{ElementKind, Entity, GeometryRef, MAX_ELEMENTS, MAX_NODES, Model};
+use fieldcraft_model::{BeamReleases, ElementKind, Entity, GeometryRef, MAX_ELEMENTS, MAX_NODES, Model};
 
 use crate::{Error, MAX_FILE_BYTES, Result, invalid, model_error};
 
@@ -82,6 +82,7 @@ const MIN_ENTITY_BYTES: u64 = 1 + 2 + 1;
 const MIN_ELEMENT_TAG_BYTES: u64 = 4 + 4 + 1 + 1;
 const NODE_TAG_BYTES: u64 = 4 + 4;
 const ORIENTED_BEAM_BYTES: u64 = 4 + 3 * 8;
+const RELEASED_BEAM_BYTES: u64 = 4 + 2;
 
 fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
@@ -160,6 +161,15 @@ pub fn encode(model: &Model) -> Result<Vec<u8>> {
         put_u32(&mut out, element);
         for x in v {
             out.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    // Only a mesh with released beam ends has their table: the others stay as they were.
+    let released: Vec<_> = model.released_beams().collect();
+    if !released.is_empty() {
+        put_u64(&mut out, released.len());
+        for (element, BeamReleases(ends)) in released {
+            put_u32(&mut out, element);
+            out.extend(ends.map(|end| end.iter().enumerate().fold(0u8, |bits, (i, r)| bits | (u8::from(*r) << i))));
         }
     }
     Ok(out)
@@ -345,6 +355,30 @@ pub fn decode_into(model: &mut Model, bytes: &[u8]) -> Result<()> {
         ascending("oriented beam", &mut last, element)?;
         let v = [r.f64()?, r.f64()?, r.f64()?];
         model.set_beam_orientation(element, v).map_err(|e| model_error(PART, e))?;
+    }
+    if r.remaining() != 0 {
+        let count = r.u64()?;
+        if count == 0 || count.checked_mul(RELEASED_BEAM_BYTES) != Some(r.remaining()) {
+            return invalid(format!("{PART}: its table of released beam ends has {count} rows in {} bytes", r.remaining()));
+        }
+        let mut last = None;
+        for _ in 0..count {
+            let element = r.u32()?;
+            ascending("released beam", &mut last, element)?;
+            let mut ends = [[false; 6]; 2];
+            for end in &mut ends {
+                let bits = r.u8()?;
+                if bits >= 1 << end.len() {
+                    return invalid(format!("{PART}: element {element} releases an unknown direction"));
+                }
+                *end = std::array::from_fn(|i| bits & (1 << i) != 0);
+            }
+            let releases = BeamReleases(ends);
+            if releases.is_none() {
+                return invalid(format!("{PART}: element {element} is among the released beams and releases nothing"));
+            }
+            model.set_beam_releases(element, releases).map_err(|e| model_error(PART, e))?;
+        }
     }
     if r.remaining() != 0 {
         return invalid(format!("{PART} has {} bytes after its last table", r.remaining()));

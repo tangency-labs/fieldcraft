@@ -1630,6 +1630,11 @@ impl Reduction {
         })
     }
 
+    /// The free equation of a degree of freedom; `None` where it is prescribed, depends on others or does not exist.
+    pub fn equation(&self, dof: usize) -> Option<usize> {
+        self.dof_to_eq.get(dof).copied().filter(|e| *e != usize::MAX)
+    }
+
     /// Free equations.
     pub fn neq(&self) -> usize {
         self.eq_dof.len()

@@ -646,8 +646,8 @@ pub fn model_mass(model: &Model, by: &[MassBy], mass: MassKind) -> Result<ModelM
             .map(|n| model.node(*n).map(|n| n.xyz).ok_or_else(|| Error::Invalid(format!("element {label}: node {n} is missing"))))
             .collect::<Result<_>>()?;
         let body = match carrier.body {
-            Body::Structural(Section::Beam { section, orientation }) => {
-                Body::Structural(Section::Beam { section, orientation: model.beam_orientation(*label).unwrap_or(orientation) })
+            Body::Structural(Section::Beam { section, orientation, releases }) => {
+                Body::Structural(Section::Beam { section, orientation: model.beam_orientation(*label).unwrap_or(orientation), releases })
             }
             body => body,
         };
