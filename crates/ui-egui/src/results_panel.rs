@@ -274,6 +274,11 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
         let scale = lo.abs().max(hi.abs());
         lines.push((format!("Wall layer beyond range: {} … {}", number_in(lo, scale), number_in(hi, scale)), t.text_dim));
     }
+    // Beside the largest value, which may be a beam's and is not.
+    if let Some(text) = plot.view.contour.filter(|_| plot.contour.is_some()).and_then(|f| fieldcraft_engine::results::beams_left_out(&plot.result, f))
+    {
+        lines.push((text, t.warm));
+    }
     if plot.stale {
         lines.push(("Stale: the model changed since this step was solved".into(), t.warm));
     }
@@ -1729,7 +1734,14 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
             let nodes = s["nodes"].as_u64().unwrap_or(0);
             (format!("{} ({} nodes)", s["set"].as_str().unwrap_or("?"), count(nodes)), vector(&s["force"]), vector(&s["moment"]))
         })
-        .chain(std::iter::once(("All nodes".to_string(), vector(&r["total"]["force"]), vector(&r["total"]["moment"]))))
+        .chain(
+            r["reference_points"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| (format!("{} (reference point)", p["name"].as_str().unwrap_or("?")), vector(&p["force"]), vector(&p["moment"]))),
+        )
+        .chain(std::iter::once(("All supports".to_string(), vector(&r["total"]["force"]), vector(&r["total"]["moment"]))))
         .collect();
     let applied = vector(&r["applied"]);
     let largest = |vs: &mut dyn Iterator<Item = [f64; 3]>| vs.flatten().map(f64::abs).filter(|x| x.is_finite()).fold(0.0, f64::max);

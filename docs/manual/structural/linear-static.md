@@ -152,7 +152,10 @@ connectors](constraints-and-connectors.md).
 extrapolates to its nodes with its linear corner functions fitted by least squares (mid-side
 nodes take the mean of their edge's corners; Hinton & Campbell 1974). The nodal stress is the
 plain average over the elements sharing the node; a shell contributes its top surface (the side
-its normal points to). The von Mises stress is that of the averaged tensor.
+its normal points to), and the solve warns when the other face has over 5 % more than the largest nodal
+stress. The von Mises stress is that of the averaged tensor. Where two materials or
+thicknesses meet the stress jumps and the average belongs to neither side: the solve warns when an
+element there has over 5 % more than the largest nodal stress.
 
 ![The linear static pipeline](../../media/manual/linear-static-1.svg)
 
@@ -270,7 +273,7 @@ The reply (in the display units):
 |---|---|
 | `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones solved for, the factor's entries |
 | `max_displacement` | `{node, value}`: the largest displacement magnitude |
-| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress |
+| `max_von_mises` | `{node, value}`: the largest nodal von Mises stress; null in a model of beams alone, which have section forces and no stress at their nodes. Beside other elements a warning says that the beams are left out |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z (moments excluded); a component below 10⁻⁹ of the sum of the terms' magnitudes is set to 0 |
 | `reference_points` | per coupled reference point: `name`, `label`, `displacement` (3 translations, 3 rotations), `reaction` (forces, moments) |
 | `max_temperature` | coupled steps: `{node, value}` |
@@ -285,7 +288,8 @@ stresses; per beam end forces. `solve.probe` reads them at nodes (`nodes`, `set`
 nodes to points `at`) with the principal stresses, and with `elements` per element.
 `results.contour` draws `displacement`, `displacement_x/y/z`, `von_mises`,
 `max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
-and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
+and moments over sets about a point, with the moments held rotations carry, and lists the supports held at
+a reference point, which are in the total; `results.export.vtu` writes displacement, rotation, reaction,
 stress and von Mises for ParaView.
 
 ## Worked example
