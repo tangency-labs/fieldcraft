@@ -96,12 +96,16 @@ fn outside_requires_reference_exclusion_and_exhaustion_is_an_error() {
     ] {
         assert!(locate(kind, Basis::of(kind).nodes(), point, &mut Work::new(10_000)).unwrap().is_none(), "{kind:?}");
     }
-    // Subdivision can conservatively refuse a point arbitrarily near a curved boundary.
-    // Its finite cap is explicit and cannot turn an unresolved point into an outside gap.
+    // A point 1e-12 off a curved boundary is settled.
     let kind = ElementKind::Hex20;
-    let xyz: Vec<_> = Basis::of(kind).nodes().iter().map(|[r, s, t]| [*r, s + r - (1.0 - r * r), *t]).collect();
-    let point = [-0.5, -2.250000000001, 0.0];
-    let result = locate(kind, &xyz, point, &mut Work::new(10_000));
+    let curved = |map: fn(f64, f64, f64) -> [f64; 3]| -> Vec<[f64; 3]> { Basis::of(kind).nodes().iter().map(|[r, s, t]| map(*r, *s, *t)).collect() };
+    let bent = curved(|r, s, t| [r, s + r - (1.0 - r * r), t]);
+    assert!(locate(kind, &bent, [-0.5, -2.250000000001, 0.0], &mut Work::new(10_000)).unwrap().is_none());
+    // Subdivision can conservatively refuse a point near an edge where the element is squeezed
+    // flat. Its finite cap is explicit and cannot turn an unresolved point into an outside gap.
+    let flat = curved(|r, s, t| [r + 0.5 * r * r + 0.1 * t, s + 0.5 * s * s + 0.3 * r + 0.2 * t, t]);
+    let [x, y, z] = mapped(kind, &flat, [-1.0, -1.0, 0.37]);
+    let result = locate(kind, &flat, [x, y - 1e-6, z], &mut Work::new(10_000));
     assert!(result.is_err(), "near-boundary search must disclose uncertainty: {result:?}");
     assert!(result.unwrap_err().to_string().contains("unresolved"));
 }
@@ -290,4 +294,55 @@ fn straight_tet10_interior_and_tet4_oblique_face_neighbors_exclude_cleanly() {
     assert!(locate(ElementKind::Tet4, &tet4, [0.899, 0.0, 0.3], &mut Work::new(10_000)).unwrap().is_none());
     assert!(locate(ElementKind::Tet4, &tet4, [0.9, 0.0, 0.30000007], &mut Work::new(10_000)).unwrap().is_none());
     assert!(locate(ElementKind::Tet4, &tet4, [0.9, 0.0, 0.3], &mut Work::new(10_000)).unwrap().is_some());
+}
+
+#[test]
+fn a_point_beside_a_13_node_pyramid_is_proved_outside() {
+    // A skewed pyramid, its midsides in the middle of their edges to round-off or moved off them.
+    let kind = ElementKind::Pyramid13;
+    let skew = |[r, s, t]: [f64; 3]| [17.3 + 7.1 * r + 1.3 * s - 0.9 * t, -4.7 + 5.3 * s + 0.7 * t, 9.1 + 0.8 * r + 6.1 * t];
+    for bulge in [0.0, 0.2] {
+        let mut xyz: Vec<_> = Basis::of(kind).nodes().iter().copied().map(skew).collect();
+        for (i, x) in xyz.iter_mut().enumerate().skip(5) {
+            x[i % 3] += bulge;
+        }
+        // Inside its bounding box, outside its four sides and its base.
+        for xi in [[0.9, 0.1, 0.5], [-0.9, 0.3, 0.4], [0.2, 0.95, 0.35], [0.1, -0.8, 0.6], [0.5, 0.5, 0.8], [0.1, 0.2, -0.1]] {
+            let found = locate(kind, &xyz, skew(xi), &mut Work::new(100_000)).unwrap();
+            assert!(found.is_none(), "{bulge} {xi:?}: {found:?}");
+        }
+        for xi in [[0.3, -0.2, 0.4], [0.0, 0.1, 0.85], [-0.6, 0.5, 0.1]] {
+            let found = locate(kind, &xyz, mapped(kind, &xyz, xi), &mut Work::new(100_000)).unwrap().unwrap();
+            assert!((0..3).all(|a| (found.natural[a] - xi[a]).abs() < 1e-10), "{bulge} {xi:?} -> {:?}", found.natural);
+        }
+        // The enclosures hold the map and its derivatives all over the collapsed chart.
+        let origin = xyz[0];
+        let rel: Vec<_> = xyz.iter().map(|x| [0, 1, 2].map(|k| Interval::point(x[k]).sub(Interval::point(origin[k])))).collect();
+        for cell in [[-0.7, 0.4, 0.2], [0.9, -0.9, 0.6], [0.1, 0.8, 0.05]] {
+            let (pos, jac) = interval_map_and_jacobian(kind, &rel, cell.map(|v| Interval { lo: v - 1e-9, hi: v + 1e-9 }));
+            let [r, s, t] = cell;
+            let (p, j) = geometry(&Basis::of(kind).eval([r * (1.0 - t), s * (1.0 - t), t]), &xyz);
+            for k in 0..3 {
+                let exact = [(1.0 - t) * j[0][k], (1.0 - t) * j[1][k], j[2][k] - r * j[0][k] - s * j[1][k]];
+                assert!(pos[k].lo <= p[k] - origin[k] && p[k] - origin[k] <= pos[k].hi, "{bulge} {cell:?} position {k}");
+                assert!((0..3).all(|a| jac[a][k].lo <= exact[a] && exact[a] <= jac[a][k].hi), "{bulge} {cell:?} derivative {k}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_point_typed_next_to_a_face_of_a_bent_element_is_settled() {
+    // A face shared by two elements, a point on it rounded to 3 to 9 digits: whichever side it
+    // falls on, the element it is not in must be proved not to hold it.
+    for kind in [ElementKind::Hex8, ElementKind::Wedge6, ElementKind::Pyramid5, ElementKind::Hex20, ElementKind::Pyramid13] {
+        let bend = |[r, s, t]: [f64; 3]| [20.0 * r + 1.7 * s * t, 13.0 * s + 2.1 * r * t, 9.0 * t + 1.1 * r + 0.6 * r * s];
+        let xyz: Vec<_> = Basis::of(kind).nodes().iter().copied().map(bend).collect();
+        let base = if matches!(kind, ElementKind::Pyramid5 | ElementKind::Pyramid13) { 0.0 } else { -1.0 };
+        let on = mapped(kind, &xyz, [0.31, 0.17, base]);
+        for gap in [1e-3, 1e-5, 1e-7, 1e-9] {
+            let found = |z: f64| locate(kind, &xyz, [on[0], on[1], on[2] + z], &mut Work::new(100_000)).unwrap();
+            assert!(found(-gap).is_none() && found(gap).is_some(), "{kind:?} {gap}");
+        }
+    }
 }
