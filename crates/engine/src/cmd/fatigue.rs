@@ -104,7 +104,7 @@ fn report(s: &mut Session, p: &Value) -> Result<Value> {
     let e = evaluate(&s.model, &result, only.as_deref())?;
     let display = s.units().clone();
     let a = crate::fatigue::assessment(&s.model, &step)?;
-    Ok(summary(&s.model, &step, a, &e, &display))
+    summary(&s.model, crate::fatigue::linear_static(&result)?, a, &e, &display)
 }
 
 /// Each probed node's fatigue (`fatigue`, its stresses in SI for the probe to show) in a probe
@@ -133,7 +133,13 @@ pub(crate) fn add_to_probe(model: &fieldcraft_model::Model, r: &crate::StepResul
     }
 }
 
-fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e: &Evaluation, display: &fieldcraft_model::DisplaySystem) -> Value {
+fn summary(
+    model: &fieldcraft_model::Model,
+    r: &fieldcraft_solver::StaticResult,
+    a: &FatigueAssessment,
+    e: &Evaluation,
+    display: &fieldcraft_model::DisplaySystem,
+) -> Result<Value> {
     let assessed: Vec<(u32, &NodeFatigue)> = e.nodes.iter().filter_map(|(l, n)| n.as_ref().map(|n| (*l, n))).collect();
     let count = |f: &dyn Fn(&NodeFatigue) -> bool| assessed.iter().filter(|(_, n)| f(n)).count();
     let xyz = |label: u32| model.node(label).map(|n| shown_all(Quantity::Length, n.xyz, display));
@@ -157,10 +163,22 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
     let (infinite, failures, yielded, extrapolated) =
         (count(&|n| n.point.damage == 0.0), count(&|n| n.point.static_failure), count(&|n| n.above_yield), count(&|n| n.point.extrapolated));
     let mut warnings = e.warnings.clone();
+    let (what, change) = if e.once { ("largest damage", "grows") } else { ("shortest life", "gets shorter") };
     if in_corner {
-        let (what, change) = if e.once { ("largest damage", "grows") } else { ("shortest life", "gets shorter") };
         warnings.push(format!(
             "the {what} is read in a sharp inner corner. The exact elastic stress there is infinite, so it depends on the element size and {change} with every finer mesh: it is not the part's. Model the fillet, or leave the corner out with `set`; a weld there needs a weld method, not this one"
+        ));
+    }
+    // In a corner no mesh is fine enough, which is said above. Where nothing wears out, the safety factor is the
+    // number that is read.
+    let weakest = least_sf.and_then(|(l, _)| assessed.iter().find(|(label, _)| *label == l));
+    if let Some((l, n)) = worst.or(weakest).filter(|_| !in_corner)
+        && let Some(apart) = crate::fatigue::decided_by_the_mesh(model, r, (*l, n), worst.is_none())?
+    {
+        let what = if worst.is_some() { what } else { "least safety factor" };
+        warnings.push(format!(
+            "the {what} is read where the mesh is too coarse for it: around node {l} the elements disagree about the stress by {:.0} % of it on average. A life follows a high power of the stress, often the tenth, so it may be several times too long or too short, and infinite where it is not. Use second-order elements or smaller ones there until it stops changing (it never does at the edge of a support or under a point load)",
+            100.0 * apart
         ));
     }
     if yielded > 0 {
@@ -187,8 +205,8 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
     if e.endurance {
         fields.push(Field::FatigueSafetyFactor.id());
     }
-    json!({
-        "step": step,
+    Ok(json!({
+        "step": r.step,
         "assessment": a,
         "life_unit": if e.constant { "cycles" } else if e.once { "none" } else { "blocks" },
         "life_note": if e.constant {
@@ -209,7 +227,7 @@ fn summary(model: &fieldcraft_model::Model, step: &str, a: &FatigueAssessment, e
         "warnings": warnings,
         "units": {"stress": crate::results::unit_of(Quantity::Pressure, display), "xyz": crate::results::unit_of(Quantity::Length, display)},
         "method": "stress-life (S-N) with proportional loading: the step's nodal stress times the load factors; linear (Palmgren–Miner) damage",
-    })
+    }))
 }
 
 #[cfg(test)]
