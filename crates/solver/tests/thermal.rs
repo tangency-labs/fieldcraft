@@ -960,7 +960,11 @@ fn shells_expand_freely_and_bend_to_exact_thermal_curvature() {
                 assert!((r.rotation[i][0] - want_rx).abs() < 1e-11, "{kind:?} off={offset} rx: {:?}", r.rotation[i]);
                 assert!((r.rotation[i][1] - want_ry).abs() < 1e-11, "{kind:?} off={offset} ry: {:?}", r.rotation[i]);
             }
+            let expected_shells = if kind == ElementKind::Quad4 { 8 } else { 16 };
+            let expected_forces = if kind == ElementKind::Quad4 { 4 } else { 3 };
+            assert_eq!(r.shells.len(), expected_shells, "{kind:?} free plate shell count");
             for s in &r.shells {
+                assert_eq!(s.stress.forces.len(), expected_forces, "{kind:?} free plate forces per element");
                 assert!(s.stress.forces.iter().flatten().all(|v| v.abs() < 1e-7 * e * t * alpha * dt_mid), "{kind:?}: {:?}", s.stress.forces);
             }
             assert!(r.stress.iter().flatten().all(|v| v.abs() < 1e-7 * e * alpha * dt_mid));
@@ -978,7 +982,9 @@ fn shells_expand_freely_and_bend_to_exact_thermal_curvature() {
             let rh = solve_static(&held, None, &Limits::default()).unwrap();
             let want_n = -e * t * alpha * dt_mid / (1.0 - nu);
             let want_m = want_n * e_off - e * t * t * alpha * dt_diff / (12.0 * (1.0 - nu));
+            assert_eq!(rh.shells.len(), expected_shells, "{kind:?} clamped plate shell count");
             for s in &rh.shells {
+                assert_eq!(s.stress.forces.len(), expected_forces, "{kind:?} clamped plate forces per element");
                 for f in &s.stress.forces {
                     assert!((f[0] - want_n).abs() < 1e-8 * want_n.abs() && (f[1] - want_n).abs() < 1e-8 * want_n.abs());
                     assert!((f[3] - want_m).abs() < 1e-8 * want_m.abs() && (f[4] - want_m).abs() < 1e-8 * want_m.abs());
@@ -1048,7 +1054,9 @@ fn shells_expand_freely_and_bend_to_exact_thermal_curvature() {
         assert!((ra.displacement[i][1] - want_y).abs() < 1e-11, "node {lbl}: {:?} vs {want_y}", ra.displacement[i]);
         assert!((ra.rotation[i][2] - kappa * r_pos).abs() < 1e-11);
     }
+    assert_eq!(ra.shells.len(), n_seg, "axisymmetric shell count");
     for s in &ra.shells {
+        assert_eq!(s.stress.forces.len(), 2, "axisymmetric shell forces per element");
         assert!(s.stress.forces.iter().flatten().all(|v| v.abs() < 1e-7 * e * t * t * kappa), "{:?}", s.stress.forces);
     }
 }
@@ -1217,6 +1225,39 @@ fn warped_quad4_free_thermal_expansion_is_stress_free() {
     let r = solve_static(&m, None, &Limits::default()).unwrap();
     let clamped_stress = e * alpha * dt / (1.0 - nu);
     let max_vm = r.von_mises.iter().copied().fold(0.0_f64, f64::max);
+    let edge_ext = |a: u32, b: u32| {
+        let p0 = m.node(a).unwrap().xyz;
+        let p1 = m.node(b).unwrap().xyz;
+        let u0 = r.displacement[r.nodes.binary_search(&a).unwrap()];
+        let u1 = r.displacement[r.nodes.binary_search(&b).unwrap()];
+        let len0 = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2) + (p1[2] - p0[2]).powi(2)).sqrt();
+        let len1 =
+            (((p1[0] + u1[0]) - (p0[0] + u0[0])).powi(2) + ((p1[1] + u1[1]) - (p0[1] + u0[1])).powi(2) + ((p1[2] + u1[2]) - (p0[2] + u0[2])).powi(2))
+                .sqrt();
+        (len1 - len0) / len0
+    };
+    // Flat-projected Quad4 shells carry thermal strain purely in the mean (x, y) plane; with
+    // node warping ±h the 3D edge extension scales by 1 / (1 + h²) (plus O((αΔT)²) terms) while
+    // in-plane extension equals αΔT and stresses/reactions vanish.
+    let plane_ext = |a: u32, b: u32| {
+        let p0 = m.node(a).unwrap().xyz;
+        let p1 = m.node(b).unwrap().xyz;
+        let u0 = r.displacement[r.nodes.binary_search(&a).unwrap()];
+        let u1 = r.displacement[r.nodes.binary_search(&b).unwrap()];
+        let len0 = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2)).sqrt();
+        let len1 = (((p1[0] + u1[0]) - (p0[0] + u0[0])).powi(2) + ((p1[1] + u1[1]) - (p0[1] + u0[1])).powi(2)).sqrt();
+        (len1 - len0) / len0
+    };
+    let expected_strain = alpha * dt;
+    let expected_3d = expected_strain / (1.0 + h * h);
+    let pext12 = plane_ext(1, 2);
+    let pext14 = plane_ext(1, 4);
+    let ext12 = edge_ext(1, 2);
+    let ext14 = edge_ext(1, 4);
+    assert!((pext12 - expected_strain).abs() < 1e-6 * expected_strain, "warped quad4 in-plane edge 1-2 strain {pext12} vs {expected_strain}");
+    assert!((pext14 - expected_strain).abs() < 1e-6 * expected_strain, "warped quad4 in-plane edge 1-4 strain {pext14} vs {expected_strain}");
+    assert!((ext12 - expected_3d).abs() < 1e-4 * expected_3d, "warped quad4 3D edge 1-2 strain {ext12} vs {expected_3d}");
+    assert!((ext14 - expected_3d).abs() < 1e-4 * expected_3d, "warped quad4 3D edge 1-4 strain {ext14} vs {expected_3d}");
     assert!(max_vm < 1e-6 * clamped_stress, "warped quad4 residual von Mises {max_vm} vs clamped {clamped_stress}");
     assert!(r.reaction.iter().flatten().all(|v| v.abs() < 1e-6 * clamped_stress));
 }
