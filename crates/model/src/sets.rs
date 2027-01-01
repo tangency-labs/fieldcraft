@@ -191,7 +191,7 @@ impl Model {
 
     /// Whether solving `step` reads set `set`: a definition acting in every step refers to it,
     /// or one of the step's own boundary conditions and loads, or its procedure.
-    pub(crate) fn step_uses_set(&self, step: &crate::Step, set: &str) -> bool {
+    pub fn step_uses_set(&self, step: &crate::Step, set: &str) -> bool {
         !self.set_model_users(set).is_empty()
             || step.boundary_conditions.iter().any(|n| self.boundary_conditions.get(n).is_some_and(|b| b.target().set() == Some(set)))
             || step.loads.iter().any(|n| self.loads.get(n).is_some_and(|l| l.set() == Some(set)))
