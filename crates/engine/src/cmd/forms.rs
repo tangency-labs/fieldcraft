@@ -170,6 +170,7 @@ const ELASTIC: Field = variants(
 .def(r#"{"type": "isotropic"}"#);
 
 const HARDENING: &[(&str, &str)] = &[("isotropic", "Isotropic"), ("kinematic", "Kinematic")];
+const CONES: &[(&str, &str)] = &[("compression", "Compression"), ("extension", "Extension"), ("plane_strain", "Plane strain")];
 
 const PLASTIC: Field = variants(
     "plastic",
@@ -210,8 +211,19 @@ const PLASTIC: Field = variants(
                 range("taylor_quinney", "Taylor–Quinney", D::None, 0.0, 1.0).help("Fraction of plastic work turned into heat, 0 to 1; usually 0.9.").def("0.9"),
             ],
         ),
+        variant(
+            "drucker_prager",
+            "Drucker–Prager",
+            &[
+                above_zero("cohesion", "Cohesion", D::Stress).help("The shear strength at no pressure. Stiff clay ≈ 0.05–0.1 MPa, concrete ≈ 5–10 MPa; give sand a small one.").req(),
+                range("friction_angle", "Friction angle", D::Degree, 0.0, 90.0).help("How fast the strength rises with the pressure, below 90°. Clay ≈ 15–25°, sand ≈ 30–40°, concrete ≈ 35°.").req(),
+                range("dilation_angle", "Dilation angle", D::Degree, 0.0, 90.0).help("How much it swells as it shears, up to the friction angle. 0 keeps its volume; soils swell far less than their friction angle would give.").hint("the friction angle"),
+                num("hardening_modulus", "Hardening modulus", D::Stress).help("The rise of the cohesion with the plastic shear strain. 0 is perfectly plastic.").def("0"),
+                choice("cone", "Cone through", CONES).help("The Mohr–Coulomb strength the round cone matches: in triaxial compression, in triaxial extension, or in plane strain (with the dilation angle left empty).").def("\"compression\""),
+            ],
+        ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, or Johnson–Cook.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, or Drucker–Prager for soil, rock and concrete.");
 
 const DAMAGE: Field = variants(
     "damage",

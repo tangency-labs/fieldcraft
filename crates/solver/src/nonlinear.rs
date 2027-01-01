@@ -1607,6 +1607,13 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
                 ));
             }
         }
+        if let Some(Plastic::DruckerPrager { friction_angle, dilation_angle: Some(dilation), .. }) = &m.plastic
+            && dilation < friction_angle
+        {
+            warnings.push(format!(
+                "material `{name}`: with a dilation angle ({dilation}°) below the friction angle ({friction_angle}°) the solver uses the symmetric part of the tangent, which converges more slowly the further apart they are, and may stop short of the full load once plastic flow spreads; if it does, raise the dilation angle or the hardening, or use explicit dynamics"
+            ));
+        }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));
         }

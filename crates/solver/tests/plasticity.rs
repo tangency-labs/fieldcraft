@@ -1,7 +1,7 @@
 //! Implicit J2 plasticity in nonlinear static steps against closed forms: uniaxial tension at
 //! finite strain (Kirchhoff stress against the logarithmic strain) and at small strain in every
 //! element kind, the Bauschinger effect of linear kinematic hardening on a load path that comes
-//! back, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
+//! back, Drucker–Prager's uniaxial curve and plane strain collapse, Newton's quadratic rate with the consistent tangent, and what plastic steps refuse or
 //! stop at. Run with `--nocapture` to see the residuals.
 
 mod common;
@@ -37,8 +37,15 @@ fn cube(kind: ElementKind, formulation: Formulation, step: NonlinearStatic, p: P
     g
 }
 
+/// The step's result. Every element is plastic here, so each has points and a plastic strain at every
+/// one of them: a loop over them is never over nothing.
 fn solve(g: &Grid) -> StaticResult {
-    solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap()
+    let r = solve_nonlinear(&g.model, Some("Step"), &Limits::default()).unwrap();
+    assert!(!r.elements.is_empty());
+    for e in &r.elements {
+        assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{}: {} and {}", e.label, e.points.len(), e.plastic_strain.len());
+    }
+    r
 }
 
 /// The uniaxial stress of linear hardening at strain ε past yield: σ_y + E_t (ε − σ_y/E).
@@ -242,6 +249,112 @@ fn plastic_newton_converges_quadratically() {
             assert!(best > 1.8, "nonlinear geometry {nonlinear_geometry}: no quadratic convergence (best order {best})");
         }
     }
+}
+
+const COHESION: f64 = 10.0;
+
+fn drucker_prager(friction_angle: f64, dilation_angle: Option<f64>, hardening_modulus: f64, cone: Cone) -> Plastic {
+    Plastic::DruckerPrager { cohesion: COHESION, friction_angle, dilation_angle, hardening_modulus, cone }
+}
+
+/// A Drucker–Prager bar pressed and pulled: with q = σ and p = ∓σ/3, σ (1 ∓ a/3) = b (c + H ε_p),
+/// and of the plastic strain the axial share is 1 ∓ ā/3 and each side's ½ ± ā/3 (the upper sign in
+/// compression). The compressive yield is Mohr–Coulomb's 2c cos φ/(1 − sin φ).
+#[test]
+fn drucker_prager_follows_its_uniaxial_closed_form() {
+    let (young, nu, h, phi) = (20_000.0, 0.2, 200.0, 30.0_f64);
+    let small = NonlinearStatic { nonlinear_geometry: false, ..NonlinearStatic::default() };
+    for (dilation, kind, formulation) in
+        [(None, ElementKind::Hex8, full()), (Some(0.0), ElementKind::Hex20, reduced()), (Some(10.0), ElementKind::Tet10, full())]
+    {
+        for sign in [-1.0, 1.0] {
+            let strain = 0.01;
+            let plastic = drucker_prager(phi, dilation, h, Cone::Compression);
+            let mut g = cube(kind, formulation, small.clone(), plastic.clone(), sign * strain);
+            g.model.replace_material("Mat", Material { elastic: Some(iso(young, nu)), plastic: Some(plastic), ..Material::default() }).unwrap();
+            let (a, b) = Cone::Compression.constants(phi);
+            let (swell, _) = Cone::Compression.constants(dilation.unwrap_or(phi));
+            // σ = (b c + b H ε_p)/k and strain = σ/E + ε_p share.
+            let (k, share) = (1.0 + sign * a / 3.0, 1.0 + sign * swell / 3.0);
+            let ep = (strain * young * k - b * COHESION) / (b * h + young * share * k);
+            let sigma = (b * COHESION + b * h * ep) / k;
+            let sideways = sign * (-nu * sigma / young) + ep * (swell / 3.0 - sign * 0.5);
+            let r = solve(&g);
+            // The zip below stops at the shorter list: the sizes are checked first, so missing output fails.
+            assert!(!r.elements.is_empty());
+            for e in &r.elements {
+                assert!(!e.points.is_empty() && e.points.len() == e.plastic_strain.len(), "{kind:?}: {} points", e.points.len());
+                for (p, got) in e.points.iter().zip(&e.plastic_strain) {
+                    assert!((p.stress[0] / (sign * sigma) - 1.0).abs() < 1e-5, "{kind:?} {dilation:?}: {} vs {sigma}", p.stress[0]);
+                    assert!((got / ep - 1.0).abs() < 1e-5, "{got} vs {ep}");
+                    assert!((p.strain[1] - sideways).abs() < 1e-5 * strain, "{} vs {sideways}", p.strain[1]);
+                }
+            }
+            if sign < 0.0 {
+                let mohr = 2.0 * COHESION * phi.to_radians().cos() / (1.0 - phi.to_radians().sin());
+                assert!((b * COHESION / k / mohr - 1.0).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+/// A perfectly plastic block pressed between frictionless plates in plane strain. Its collapse has
+/// no elastic strain rate, so with associated flow the plane strain cone gives Mohr–Coulomb's
+/// 2c cos φ/(1 − sin φ) (E. A. de Souza Neto, D. Perić, D. R. J. Owen, *Computational Methods for
+/// Plasticity*, Wiley 2008, §6.4.4). Flow without dilation keeps the plane's stress midway between
+/// the other two, q = √3/2 σ and p = −σ/2, and it gives way at σ = b c/(√3/2 − a/2).
+#[test]
+fn drucker_prager_collapses_in_plane_strain_at_mohr_coulombs_load() {
+    let phi = 30.0_f64;
+    let (a, b) = Cone::PlaneStrain.constants(phi);
+    let mohr = 2.0 * COHESION * phi.to_radians().cos() / (1.0 - phi.to_radians().sin());
+    let isochoric = b * COHESION / (0.75_f64.sqrt() - 0.5 * a);
+    for (dilation, want) in [(None, mohr), (Some(0.0), isochoric)] {
+        let mut step = NonlinearStatic { nonlinear_geometry: false, initial_increment: 0.05, max_increment: 0.05, ..NonlinearStatic::default() };
+        step.tolerances.force = 1e-8;
+        step.tolerances.displacement = 1e-8;
+        let mut g = grid([1, 1, 1], ElementKind::Hex8, |x| x);
+        g.define(iso(20_000.0, 0.2), None, full(), Procedure::NonlinearStatic(step));
+        let plastic = drucker_prager(phi, dilation, 0.0, Cone::PlaneStrain);
+        g.model.replace_material("Mat", Material { elastic: Some(iso(20_000.0, 0.2)), plastic: Some(plastic), ..Material::default() }).unwrap();
+        g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
+        g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
+        g.symmetry("planes", Symmetry::Z, |_| true);
+        g.node_set("y1", |x| near(x[1], 1.0));
+        g.bc("press", BoundaryCondition::Displacement { target: Target::Set("y1".into()), values: [None, Some(-0.03), None, None, None, None] });
+        for p in &solve(&g).elements[0].points {
+            assert!((p.stress[1] / -want - 1.0).abs() < 1e-4, "{dilation:?}: {} vs {want}", p.stress[1]);
+        }
+    }
+}
+
+/// A cantilever of a cohesive material bent into plastic flow at finite strain: hybrid elements are
+/// refused, and with less dilation than friction the solver says that it takes the symmetric part of
+/// the tangent.
+#[test]
+fn drucker_prager_bends_at_finite_strain_and_refuses_hybrid_elements() {
+    let bar = |formulation: Formulation, dilation: Option<f64>, deflection: f64| {
+        let mut g = grid([8, 1, 2], ElementKind::Hex20, |q| [10.0 * q[0], q[1], q[2]]);
+        g.define(iso(20_000.0, 0.2), None, formulation, Procedure::NonlinearStatic(NonlinearStatic::default()));
+        let plastic = drucker_prager(25.0, dilation, 500.0, Cone::Compression);
+        g.model.replace_material("Mat", Material { elastic: Some(iso(20_000.0, 0.2)), plastic: Some(plastic), ..Material::default() }).unwrap();
+        g.fixed("root", |q| near(q[0], 0.0));
+        g.node_set("tip", |q| near(q[0], 1.0));
+        g.bc(
+            "push",
+            BoundaryCondition::Displacement { target: Target::Set("tip".into()), values: [None, None, Some(-deflection), None, None, None] },
+        );
+        g
+    };
+    for (dilation, deflection, least) in [(None, 0.2, 1e-3), (Some(15.0), 0.1, 1e-4)] {
+        let r = solve(&bar(full(), dilation, deflection));
+        assert!(r.elements.iter().flat_map(|e| &e.plastic_strain).any(|p| *p > least), "plastic");
+        assert_eq!(r.warnings.iter().any(|w| w.contains("symmetric part")), dilation.is_some(), "{:?}", r.warnings);
+        let h = r.nonlinear.unwrap();
+        eprintln!("{dilation:?}: {} increments, {} iterations", h.increments.len(), h.iterations);
+    }
+    let err = solve_nonlinear(&bar(hybrid(), None, 0.2).model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(err.contains("hybrid") && err.contains("Drucker–Prager"), "{err}");
 }
 
 /// What a static step cannot take is refused by name; a material that softens faster than it
