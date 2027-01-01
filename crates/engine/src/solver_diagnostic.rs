@@ -27,6 +27,7 @@ pub(crate) fn is_solve(id: &str) -> bool {
             | "solve.cavity"
             | "solve.driven"
             | "solve.magnetostatic"
+            | "solve.guided_waves"
             | "solve.buckle"
             | "solve.explicit"
             | "solve.implicit_dynamic"

@@ -4409,6 +4409,28 @@ pub const SOLVE_HISTORY: &[Field] = &[
         .help("Nonlinear static steps: the sets whose mean displacement and reaction sum to give per frame; the boundary-condition sets when none."),
     int("node", "Node", 1, 4_294_967_295).help("Nonlinear static steps: a node whose displacement to give per frame."),
 ];
+/// A layer of the plate a guided wave runs in.
+const GUIDED_LAYER: &[Field] = &[
+    reference("material", "Material", C::Material).help("The layer's material: an elasticity and a density.").req(),
+    above_zero("thickness", "Thickness", D::Length).help("The layer's thickness.").req(),
+    num("angle", "Angle", D::Degree).help("From the plate's x axis to the material's axis 1, about the plate's normal.").def("0"),
+];
+pub const SOLVE_GUIDED_WAVES: &[Field] = &[
+    rows_up_to("layers", "Layers", GUIDED_LAYER, fieldcraft_solver::guided::MAX_LAYERS)
+        .help("The plate's layers, from the bottom face to the top one, perfectly bonded.")
+        .req()
+        .non_empty(),
+    above_zero("max_frequency", "Highest frequency", D::Hertz).help("The curves run up to this frequency.").req(),
+    num("direction", "Wave direction", D::Degree).help("From the plate's x axis to the direction the wave travels in.").def("0"),
+    above_zero("frequency", "List waves at", D::Hertz).help("Also list every wave at this frequency; none when empty."),
+    int("points", "Wavenumber steps", 2, fieldcraft_solver::guided::MAX_POINTS as i64)
+        .help("Even steps of the wavenumber along the curves.")
+        .hint("50"),
+    int("branches", "Most branches", 1, fieldcraft_solver::guided::MAX_BRANCHES as i64)
+        .help("The branches of the lowest cut-off frequencies to list.")
+        .hint("20"),
+    THREADS,
+];
 const OMEGA: Field = above("", "Angular frequency", D::None, 0.0, std::f64::consts::PI).help("Radians per lattice step, above 0 and at most π.");
 pub const OUTLET_REFLECTION: &[Field] = &[
     above("sigma", "Relaxation σ", D::None, 0.0, 1.0)
