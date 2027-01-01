@@ -111,8 +111,8 @@ pub use loads::{
     centrifugal_acceleration, step_temperatures,
 };
 pub use materials::{
-    Damage, Directional, Elastic, Electromagnetic, Erosion, Fatigue, Fluid, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE, Material,
-    PhaseChange, Plastic, SnCurve, SnPoint, Strength, Thermal,
+    Damage, Directional, Elastic, Electromagnetic, Erosion, Fatigue, Fluid, FracturePoint, Hardening, HardeningPoint, Hyperelastic, MAX_RELATIVE,
+    Material, PhaseChange, Plastic, RateDependence, SnCurve, SnPoint, Strength, Thermal,
 };
 pub use mesh::{
     Element, ElementEdge, ElementFace, ElementKind, MIN_NORMALIZED_JACOBIAN, Node, admissible_jacobian, check_coordinates, normalized_jacobian,

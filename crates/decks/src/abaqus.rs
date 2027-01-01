@@ -189,7 +189,8 @@
 //! `HARDENING=JOHNSON COOK` (A, B, n, m, melting and transition temperature, the transition
 //! temperature being the model's room temperature) with `*RATE DEPENDENT, TYPE=JOHNSON COOK`
 //! (C, ε̇₀) when C is not zero, and adiabatic heating as `*SPECIFIC HEAT` and
-//! `*INELASTIC HEAT FRACTION`. Damage and erosion are failure models of Abaqus/Explicit, and this
+//! `*INELASTIC HEAT FRACTION`. A rate dependence is `*RATE DEPENDENT, TYPE=POWER LAW` (D, n); with
+//! kinematic hardening it is reported. Damage and erosion are failure models of Abaqus/Explicit, and this
 //! writer writes Abaqus/Standard procedures: they are reported, not written.
 //!
 //! Node order: the model stores elements in Abaqus order, so connectivity passes through, except
@@ -580,6 +581,11 @@ fn check_expressible(model: &Model) -> Result<()> {
             bad.insert(format!(
                 "material `{name}`: damage and erosion (Abaqus/Explicit failure models; this writer writes Abaqus/Standard procedures so far)"
             ));
+        }
+        if m.rate_dependence.is_some()
+            && matches!(m.plastic, Some(Plastic::Bilinear { hardening: Hardening::Kinematic, hardening_modulus, .. }) if hardening_modulus != 0.0)
+        {
+            bad.insert(format!("material `{name}`: a rate dependence with kinematic hardening (Abaqus's kinematic hardening is rate-independent)"));
         }
     }
     bad.extend(crate::thermal_items(model));
@@ -1479,6 +1485,10 @@ impl Deck {
             if let Some(p) = &m.plastic {
                 self.plastic(p)?;
             }
+            if let Some(r) = &m.rate_dependence {
+                self.line("*RATE DEPENDENT, TYPE=POWER LAW");
+                self.numbers_line("", &[r.reference_strain_rate, r.exponent])?;
+            }
         }
         Ok(())
     }
@@ -2070,6 +2080,8 @@ impl Deck {
                         }
                         let nlgeom = if n.nonlinear_geometry { "YES" } else { "NO" };
                         self.line(&format!("*STEP, NAME={}, NLGEOM={nlgeom}, INC={}", step.name, n.max_increments));
+                        // Abaqus applies rate-dependent yield in a static step by default: switch it off where the solve ignores it.
+                        let rate = model.materials().values().any(|m| m.rate_dependence.is_some());
                         if let Some(arc) = &n.arc_length {
                             // Riks: initial arc, period, minimum and maximum arcs, the load
                             // proportionality factor and the displacement that end the step.
@@ -2079,7 +2091,7 @@ impl Deck {
                                     what: format!("step `{}`: a spherical arc-length constraint", step.name),
                                 });
                             }
-                            self.line("*STATIC, RIKS");
+                            self.line(if rate { "*STATIC, RIKS, RATE DEPENDENCE=OFF" } else { "*STATIC, RIKS" });
                             self.numbers_line("", &[n.initial_increment, 1.0, n.min_increment, n.max_increment, arc.max_load_factor])?;
                             if let Some(l) = &arc.displacement_limit {
                                 self.out.pop();
@@ -2088,7 +2100,7 @@ impl Deck {
                                 self.out.push('\n');
                             }
                         } else {
-                            self.line("*STATIC");
+                            self.line(if rate { "*STATIC, RATE DEPENDENCE=OFF" } else { "*STATIC" });
                             self.numbers_line("", &[n.initial_increment, 1.0, n.min_increment, n.max_increment])?;
                         }
                         if n.line_search {
@@ -2098,7 +2110,8 @@ impl Deck {
                         self.comment("iterations and convergence: Abaqus's own controls (its residual norms differ from FieldCraft's)");
                     } else {
                         self.line(&format!("*STEP, NAME={}, NLGEOM=NO", step.name));
-                        self.line("*STATIC");
+                        let rate = model.materials().values().any(|m| m.rate_dependence.is_some());
+                        self.line(if rate { "*STATIC, RATE DEPENDENCE=OFF" } else { "*STATIC" });
                         self.line("1.0, 1.0");
                     }
                     self.step_boundaries(model, r, &base_bcs, &step.boundary_conditions)?;

@@ -188,7 +188,7 @@ definition_commands!(
     Material,
     "material",
     "Material",
-    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
+    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "rate_dependence": {…} (see model.material.rate_dependence), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
     super::forms::MATERIAL,
     super::forms::MATERIAL_DELETE,
     add_material,
@@ -314,10 +314,25 @@ pub const MATERIAL_SPECIFIC_VOLUME: CommandSpec = CommandSpec {
     },
 };
 
+pub const MATERIAL_RATE_DEPENDENCE: CommandSpec = CommandSpec {
+    id: "model.material.rate_dependence",
+    label: "Rate Dependence",
+    params: r#"{"name": "Steel", "rate_dependence": {"reference_strain_rate": 40.4, "exponent": 5} | null} — how the yield stress of a bilinear or tabulated metal rises with the plastic strain rate in explicit dynamics (null removes it): by the factor 1 + (rate/D)^(1/n) (Cowper–Symonds, Perzyna), D the `reference_strain_rate` that doubles it and n the `exponent` (1 to 100). The hardening curve is then the one of a slow test. Static steps leave it out with a warning; Johnson–Cook plasticity has its own rate term"#,
+    form: Some(super::forms::MATERIAL_RATE_DEPENDENCE),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Material],
+    run: |s: &mut Session, p: &Value| {
+        change_material(s, p, |m, p| {
+            m.rate_dependence = req(p, "rate_dependence")?;
+            Ok(())
+        })
+    },
+};
+
 pub const MATERIAL_DAMAGE: CommandSpec = CommandSpec {
     id: "model.material.damage",
     label: "Damage",
-    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it); a failed element is eroded in explicit dynamics"#,
+    params: r#"{"name": "Steel", "damage": {"type": "johnson_cook", "d1": 0.05, "d2": 3.44, "d3": -2.12, "d4": 0.002, "d5": 0.61} | {"type": "lemaitre", "strength": 2, "exponent"?: 1, "threshold"?: 0, "critical": 0.3} | {"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}, {"triaxiality": 0.33, "strain": 0.3}], "cutoff"?: -0.33} | null, "erosion": {"plastic_strain": 1.0} | null} — damage to failure and element erosion of a plastic material (each key optional; null removes it): Johnson–Cook's fracture strain; a `fracture_table` of 1 to 64 fracture strains against the triaxiality (mean over von Mises stress, rising), straight between the points and constant beyond them, with no damage at or below the `cutoff`; or Lemaitre's ductile damage, which takes its share of the stiffness and the strength as it grows: past the plastic strain `threshold` by (Y/S)^s per plastic strain, Y the elastic energy release rate, S the `strength` (a stress) and s the `exponent`, until the metal breaks at `critical`; a failed element is eroded in explicit dynamics"#,
     form: Some(super::forms::MATERIAL_DAMAGE),
     kind: CommandKind::Model,
     requires: &[Requirement::Material],
@@ -1708,6 +1723,24 @@ pub(crate) mod tests {
         assert!(m.damage.is_some() && m.erosion.is_some());
         s.execute("model.material.damage", &json!({"name": "Steel", "erosion": null})).unwrap();
         assert!(s.model.material("Steel").unwrap().erosion.is_none() && s.model.material("Steel").unwrap().damage.is_some());
+        // Lemaitre's strength is in the units typed.
+        let ductile = json!({"type": "lemaitre", "strength": 2, "threshold": 0.05, "critical": 0.3});
+        s.execute("model.material.damage", &json!({"name": "Steel", "damage": ductile})).unwrap();
+        let read = s.model.material("Steel").unwrap().damage.clone();
+        let Some(fieldcraft_model::Damage::Lemaitre { strength, exponent, threshold, critical }) = read else { panic!("{read:?}") };
+        assert!((strength / 2e6 - 1.0).abs() < 1e-12 && (exponent, threshold, critical) == (1.0, 0.05, 0.3), "{read:?}");
+        let hollow = json!({"type": "lemaitre", "strength": 2, "critical": 1});
+        assert!(s.execute("model.material.damage", &json!({"name": "Steel", "damage": hollow})).is_err());
+        let table =
+            json!({"type": "fracture_table", "points": [{"triaxiality": 0, "strain": 0.5}, {"triaxiality": 0.33, "strain": 0.3}], "cutoff": -0.33});
+        s.execute("model.material.damage", &json!({"name": "Steel", "damage": table})).unwrap();
+        let read = s.model.material("Steel").unwrap().damage.clone();
+        assert!(matches!(&read, Some(fieldcraft_model::Damage::FractureTable { points, cutoff: Some(_) }) if points.len() == 2), "{read:?}");
+        for points in [json!([]), json!([{"triaxiality": 0, "strain": 0}]), json!([{"triaxiality": 0, "strain": 1}, {"triaxiality": 0, "strain": 1}])]
+        {
+            let bad = json!({"type": "fracture_table", "points": points});
+            assert!(s.execute("model.material.damage", &json!({"name": "Steel", "damage": bad})).is_err());
+        }
         // Removing plasticity under damage is refused.
         assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": null})).is_err());
         for bad in
@@ -1716,6 +1749,29 @@ pub(crate) mod tests {
             assert!(s.execute("model.material.plasticity", &bad).is_err(), "{bad}");
         }
         assert!(s.execute("model.material.damage", &json!({"name": "Steel"})).is_err());
+    }
+
+    #[test]
+    fn a_rate_dependence_is_stored_checked_and_removed() {
+        let mut s = Session::default();
+        defined_bar(&mut s);
+        let rate = json!({"name": "Steel", "rate_dependence": {"reference_strain_rate": 40.4, "exponent": 5}});
+        assert!(s.execute("model.material.rate_dependence", &rate).is_err(), "it needs plasticity");
+        let bilinear = json!({"type": "bilinear", "yield_stress": 250, "hardening_modulus": 1000});
+        s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": bilinear})).unwrap();
+        s.execute("model.material.rate_dependence", &rate).unwrap();
+        let r = s.model.material("Steel").unwrap().rate_dependence.unwrap();
+        assert!((r.reference_strain_rate / 40.4 - 1.0).abs() < 1e-12 && r.exponent == 5.0, "{r:?}");
+        let before = s.model.clone();
+        for bad in [json!({"reference_strain_rate": 0, "exponent": 5}), json!({"reference_strain_rate": 40, "exponent": 0.5}), json!({"exponent": 5})]
+        {
+            assert!(s.execute("model.material.rate_dependence", &json!({"name": "Steel", "rate_dependence": bad})).is_err(), "{bad}");
+        }
+        // The curve cannot go while the rate dependence is there.
+        assert!(s.execute("model.material.plasticity", &json!({"name": "Steel", "plastic": null})).is_err());
+        assert_eq!(s.model, before);
+        s.execute("model.material.rate_dependence", &json!({"name": "Steel", "rate_dependence": null})).unwrap();
+        assert!(s.model.material("Steel").unwrap().rate_dependence.is_none());
     }
 
     /// The model crate's constructed polypropylene-like set (realistic unfilled-PP densities),
