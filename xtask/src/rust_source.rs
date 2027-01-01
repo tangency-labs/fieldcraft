@@ -156,7 +156,8 @@ impl Scan<'_> {
         }
     }
 
-    /// Macro bodies are tokens to syn: literals are read there, and so is `.name(…)`.
+    /// Macro bodies are tokens to syn: literals are read there, and so are `.name(…)` and
+    /// `f64::name` / `f32::name` paths.
     fn tokens(&mut self, tokens: &TokenStream) {
         let trees: Vec<TokenTree> = tokens.clone().into_iter().collect();
         for (i, tree) in trees.iter().enumerate() {
@@ -170,6 +171,20 @@ impl Scan<'_> {
                     let name = name.to_string();
                     if after_dot && called && FLOAT_METHODS.contains(&name.as_str()) {
                         self.calls.push((tree.span().start().line, name));
+                        continue;
+                    }
+                    let colon_before = i.checked_sub(2).is_some_and(|j| {
+                        matches!(
+                            (trees.get(j), trees.get(j + 1)),
+                            (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) if a.as_char() == ':' && b.as_char() == ':'
+                        )
+                    });
+                    if colon_before
+                        && FLOAT_METHODS.contains(&name.as_str())
+                        && let Some(TokenTree::Ident(ty)) = i.checked_sub(3).and_then(|j| trees.get(j))
+                        && (*ty == "f64" || *ty == "f32")
+                    {
+                        self.calls.push((tree.span().start().line, format!("{ty}::{name}")));
                     }
                 }
                 TokenTree::Punct(_) => {}
@@ -339,9 +354,9 @@ mod tests {
     #[test]
     fn float_method_calls_in_code_macros_and_paths() {
         let code = "fn f(x: f64, n: usize) -> f64 {\n    let a = x.exp() + x.sqrt() + f64::sin(x) + x.powi(2);\n    let v: Vec<f64> = [x].iter().copied().map(f64::cos).collect();\n    \
-                    println!(\"{}\", x.ln());\n    let n = n.pow(2);\n    a + v[0]\n}\n";
+                    println!(\"{}\", x.ln());\n    let w = vec![f64::powi(x, 2), f32::powi(1.0, 2) as f64];\n    let n = n.pow(2);\n    a + v[0] + w[0]\n}\n";
         let (source, _) = scan("a/src/lib.rs", code);
         let names: Vec<(usize, &str)> = source.calls.iter().map(|(l, n)| (*l, n.as_str())).collect();
-        assert_eq!(names, vec![(2, "exp"), (2, "f64::sin"), (2, "powi"), (3, "f64::cos"), (4, "ln")]);
+        assert_eq!(names, vec![(2, "exp"), (2, "f64::sin"), (2, "powi"), (3, "f64::cos"), (4, "ln"), (5, "f64::powi"), (5, "f32::powi")]);
     }
 }
