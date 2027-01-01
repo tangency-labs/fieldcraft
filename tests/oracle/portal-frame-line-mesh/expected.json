@@ -1,0 +1,20 @@
+{
+ "title": "Portal frame with fixed bases, sketch meshed by mesh.line.generate",
+ "kind": "theory",
+ "source": "Slope-deflection for a portal frame with fixed bases and a flexible beam, equal columns and beam, derived in README.md; the method: A. Kassimali, Structural Analysis, 5th ed., Cengage 2015, \u00a715.5 (Analysis of Frames with Sidesway), p. 625",
+ "quantities": [
+  {
+   "id": "sway",
+   "quantity": "sideways displacement of the top-left joint along the load, u_x at (0, 2000, 0) mm",
+   "measure": {
+    "from": "sway",
+    "pointer": "/nodes/0/displacement/0"
+   },
+   "value": 1.785714,
+   "tolerance": {
+    "relative": 0.01
+   },
+   "reason": "the closed form 5 H h\u00b3/(84 EI) for h = L = 2000 mm, from slope-deflection with the beam's own stiffness (Euler\u2013Bernoulli; shear and axial terms are below 0.1 % here); a rigid beam would give H h\u00b3/(24 EI) = 1.25 mm, 30 % less, so the beam's flexibility is what is checked"
+  }
+ ]
+}
