@@ -16,7 +16,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const HEX_OCTREE: CommandSpec = CommandSpec {
     id: "mesh.hex.octree",
     label: "Octree Hex Mesh",
-    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both, as in mesh.hex.generate; default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit; a mesh whose planned grids hold more elements is refused before anything is meshed, with the estimate per body), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure) and `poor_elements`, the elements still under a scaled Jacobian of 0.1 after the rebuilds, which `warnings` tells of per body (how many, the worst and where, and what to try); with several bodies, `interfaces` (each pair of touching faces: merged where their element faces match node for node, else apart or not conforming, as mesh.hex.generate reports them) and `warnings` (per pair of bodies whose touching faces do not match, so the mesh is cracked there: each body's grid is its own)"#,
+    params: r#"{"body": "Body1" or "bodies": ["Body1", "Body2"] (not both, as in mesh.hex.generate; default: every body of the open design; an imported surface, named as a body or by its index as "surface", is refused: triangles without a B-rep are never volume-meshed), "size": 2.0 (element size in the interior, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal), "tolerance": 0.05 (chordal tolerance of the tessellation, a length; default 1e-3 of the diagonal), "max_depth": 4 (the most refinement levels below the size, each a third, 0..=5; the levels the part's thinnest wall, narrowest face and smallest local size (mesh.size.set) need are found before meshing, and a part that needs more levels or more than max_elements cells fails at once, naming them), "max_elements": 2000000 (1..=10000000; default the session limit; a mesh whose planned grids hold more elements is refused before anything is meshed, with the estimate per body), "attempts": 4 (builds, refining where one failed, 1..=8), "max_sweeps": 300 (optimiser sweeps, 0..=10000), and the boundary options of mesh.tet.generate ("weld", "weld_distance", "feature_angle")} — replaces the meshes of the bodies it meshes (as mesh.tet.generate; other bodies keep theirs) with an unstructured all-hex8 mesh of any part: an adaptive 3-refinement grid (root cells at `size`, refined where the size controls ask for smaller elements) with conforming transition templates, a core inside the part, two boundary layers that capture every B-rep face boundary and sharp edge, and untangling. Every element is proven valid; boundary element faces are tagged with their B-rep faces (named as in geometry.bodies; by index when a face has no name), so sets by geometry resolve. Reports per body the elements, quality, volume and grid statistics (root cell size, levels, the thinnest wall and narrowest face, cells per level after refinement and after closure) and `poor_elements`, the elements still under a scaled Jacobian of 0.1 after the rebuilds, which `warnings` tells of per body (how many, the worst and where, and what to try), as it tells of a mesh whose volume differs from the part's by more than 2 %; with several bodies, `interfaces` (each pair of touching faces: merged where their element faces match node for node, else apart or not conforming, as mesh.hex.generate reports them) and `warnings` (per pair of bodies whose touching faces do not match, so the mesh is cracked there: each body's grid is its own)"#,
     form: Some(super::forms::HEX_OCTREE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -179,6 +179,20 @@ fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(poor) = &r.poor {
             warnings.push(format!("body `{}`: {}", b.name, crate::units::mesh_text(s, poor)));
         }
+        // A mesh whose volume is off the part's: its boundary stands off the part's surface,
+        // where a rebuild moved it (#1488), and every result on it is for another shape.
+        // A design body is measured itself: coarse facets hold less than it does, while the mesh's
+        // nodes lie on its exact faces.
+        let part = s.design.as_ref().and_then(|d| d.body(&b.name)).map(|shape| shape.measure()).transpose()?.map_or(r.surface_volume, |m| m.volume);
+        let off = (r.volume - part) / part;
+        if off.is_finite() && off.abs() > OFF_PART {
+            warnings.push(format!(
+                "body `{}`: the mesh's volume is {:.1} % {} than the part's: its boundary stands off the part's surface (#1488); mesh at a smaller size, or with Tet or Structured Hex, and compare",
+                b.name,
+                100.0 * off.abs(),
+                if off > 0.0 { "more" } else { "less" }
+            ));
+        }
     }
     // Each body has its own grid, so touching bodies rarely meet node for node: they are joined
     // where they do, and the rest is listed and warned of, as the structured hex mesher does.
@@ -219,6 +233,10 @@ fn hex_octree(s: &mut Session, p: &Value) -> Result<Value> {
     s.model = model;
     Ok(cleared.report(s, reply))
 }
+
+/// The share a mesh's volume may differ from the part's before it is said: a coarse mesh of a curved
+/// part cuts its chords by about a percent (a random study of 100 parts: 0.03 to 1.7 %).
+const OFF_PART: f64 = 0.02;
 
 /// A measure that may be infinite (no wall, no bounded face) as JSON: `null` when it is.
 fn finite(x: f64) -> Value {
@@ -438,5 +456,40 @@ mod tests {
         assert_eq!(found(0.019, None), 1);
         assert_eq!(found(0.05, None), 0);
         assert_eq!(found(0.019, Some(0.005)), 0);
+    }
+
+    /// A box with rounded upright edges meshed at 10.71 mm comes out 3.8 % larger than the part
+    /// (boundary nodes up to 4 mm outside it): said; at 6 mm it is within 0.2 % and nothing is said
+    /// (#1488, found by the random meshing study).
+    #[test]
+    fn a_mesh_off_the_part_s_volume_is_said() {
+        let rounded = json!([
+            {"command": "solid.box", "params": {"body_name": "P", "corner": [0, 0, 0], "length": 70, "width": 37, "height": 30.5}},
+            {"command": "solid.fillet", "params": {"edges": [[0, 0, 15.25], [70, 0, 15.25], [70, 37, 15.25], [0, 37, 15.25]], "radius": 4}}
+        ]);
+        let said = |size: f64| {
+            let (_d, mut s) = super::super::datum::tests::scripted(rounded.clone());
+            let r = s.execute("mesh.hex.octree", &json!({"size": size})).unwrap();
+            let b = &r["bodies"][0];
+            let off = (b["volume"].as_f64().unwrap() - b["surface_volume"].as_f64().unwrap()) / b["surface_volume"].as_f64().unwrap();
+            (off, r["warnings"].to_string().contains("the mesh's volume is"))
+        };
+        let (off, warned) = said(10.71);
+        assert!(off > 0.02 && warned, "{off}");
+        let (off, warned) = said(6.0);
+        assert!(off.abs() < 0.02 && !warned, "{off}");
+    }
+
+    /// A ball triangulated coarsely: its facets hold several per cent less than the ball, the mesh's
+    /// nodes lie on the exact sphere. That mesh is not off the part, and nothing is said.
+    #[test]
+    fn a_coarse_tessellation_is_not_taken_for_the_part_s_volume() {
+        let ball = json!([{"command": "solid.sphere", "params": {"body_name": "P", "center": [0, 0, 0], "radius": 10}}]);
+        let (_d, mut s) = super::super::datum::tests::scripted(ball);
+        let r = s.execute("mesh.hex.octree", &json!({"size": 2, "tolerance": 1})).unwrap();
+        let b = &r["bodies"][0];
+        let (v, facets) = (b["volume"].as_f64().unwrap(), b["surface_volume"].as_f64().unwrap());
+        assert!(v > 1.02 * facets, "{v} {facets}");
+        assert!(!r["warnings"].to_string().contains("the mesh's volume is"), "{v} {facets} {}", r["warnings"]);
     }
 }
