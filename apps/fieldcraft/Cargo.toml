@@ -31,6 +31,8 @@ fieldcraft-update = { workspace = true }
 rfd = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard", "wayland", "x11"] }
 egui = { workspace = true }
+# The window's place on the monitors (src/window_place.rs); the version in the workspace patch.
+winit = { version = "0.30", default-features = false }
 serde_json = { workspace = true }
 log = { workspace = true }
 # Usage analytics (docs/privacy.md): an HTTPS POST with rustls on ring, checked against the
