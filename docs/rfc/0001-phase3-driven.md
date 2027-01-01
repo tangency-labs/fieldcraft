@@ -76,6 +76,8 @@ exists:
 
 - the port's faces lie in one plane normal to a coordinate axis, and their bounding rectangle
   has their area (a rectangle, not an L or a circle);
+- no conductor meets the faces inside that rectangle: a thin strip or a septum leaves their area
+  whole but gives them another mode, and is refused;
 - the medium behind every port face is the same (εᵣ, μᵣ);
 - the mode is TE₁₀: E along the short side, e = √(2/(ab)) sin(π u / a), u across the broad
   side a from its edge (Pozar eq. 3.79 with eq. 3.84);

@@ -325,6 +325,31 @@ fn the_retained_s_matrices_are_bounded() {
     assert!(refused.contains("S-matrices"), "{refused}");
 }
 
+/// A thin conductor inside a port's rectangle leaves its area whole, but the mode is not TE₁₀:
+/// one strip (a stripline), two (a coupled one) and a septum between the broad sides, each of a
+/// perfect conductor and of a lossy one.
+#[test]
+fn a_rectangular_port_with_a_conductor_inside_is_refused() {
+    // Each conductor by the corners of its extent, in parts of the guide's sides.
+    let strip = |from: f64, to: f64| [[from, 0.5, 0.0], [to, 0.5, 1.0]];
+    let septum = [[0.5, 0.0, 0.0], [0.5, 1.0, 1.0]];
+    for (cells, conductors) in [([4, 2, 2], vec![strip(0.25, 0.75)]), ([5, 2, 2], vec![strip(0.2, 0.4), strip(0.6, 0.8)]), ([2, 1, 2], vec![septum])]
+    {
+        for wall in [pec(), metal(POOR_METAL)] {
+            let mut g = guide(cells, 1, vacuum, wall, (F, F, 1));
+            let mut walls = g.model.set("walls").unwrap().faces.clone();
+            for [lo, hi] in &conductors {
+                let inside = g.faces_where(|p| (0..3).all(|k| p[k] >= lo[k] - TOLERANCE && p[k] <= hi[k] + TOLERANCE));
+                assert!(!inside.is_empty());
+                walls.extend(inside);
+            }
+            g.model.replace_set("walls", Set { faces: walls, ..Set::default() }).unwrap();
+            let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
+            assert!(refused.contains("`port1`") && refused.contains("a conductor meets its faces inside"), "{refused}");
+        }
+    }
+}
+
 #[test]
 fn ports_that_do_not_fit_are_refused() {
     // The same number twice.
