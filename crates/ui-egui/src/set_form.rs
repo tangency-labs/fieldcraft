@@ -439,6 +439,7 @@ fn picked_bodies(app: &ModelApp) -> Vec<String> {
             Item::Element(e) => Some(*e),
             Item::Face(f) => Some(f.element),
             Item::Edge(e) => Some(e.element),
+            Item::BeamEnd(e) => Some(e.element),
             Item::Geometry(_) | Item::Node(_) => None,
         };
         let body = match item {

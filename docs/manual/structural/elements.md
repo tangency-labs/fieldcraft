@@ -465,7 +465,7 @@ z = x × y (its `height` direction).
   pinned to keeps a rotation nothing resists: it is held at zero, which changes nothing else, and a moment put on it is
   refused; where the node has a rotary inertia or a dashpot of its own it turns freely in the dynamic steps that use it
   (an implicit dynamic step refuses the dashpot without an inertia).
-  In the window, Interactions › Connectors › Beam Ends picks the half of a beam nearest its end; released ends
+  In the window, Materials › Sections › Beam Ends picks the half of a beam nearest its end; released ends
   are drawn with a hinge beside the joint. In linear static, frequency, harmonic and implicit dynamic steps;
   explicit steps refuse released ends. Meshing the beams' curves again carries them over.
 

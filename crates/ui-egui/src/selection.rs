@@ -21,10 +21,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fieldcraft_model::{ElementEdge, ElementFace, Entity, GeometryRef, Model, Set, check_name};
-use fieldcraft_render::pick::{DepthMap, Projector, segment_distance};
+use fieldcraft_engine::cmd::{BeamEnd, BeamMembers};
+use fieldcraft_model::{ElementEdge, ElementFace, ElementKind, Entity, GeometryRef, Model, Set, check_name};
+use fieldcraft_render::pick::{DepthMap, Projector, first_hit_of, segment_distance};
 use fieldcraft_render::section::{CapTri, Plane, clip_segment, clip_triangle};
-use fieldcraft_render::{DisplayMesh, Rgb, Scene, SceneLine, ScenePoint, SceneTri, Vec3};
+use fieldcraft_render::{DisplayLine, DisplayMesh, Rgb, Scene, SceneLine, ScenePoint, SceneTri, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -39,6 +40,8 @@ const EDGE_RADIUS: f64 = 6.0;
 const VISIBILITY_CHECKS: usize = 16;
 /// Width of a highlighted edge and size of a highlighted node (points).
 pub(crate) const EDGE_WIDTH: f64 = 4.0;
+/// The width a marked half of a beam is drawn at: over the beam's own line, plainly wider.
+const BEAM_HALF_WIDTH: f64 = 7.0;
 const NODE_SIZE: f64 = 9.0;
 /// Width of the outline around highlighted faces (points).
 const OUTLINE_WIDTH: f64 = 2.5;
@@ -68,6 +71,9 @@ pub enum Filter {
     ElementFaces,
     Elements,
     ElementEdges,
+    /// Beam ends, by the half of the beam under the pointer: what the Beam Ends form picks, not
+    /// one of the kinds the pickers list ([`Filter::ALL`]).
+    BeamEnds,
 }
 
 impl Filter {
@@ -87,6 +93,7 @@ impl Filter {
             Filter::ElementFaces => "Element faces",
             Filter::Elements => "Elements",
             Filter::ElementEdges => "Element edges",
+            Filter::BeamEnds => "Beam ends",
         }
     }
 
@@ -112,6 +119,7 @@ impl Filter {
             Item::Element(_) => Filter::Elements,
             Item::Face(_) => Filter::ElementFaces,
             Item::Edge(_) => Filter::ElementEdges,
+            Item::BeamEnd(_) => Filter::BeamEnds,
         }
     }
 
@@ -130,7 +138,7 @@ impl Filter {
             Filter::Vertices => Filter::Nodes,
             Filter::Elements => Filter::Bodies,
             Filter::ElementFaces => Filter::Faces,
-            Filter::ElementEdges => Filter::Edges,
+            Filter::ElementEdges | Filter::BeamEnds => Filter::Edges,
             Filter::Nodes => Filter::Vertices,
         }
     }
@@ -144,6 +152,8 @@ pub enum Item {
     Element(u32),
     Face(ElementFace),
     Edge(ElementEdge),
+    /// The end of a beam, shown as the half of the beam it is the end of.
+    BeamEnd(BeamEnd),
 }
 
 impl Item {
@@ -155,11 +165,12 @@ impl Item {
             Item::Element(e) => format!("element {e}"),
             Item::Face(f) => format!("element {} face {}", f.element, f.face),
             Item::Edge(e) => format!("element {} edge {}", e.element, e.edge),
+            Item::BeamEnd(e) => format!("end {} of beam element {}", e.end + 1, e.element),
         }
     }
 
     /// The item as JSON: a geometry reference (`{"body", "face"}`), `{"node"}`, `{"element"}` or
-    /// `{"element", "face"}`.
+    /// `{"element", "face"}`; a beam's end is `{"element", "end"}`, 1 at the element's first node and 2 at its second.
     pub fn to_json(&self) -> Value {
         match self {
             Item::Geometry(g) => json!(g),
@@ -167,6 +178,7 @@ impl Item {
             Item::Element(e) => json!({"element": e}),
             Item::Face(f) => json!(f),
             Item::Edge(e) => json!(e),
+            Item::BeamEnd(e) => json!({"element": e.element, "end": e.end + 1}),
         }
     }
 }
@@ -269,6 +281,8 @@ impl Selection {
                 Item::Element(e) => set.elements.push(*e),
                 Item::Face(f) => set.faces.push(*f),
                 Item::Edge(e) => set.edges.push(*e),
+                // No member of a set.
+                Item::BeamEnd(_) => {}
             }
         }
         // A set's JSON form leaves out its empty lists.
@@ -285,6 +299,7 @@ impl Selection {
                 Item::Element(_) => "element",
                 Item::Face(_) => "element face",
                 Item::Edge(_) => "element edge",
+                Item::BeamEnd(_) => "beam end",
             };
             *counts.entry(kind).or_default() += 1;
         }
@@ -391,6 +406,8 @@ pub struct Index {
     /// Per drawn element edge ([`edge_key`]), the element edges of the shown elements on those
     /// corners, by element label: each is a name of the one edge.
     edge_owners: BTreeMap<(u32, u32), Vec<ElementEdge>>,
+    /// The model's two-node beams as members, whose ends are picked by halves.
+    members: BeamMembers,
 }
 
 /// An edge's key, whichever way round its corner nodes come.
@@ -445,7 +462,7 @@ impl Index {
         let vertices = c.nodes().iter().filter(|(_, t)| dimension(**t) == Some(0)).map(|(n, t)| (*n, *t)).collect();
         let keys: BTreeSet<(u32, u32)> = display.edges.iter().map(|e| edge_key(e.corners[0], e.corners[1])).collect();
         let edge_owners = element_edges(model, hidden, &keys);
-        Index { face_tag, region_tag, line_tag, edge_tag, vertices, edge_owners }
+        Index { face_tag, region_tag, line_tag, edge_tag, vertices, edge_owners, members: BeamMembers::new(model) }
     }
 }
 
@@ -774,6 +791,44 @@ impl Picker<'_> {
         })
     }
 
+    /// The drawn beam under pixel `at` and the point on its axis there: the first drawn section
+    /// the ray hits, else the axis nearest `at`.
+    fn beam_at(&self, proj: &Projector, at: [f64; 2]) -> Option<(&DisplayLine, Vec3)> {
+        if !self.elements {
+            return None;
+        }
+        let (o, d) = proj.ray(at[0], at[1]);
+        let sections = self.display.beam_tris.iter().enumerate().flat_map(|(i, t)| self.clip_tri(t.p).into_iter().map(move |p| (i, p)));
+        if let Some(h) = first_hit_of(o, d, sections)
+            && self.surface(o, d).is_none_or(|s| h.t <= s.t() + self.slack())
+            && let Some(t) = self.display.beam_tris.get(h.index)
+            && let Some(l) = self.display.lines.iter().find(|l| l.element == t.element)
+        {
+            return Some((l, o + d * h.t));
+        }
+        let near = self.display.lines.iter().enumerate().filter(|(_, l)| l.kind == ElementKind::Beam2).filter_map(|(i, l)| {
+            let (distance, p) = self.segment_candidate(proj, at, l.a, l.b)?;
+            Some((i, distance, p))
+        });
+        let near: Vec<(usize, f64, Vec3)> = near.collect();
+        let i = self.nearest_visible(proj, near.clone(), EDGE_RADIUS)?;
+        Some((self.display.lines.get(i)?, near.iter().find(|n| n.0 == i)?.2))
+    }
+
+    /// The part of the drawn beam `l` between the shares `from` and `to` of its length from its
+    /// first node.
+    fn beam_part(l: &DisplayLine, [from, to]: [f64; 2]) -> (Vec3, Vec3) {
+        (l.a + (l.b - l.a) * from, l.a + (l.b - l.a) * to)
+    }
+
+    /// The pieces of the triangle `t` of the drawn section of beam `l` between the shares `share` of its length.
+    fn section_part(l: &DisplayLine, share: [f64; 2], t: [Vec3; 3]) -> Vec<[Vec3; 3]> {
+        let (a, b) = Self::beam_part(l, share);
+        // Cut across the beam where the part stops.
+        let (Some(start), Some(stop)) = (Plane::new(a, a - b), Plane::new(b, b - a)) else { return Vec::new() };
+        clip_triangle(&start, t).into_iter().flat_map(|p| clip_triangle(&stop, p)).filter(has_area).collect()
+    }
+
     /// What is under pixel `at` with `filter`.
     pub fn pick(&self, proj: &Projector, at: [f64; 2], filter: Filter) -> Option<Item> {
         if !(at[0].is_finite() && at[1].is_finite()) {
@@ -813,6 +868,12 @@ impl Picker<'_> {
                 });
                 let e = self.display.edges.get(self.nearest_visible(proj, near.collect(), EDGE_RADIUS)?)?;
                 self.lowest_owner(e.corners).map(Item::Edge)
+            }
+            Filter::BeamEnds => {
+                let (l, p) = self.beam_at(proj, at)?;
+                let along = l.b - l.a;
+                let t = (p - l.a).dot(along) / along.dot(along);
+                self.index.members.nearest_end(l.element, if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 }).map(Item::BeamEnd)
             }
             Filter::Nodes => {
                 let near = self.display.nodes.iter().enumerate().filter_map(|(i, n)| Some((i, screen(n.p)?, n.p))).collect();
@@ -872,7 +933,10 @@ impl Picker<'_> {
         }
         let (x0, x1, y0, y1) = (rect[0].min(rect[2]), rect[0].max(rect[2]), rect[1].min(rect[3]), rect[1].max(rect[3]));
         let inside = |p: Vec3| proj.screen(p).is_some_and(|s| (x0..=x1).contains(&s[0]) && (y0..=y1).contains(&s[1]));
-        let depth = if through { None } else { DepthMap::new(proj, self.drawn()) };
+        // The half of a beam is seen by its drawn section, which also hides the beams behind it.
+        let sections: Vec<_> = self.display.beam_tris.iter().filter(|_| self.elements && filter == Filter::BeamEnds).collect();
+        let drawn_sections = sections.iter().flat_map(|t| self.clip_tri(t.p));
+        let depth = if through { None } else { DepthMap::new(proj, self.drawn().chain(drawn_sections)) };
         if !through && depth.is_none() {
             return Vec::new();
         }
@@ -928,6 +992,28 @@ impl Picker<'_> {
                 for e in &self.display.edges {
                     if let (Some(edge), Some((a, b))) = (self.lowest_owner(e.corners), self.clip(e.p[0], e.p[1])) {
                         piece(Item::Edge(edge), &[a, b], (a + b) * 0.5);
+                    }
+                }
+            }
+            Filter::BeamEnds => {
+                // The half of a beam an end is shown as, all inside.
+                let ends = self.index.members.members.iter().filter_map(|m| BeamMembers::ends(m)).flatten();
+                let lines: BTreeMap<u32, &DisplayLine> = self.display.lines.iter().filter(|_| self.elements).map(|l| (l.element, l)).collect();
+                let mut around: BTreeMap<u32, Vec<[Vec3; 3]>> = BTreeMap::new();
+                for t in &sections {
+                    around.entry(t.element).or_default().push(t.p);
+                }
+                for end in ends {
+                    for (element, share) in self.index.members.half(end) {
+                        let Some(line) = lines.get(&element) else { continue };
+                        let (a, b) = Self::beam_part(line, share);
+                        let Some((a, b)) = self.clip(a, b) else { continue };
+                        // Its axis is inside its section: a piece of that is what can be seen, or the line of a beam
+                        // without one.
+                        let part = around.get(&element).into_iter().flatten().flat_map(|t| Self::section_part(line, share, *t));
+                        let centres: Vec<Vec3> = part.flat_map(|p| self.clip_tri(p)).map(|p| tri_centre(&p)).collect();
+                        let centre = centres.iter().find(|c| seen(**c)).or(centres.first()).copied().unwrap_or((a + b) * 0.5);
+                        piece(Item::BeamEnd(end), &[a, b], centre);
                     }
                 }
             }
@@ -1051,6 +1137,13 @@ impl Picker<'_> {
                 if m.elements.contains(&l.element) || on(*tag) {
                     s.lines.push(SceneLine { a: l.a, b: l.b, color, width: EDGE_WIDTH });
                 }
+                for share in m.beam_halves.get(&l.element).into_iter().flatten() {
+                    let (a, b) = Self::beam_part(l, *share);
+                    s.lines.push(SceneLine { a, b, color, width: BEAM_HALF_WIDTH });
+                }
+            }
+            if !m.beam_halves.is_empty() {
+                self.mark_sections(m, color, s);
             }
         }
         if self.geometry && !m.refs.is_empty() {
@@ -1125,6 +1218,20 @@ impl Picker<'_> {
     }
 }
 
+impl Picker<'_> {
+    /// The drawn sections of the beams, over the halves `m` marks.
+    fn mark_sections(&self, m: &Marks, color: Rgb, s: &mut Scene) {
+        let lines: BTreeMap<u32, &DisplayLine> =
+            self.display.lines.iter().filter(|l| m.beam_halves.contains_key(&l.element)).map(|l| (l.element, l)).collect();
+        for t in &self.display.beam_tris {
+            let (Some(l), Some(shares)) = (lines.get(&t.element), m.beam_halves.get(&t.element)) else { continue };
+            for share in shares {
+                s.tris.extend(Self::section_part(l, *share, t.p).into_iter().map(|p| SceneTri::flat(p, t.normal, color)));
+            }
+        }
+    }
+}
+
 /// The outline of the triangles `s.tris[first..]`: their sides no other of them shares, drawn as
 /// lines so a highlight reads at a glance.
 fn outline(s: &mut Scene, first: usize, color: Rgb) {
@@ -1163,6 +1270,8 @@ struct Marks {
     faces: BTreeSet<ElementFace>,
     /// Element edges, by their corner nodes ([`edge_key`]).
     element_edges: BTreeSet<(u32, u32)>,
+    /// Halves of beams: per element, the shares of its length between which it is marked.
+    beam_halves: BTreeMap<u32, Vec<[f64; 2]>>,
 }
 
 impl Marks {
@@ -1204,6 +1313,11 @@ impl Marks {
                         m.element_edges.insert(edge_key(a, b));
                     }
                 }
+                Item::BeamEnd(end) => {
+                    for (element, share) in p.index.members.half(*end) {
+                        m.beam_halves.entry(element).or_default().push(share);
+                    }
+                }
             }
         }
         if !m.bodies.is_empty() {
@@ -1215,7 +1329,12 @@ impl Marks {
     }
 
     fn is_empty(&self) -> bool {
-        self.refs.is_empty() && self.nodes.is_empty() && self.elements.is_empty() && self.faces.is_empty() && self.element_edges.is_empty()
+        self.refs.is_empty()
+            && self.nodes.is_empty()
+            && self.elements.is_empty()
+            && self.faces.is_empty()
+            && self.element_edges.is_empty()
+            && self.beam_halves.is_empty()
     }
 }
 
@@ -1257,6 +1376,8 @@ pub enum Target {
     /// `target` once it has one), an edge as an extrusion's `direction` or a revolution's
     /// `axis`, all on one `body`; picked bodies alone as `bodies`.
     HexMethod,
+    /// The selected beam ends, as `ends: [{element, end}]`.
+    BeamEnds,
 }
 
 /// Where command `id`'s form takes the selection, if it does. `params` (the form's current
@@ -1268,6 +1389,7 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "model.reference_point.create" | "model.reference_point.edit" => Some(Target::Position),
         "geometry.datum.point" | "geometry.datum.point.edit" => Some(Target::DatumPoint),
         "mesh.cells" => Some(Target::Bodies),
+        "model.beam.ends" if params.get("set").and_then(Value::as_str).is_none_or(str::is_empty) => Some(Target::BeamEnds),
         "geometry.midsurface" => Some(Target::Body),
         "mesh.surface.check" if params.get("surface").is_none_or(Value::is_null) => Some(Target::Body),
         "geometry.faces.merge" => Some(Target::Faces),
@@ -1347,6 +1469,7 @@ impl SizeRegion {
 pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filter> {
     match (target(id, params), id) {
         (Some(Target::Edges), _) => return Some(Filter::Edges),
+        (Some(Target::BeamEnds), _) => return Some(Filter::BeamEnds),
         (Some(Target::ExtrudeFaces | Target::Face), _)
         | (Some(Target::Faces), "mesh.seed.face" | "mesh.size.set" | "geometry.faces.merge" | "model.fluid_region.boundary") => {
             return Some(Filter::Faces);
@@ -1376,6 +1499,10 @@ pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filte
 /// faces or bodies they name. Empty for a set target (a set is not a pick) and for anything that
 /// does not read as geometry.
 pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
+    if target == Target::BeamEnds {
+        let held = params.get("ends").and_then(Value::as_array).into_iter().flatten();
+        return held.filter_map(beam_end).take(MAX_SELECTION).map(Item::BeamEnd).collect();
+    }
     let geometry = match target {
         Target::Edges => params.get("edges").cloned(),
         Target::Faces => params.get("faces").cloned(),
@@ -1588,6 +1715,25 @@ pub fn with_edges(params: &Value, selection: &Selection) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+/// A beam's end from its JSON, `{element, end}` with `end` 1 or 2.
+fn beam_end(v: &Value) -> Option<BeamEnd> {
+    let element = u32::try_from(v.get("element")?.as_u64()?).ok()?;
+    let end = v.get("end")?.as_u64().filter(|e| (1..=2).contains(e))?;
+    Some(BeamEnd { element, end: usize::from(end == 2) })
+}
+
+/// `params` with the selected beam ends as `ends` (replacing any it had); `None` when none is
+/// selected.
+pub fn with_beam_ends(params: &Value, selection: &Selection) -> Option<Value> {
+    let ends: Vec<Value> = selection.items().iter().filter(|i| matches!(i, Item::BeamEnd(_))).map(Item::to_json).collect();
+    if ends.is_empty() {
+        return None;
+    }
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    out.insert("ends".into(), Value::Array(ends));
+    Some(Value::Object(out))
+}
+
 /// The selected geometry faces as `(body, face)` name pairs.
 pub fn geometry_face_refs(selection: &Selection) -> impl Iterator<Item = (&str, &str)> {
     selection.items().iter().filter_map(|i| match i {
@@ -1696,7 +1842,8 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
         Target::Set => {
             out.insert("set".into(), json!(set));
         }
-        Target::Members
+        Target::BeamEnds
+        | Target::Members
         | Target::Edges
         | Target::Position
         | Target::DatumPoint
@@ -2207,6 +2354,104 @@ pub(crate) mod tests {
 
     /// A1-11: a name field's Pick takes the one selected face, edge or vertex (of the form's body
     /// when it names one), with its body; none, or two of that kind, fill nothing.
+    /// The Beam Ends form picks a beam by halves (#2352): the half under the pointer is the one highlighted, on the
+    /// beam's line and on its drawn section, and its end is what the form takes.
+    #[test]
+    fn a_beam_end_is_picked_and_shown_as_the_half_of_its_beam() {
+        use fieldcraft_model::{BeamProfile, Elastic, Formulation, Material, Section, SectionKind};
+        // A member of three elements along x, 0 to 6, the middle one longer and pointing back.
+        let mut m = Model::default();
+        for (l, x) in [(1, 0.0), (2, 1.0), (3, 5.0), (4, 6.0)] {
+            m.set_node(l, [x, 0.0, 0.0]).unwrap();
+        }
+        for (l, nodes) in [(1, [1, 2]), (2, [3, 2]), (3, [3, 4])] {
+            m.set_element(l, ElementKind::Beam2, nodes.to_vec()).unwrap();
+        }
+        m.add_set("beams", Set { elements: vec![1, 2, 3], ..Set::default() }).unwrap();
+        m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        for section in [false, true] {
+            if section {
+                let profile = BeamProfile::I { height: 0.6, width: 0.4, web: 0.05, flange: 0.05 };
+                let kind = SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] };
+                let formulation = Formulation::default();
+                m.add_section("I", Section { set: "beams".into(), material: "Steel".into(), kind, formulation, reference_point: None }).unwrap();
+            }
+            let s = Scene3::new(m.clone());
+            assert_eq!(s.display.beam_tris.is_empty(), !section);
+            let p = s.picker();
+            let mut cam = Camera::default();
+            cam.set_view(StandardView::Front);
+            cam.fit(&s.display.bounds);
+            let proj = Projector::new(&cam, 400.0, 300.0, s.display.bounds.diagonal());
+            let at = |x: f64| p.pick(&proj, pixel(&proj, Vec3::new(x, 0.0, 0.0)), Filter::BeamEnds);
+            let (first, last) = (Item::BeamEnd(BeamEnd { element: 1, end: 0 }), Item::BeamEnd(BeamEnd { element: 3, end: 1 }));
+            for x in [0.1, 1.5, 2.8] {
+                assert_eq!(at(x), Some(first.clone()), "at {x}");
+                assert_eq!(at(6.0 - x), Some(last.clone()), "at {}", 6.0 - x);
+            }
+            assert_eq!(p.pick(&proj, [2.0, 2.0], Filter::BeamEnds), None);
+            // The highlight stops at the middle of the member.
+            for (end, from, to) in [(&first, 0.0, 3.0), (&last, 3.0, 6.0)] {
+                let o = p.hover(end, Rgb(1, 2, 3), true);
+                let xs: Vec<f64> = o.lines.iter().flat_map(|l| [l.a.x, l.b.x]).chain(o.tris.iter().flat_map(|t| t.p.map(|p| p.x))).collect();
+                let (lo, hi) = xs.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(*x), hi.max(*x)));
+                assert!((lo - from).abs() < 1e-9 && (hi - to).abs() < 1e-9, "{lo} to {hi}, not {from} to {to}");
+                assert_eq!(o.tris.is_empty(), !section);
+            }
+            let all = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::BeamEnds, true);
+            assert_eq!(all, [first.clone(), last.clone()]);
+            let left = p.pick_box(&proj, [0.0, 0.0, pixel(&proj, Vec3::new(4.0, 0.0, 0.0))[0], 300.0], Filter::BeamEnds, true);
+            assert_eq!(left, std::slice::from_ref(&first));
+            // Into the form, and back from it.
+            let mut sel = Selection::default();
+            sel.apply(all, Mode::Replace);
+            assert_eq!(sel.summary(), "2 beam ends");
+            assert_eq!(sel.params(), json!({}), "no members of a set");
+            let form = with_beam_ends(&json!({"release": "pinned"}), &sel).unwrap();
+            assert_eq!(form, json!({"release": "pinned", "ends": [{"element": 1, "end": 1}, {"element": 3, "end": 2}]}));
+            assert_eq!(form_picks(Target::BeamEnds, &form), [first, last]);
+        }
+        assert_eq!(target("model.beam.ends", &json!({})), Some(Target::BeamEnds));
+        assert_eq!(form_filter("model.beam.ends", &json!({}), None), Some(Filter::BeamEnds));
+        assert_eq!(target("model.beam.ends", &json!({"set": "beams"})), None);
+        let hostile = json!({"ends": [{"element": -1, "end": 1}, {"element": 1, "end": 7}, {"element": 1}, 5]});
+        assert_eq!(form_picks(Target::BeamEnds, &hostile), []);
+        assert!(!Filter::ALL.contains(&Filter::BeamEnds), "only its form offers it");
+    }
+
+    /// A box takes the ends of the beams that are seen: a beam behind another's section is not, unless it takes through.
+    #[test]
+    fn a_box_leaves_the_ends_of_hidden_beams() {
+        use fieldcraft_model::{BeamProfile, Elastic, Formulation, Material, Section, SectionKind};
+        let mut m = Model::default();
+        // Three beams along x, one behind the other in the front view, a small one between two large ones.
+        for (l, y) in [(1, -2.0), (2, 0.0), (3, 2.0)] {
+            m.set_node(2 * l, [0.0, y, 0.0]).unwrap();
+            m.set_node(2 * l + 1, [6.0, y, 0.0]).unwrap();
+            m.set_element(l, ElementKind::Beam2, vec![2 * l, 2 * l + 1]).unwrap();
+        }
+        m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Material::default() }).unwrap();
+        for (name, elements, size) in [("outer", vec![1, 3], 1.0), ("inner", vec![2], 0.4)] {
+            m.add_set(name, Set { elements, ..Set::default() }).unwrap();
+            let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: size, height: size }, orientation: [0.0, 1.0, 0.0] };
+            let formulation = Formulation::default();
+            m.add_section(name, Section { set: name.into(), material: "Steel".into(), kind, formulation, reference_point: None }).unwrap();
+        }
+        let s = Scene3::new(m);
+        let p = s.picker();
+        let mut cam = Camera::default();
+        cam.set_view(StandardView::Front);
+        cam.fit(&s.display.bounds);
+        let proj = Projector::new(&cam, 400.0, 300.0, s.display.bounds.diagonal());
+        let taken = |through: bool| -> Vec<u32> {
+            let ends = p.pick_box(&proj, [0.0, 0.0, 400.0, 300.0], Filter::BeamEnds, through);
+            ends.iter().filter_map(|i| if let Item::BeamEnd(e) = i { Some(e.element) } else { None }).collect()
+        };
+        assert_eq!(taken(true), [1, 1, 2, 2, 3, 3]);
+        let seen = taken(false);
+        assert!(seen == [1, 1] || seen == [3, 3], "only the one in front: {seen:?}");
+    }
+
     #[test]
     fn a_pick_takes_the_one_selected_entity_of_its_kind() {
         let geo = |body: &str, entity: Entity| Item::Geometry(GeometryRef { body: body.into(), entity });

@@ -11,6 +11,9 @@ use solidcraft_ui_kit as kit;
 
 use crate::selection::{SizeRegion, Target};
 
+/// The command that sets how the ends of beams are joined.
+pub(crate) const BEAM_ENDS: &str = "model.beam.ends";
+
 /// Whether command `id`'s form takes a division by count or size (the edge seeds).
 pub(crate) fn divides(id: &str) -> bool {
     matches!(id, "mesh.seed.edge" | "mesh.seed.face")
@@ -27,6 +30,7 @@ pub(crate) fn by_size(ui: &egui::Ui, form: Id, fields: &'static [Field], params:
 pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Value>) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = match target {
         Some(Target::Edges) => vec!["edges"],
+        Some(Target::BeamEnds) => vec!["ends"],
         Some(Target::Faces) => vec!["faces"],
         Some(Target::Bodies) => vec!["bodies"],
         Some(Target::Body) => vec!["body"],
@@ -53,7 +57,26 @@ pub(crate) fn hidden(id: &str, target: Option<Target>, params: &Map<String, Valu
     if divides(id) {
         out.push("constraint");
     }
+    if id == BEAM_ENDS && target.is_none() {
+        out.push("ends");
+    }
+    // What is let go is chosen for a custom end only.
+    if id == BEAM_ENDS && params.get("release").and_then(Value::as_str) != Some("custom") {
+        out.push("free");
+    }
     out
+}
+
+/// Take out of `params` what [`hidden`] hides because a choice above it leaves no use for it: the
+/// forces a custom beam end frees, once it is fixed or pinned again, and the picked ends once a set is named. Returns whether it changed.
+pub(crate) fn drop_unused(id: &str, params: &mut Map<String, Value>) -> bool {
+    if id != BEAM_ENDS {
+        return false;
+    }
+    let free = params.get("release").and_then(Value::as_str) != Some("custom") && params.remove("free").is_some();
+    // A set is chosen in place of the picks.
+    let ends = params.get("set").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) && params.remove("ends").is_some();
+    free || ends
 }
 
 /// Draw the Tet meshing mode and the selected local size region without a redundant checkbox.
@@ -210,6 +233,12 @@ pub(crate) fn waits(id: &str, target: Option<Target>, params: &Map<String, Value
         }
         ("geometry.face.split", _) if empty("face") => Some("Click the face to split in the view."),
         ("geometry.face.absorb", Some(Target::Face)) if empty("face") => Some("Click the face to absorb in the view, or choose From check."),
+        (BEAM_ENDS, Some(Target::BeamEnds)) if empty("ends") => {
+            Some("Click the half of a beam nearest the end in the view (Shift-click adds more), or choose a set.")
+        }
+        (BEAM_ENDS, _) if params.get("release").and_then(Value::as_str) == Some("custom") && empty("free") => {
+            Some("Choose the forces and moments that are free.")
+        }
         (_, Some(Target::Set)) if empty("set") => Some("Click the region in the view, or choose a set."),
         (_, Some(Target::TargetSet)) if params.get("target").is_none_or(Value::is_null) => Some("Click the region in the view, or choose a target."),
         _ => None,
@@ -292,6 +321,24 @@ mod tests {
         assert_eq!(picked_at(&at), GeometryRef::face("Plate", "F3:top").ok());
         assert!(hidden("geometry.datum.point", Some(Target::DatumPoint), &at).contains(&"by"));
         assert_eq!(picked_at(&p(json!({"by": {"type": "coordinates", "point": [0, 0, 0]}}))), None);
+    }
+
+    /// The Beam Ends form draws its picks as a box, waits for them, and shows the free directions of a custom end only.
+    #[test]
+    fn beam_ends_wait_for_a_pick_and_free_directions_only_when_custom() {
+        let p = |v: Value| v.as_object().cloned().unwrap_or_default();
+        let (id, target) = (BEAM_ENDS, Some(Target::BeamEnds));
+        assert_eq!(hidden(id, target, &p(json!({"release": "pinned"}))), ["ends", "free"]);
+        assert_eq!(hidden(id, target, &p(json!({"release": "custom"}))), ["ends"]);
+        assert!(waits(id, target, &p(json!({"release": "pinned"})), false).is_some_and(|w| w.contains("half of a beam")));
+        let ends = json!([{"element": 1, "end": 1}]);
+        assert_eq!(waits(id, target, &p(json!({"release": "pinned", "ends": ends})), false), None);
+        assert!(waits(id, target, &p(json!({"release": "custom", "ends": ends, "free": []})), false).is_some());
+        let mut set = p(json!({"release": "fixed", "set": "Braces", "ends": ends}));
+        assert!(drop_unused(id, &mut set) && set == p(json!({"release": "fixed", "set": "Braces"})));
+        assert_eq!((waits(id, None, &set, false), hidden(id, None, &set)), (None, vec!["ends", "free"]));
+        let mut back = p(json!({"release": "pinned", "ends": ends, "free": ["N"]}));
+        assert!(drop_unused(id, &mut back) && back == p(json!({"release": "pinned", "ends": ends})) && !drop_unused(id, &mut back));
     }
 
     #[test]

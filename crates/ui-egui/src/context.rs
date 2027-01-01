@@ -559,6 +559,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         target,
         Some(
             selection::Target::Edges
+                | selection::Target::BeamEnds
                 | selection::Target::Faces
                 | selection::Target::Bodies
                 | selection::Target::ExtrudeFaces
@@ -796,6 +797,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                     if out.browse.is_some() {
                         browse = true;
                     }
+                    rows_changed |= crate::pick_form::drop_unused(spec_id, &mut obj);
                     if out.changed || rows_changed {
                         // A load's region stays when its type moves the set between target and `set`.
                         let old = serde_json::from_str(&d.text).unwrap_or(Value::Null);

@@ -89,7 +89,7 @@ after an edit.
 `ui.select` on the viewport takes, in this order:
 
 - `filter`: what a pick selects: `faces`, `edges`, `vertices`, `bodies` (geometry), `nodes`,
-  `element_faces`, `elements` (the mesh). The selection bar at the top of the viewport shows it.
+  `element_faces`, `elements` (the mesh), or `beam_ends` (the half of a beam nearest its end, for the Beam Ends form). The selection bar at the top of the viewport shows it.
 - `box_mode`: `true` or `false` turns box selection on or off (a left drag draws the box).
 - `on_geometry`: Select on geometry: `bodies`, `faces`, `edges` or `vertices` makes a click or
   a box with a mesh `filter` pick that geometry and select the mesh on it of the filter's kind
