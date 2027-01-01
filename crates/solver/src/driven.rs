@@ -53,10 +53,11 @@
 //!
 //! **Ports in this step.** The faces of a port lie in one plane normal to a coordinate axis,
 //! fill the rectangle of their extent or a ring between two conductors, and have one medium
-//! behind them. The geometric tests take the solver's [`TOLERANCE`] relative to the port's size:
-//! a node off the plane by δ tilts the mode's field, and so its projection c_p, by δ / size, and
-//! a sum of face areas carries the rounding of each, far below it for any face count a factor can
-//! hold; a face missing from the rectangle changes the area by its own share, far above it.
+//! behind them and no conductor inside the rectangle or between the rims. The geometric tests
+//! take the solver's [`TOLERANCE`] relative to the port's size: a node off the plane by δ tilts
+//! the mode's field, and so its projection c_p, by δ / size, and a sum of face areas carries the
+//! rounding of each, far below it for any face count a factor can hold; a face missing from the
+//! rectangle changes the area by its own share, far above it.
 //!
 //! **One mode.** The condition holds TE₁₀ alone. Above the next mode's cutoff (TE₂₀ at
 //! k_c = 2π/a, TE₀₁ at π/b when b > a/2) a second mode would carry power through the port
@@ -567,7 +568,14 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
         let mode = Mode::Tem(crate::tem::solve(&triangles, &ring, degree, limits)?);
         return Port { number, faces, width: eu.max(ev), height: eu.min(ev), mode, nu, eps, behind }.finite(name);
     }
-    rectangle(name, &triangles, area, (lo, hi), [u, v], "nor a ring between two conductors (rectangular and two-conductor ports only, for now)")?;
+    let edges =
+        rectangle(name, &triangles, area, (lo, hi), [u, v], "nor a ring between two conductors (rectangular and two-conductor ports only, for now)")?;
+    // A strip, a septum or another thin conductor leaves the faces whole, but not their mode TE₁₀.
+    if edges.iter().any(|(nodes, (count, _))| *count == 2 && system.conductor_edge(nodes)) {
+        return Err(Error::NotSupported(format!(
+            "port `{name}`: a conductor meets its faces inside their rectangle, so its mode is not a rectangular guide's TE₁₀ (an empty rectangle only, for now)"
+        )));
+    }
     if (eu - ev).abs() <= TOLERANCE * size {
         return Err(Error::NotSupported(format!(
             "port `{name}`: a square port's TE₁₀ and TE₀₁ have one cutoff, and a single-mode port cannot tell them apart"
