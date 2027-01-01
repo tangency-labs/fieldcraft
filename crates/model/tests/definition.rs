@@ -1173,6 +1173,150 @@ fn a_current_density_needs_elements_and_a_magnetic_potential_drives_the_field() 
     assert!(text.iter().all(|t| !t.contains("field is zero")), "{text:?}");
 }
 
+#[test]
+fn a_beam_on_one_shell_node_is_warned_about() {
+    // Two quad4 shells along X, and a beam from the middle node of their free edge.
+    let build = |beams: &[[u32; 2]]| {
+        let mut m = Model::default();
+        for (label, xyz) in [
+            (1, [0.0, 0.0, 0.0]),
+            (2, [1.0, 0.0, 0.0]),
+            (3, [0.0, 1.0, 0.0]),
+            (4, [1.0, 1.0, 0.0]),
+            (5, [0.0, 2.0, 0.0]),
+            (6, [1.0, 2.0, 0.0]),
+            (7, [2.0, 1.0, 0.0]),
+            (8, [1.0, 1.0, 1.0]),
+            (9, [2.0, 0.0, 0.5]),
+            (10, [1.0, 2.0, 1.0]),
+        ] {
+            m.set_node(label, xyz).unwrap();
+        }
+        m.set_element(1, ElementKind::Quad4, vec![1, 2, 4, 3]).unwrap();
+        m.set_element(2, ElementKind::Quad4, vec![3, 4, 6, 5]).unwrap();
+        for (i, n) in beams.iter().enumerate() {
+            m.set_element(10 + i as u32, ElementKind::Beam2, n.to_vec()).unwrap();
+        }
+        m
+    };
+    let warned = |m: &Model| m.check().iter().map(ToString::to_string).find(|t| t.contains("beams meet the shells at a single node"));
+    // In the shells' plane, and rising from it at a low angle.
+    for beam in [[4, 7], [9, 4]] {
+        let text = warned(&build(&[beam])).unwrap();
+        assert!(text.contains("in 1 place(s) (node 4)"), "{text}");
+    }
+    let text = warned(&build(&[[4, 7], [9, 2]])).unwrap();
+    assert!(text.contains("in 2 place(s) (node 2 first)"), "{text}");
+    // Standing on them: only a twist needs what is missing.
+    assert_eq!(warned(&build(&[[8, 4]])), None);
+    // On the edge where another shell stands on them, whose bending holds the joint.
+    let mut m = build(&[[4, 7]]);
+    m.set_element(3, ElementKind::Quad4, vec![4, 6, 10, 8]).unwrap();
+    assert_eq!(warned(&m), None);
+    // Run on along the shells' edge, or apart from them.
+    assert_eq!(warned(&build(&[[4, 7], [2, 4]])), None);
+    assert_eq!(warned(&build(&[[7, 8]])), None);
+    assert_eq!(warned(&build(&[])), None);
+    // Held with the rest of the edge by a coupling.
+    let mut m = build(&[[4, 7]]);
+    m.add_set("edge", Set { nodes: vec![2, 4, 6], ..Set::default() }).unwrap();
+    m.add_reference_point("J", ReferencePoint { xyz: [1.0, 1.0, 0.0], label: 0 }).unwrap();
+    m.add_coupling("J", Coupling { reference_point: "J".into(), set: "edge".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() }).unwrap();
+    assert_eq!(warned(&m), None);
+    // A coupling that leaves the rotations free, only spreads a force, or has no other node does not hold the joint.
+    let edge = vec![2, 4, 6];
+    for (kind, dofs, nodes) in [
+        (CouplingKind::Kinematic, Dofs::from_bits(0b111), edge.clone()),
+        (CouplingKind::Distributing, Dofs::all(), edge),
+        (CouplingKind::Kinematic, Dofs::all(), vec![4]),
+    ] {
+        let mut m = build(&[[4, 7]]);
+        m.add_set("edge", Set { nodes, ..Set::default() }).unwrap();
+        m.add_reference_point("J", ReferencePoint { xyz: [1.0, 1.0, 0.0], label: 0 }).unwrap();
+        m.add_coupling("J", Coupling { reference_point: "J".into(), set: "edge".into(), kind, dofs }).unwrap();
+        assert!(warned(&m).is_some(), "{kind:?}");
+    }
+    // A rigid connector to the next shell node or to ground holds it; one to the beam's other end or a hinge does not.
+    for (kind, second, said) in [
+        (ConnectorKind::Rigid, Some(2), false),
+        (ConnectorKind::Rigid, None, false),
+        (ConnectorKind::Rigid, Some(7), true),
+        (ConnectorKind::Hinge, Some(2), true),
+    ] {
+        let mut m = build(&[[4, 7]]);
+        m.add_set("here", Set { nodes: vec![4], ..Set::default() }).unwrap();
+        m.add_set("there", Set { nodes: vec![second.unwrap_or(7)], ..Set::default() }).unwrap();
+        let second = second.map(|_| Target::Set("there".into()));
+        for (first, second) in [(Some(Target::Set("here".into())), second.clone()), (second, Some(Target::Set("here".into())))] {
+            let Some(first) = first else { continue };
+            let mut m = m.clone();
+            m.add_connector("C", Connector { kind, first, second, axis: None, axis2: None, stiffness: None, damping: None }).unwrap();
+            assert_eq!(warned(&m).is_some(), said, "{kind:?}");
+        }
+    }
+    // One beam from one plate to another is held by neither, as two beams would be.
+    let mut m = build(&[[4, 7]]);
+    for (label, xyz) in [(11, [3.0, 1.0, 0.0]), (12, [3.0, 2.0, 0.0]), (13, [2.0, 2.0, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(3, ElementKind::Quad4, vec![7, 11, 12, 13]).unwrap();
+    assert!(warned(&m).unwrap().contains("in 2 place(s) (node 4 first)"), "{:?}", warned(&m));
+    // A shell squeezed to a line has no normal to judge the beam by.
+    let mut m = Model::default();
+    for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [1.0, 0.0, 0.0]), (3, [2.0, 0.0, 0.0]), (4, [0.0, 1.0, 0.0])] {
+        m.set_node(label, xyz).unwrap();
+    }
+    m.set_element(1, ElementKind::Tri3, vec![1, 2, 3]).unwrap();
+    m.set_element(2, ElementKind::Beam2, vec![1, 4]).unwrap();
+    assert_eq!(warned(&m), None);
+    // A curved beam counts by its direction at the joint, not by its chord: from node 4 into the shells' plane
+    // and up to node 8, and standing on node 4 and bent over to node 7.
+    for (end, middle, said) in [(8, [1.6, 1.0, 0.5], true), (7, [1.5, 1.0, 1.2], false)] {
+        let mut m = build(&[]);
+        m.set_node(11, middle).unwrap();
+        m.set_element(10, ElementKind::Beam3, vec![4, end, 11]).unwrap();
+        assert_eq!(warned(&m).is_some(), said, "{middle:?}");
+    }
+}
+
+/// A beam on the line two flat shells share is a rib in their middle surface, and said once for the model. On their
+/// outer edge, in a corner of shells, on nodes of its own or across a shell it is not.
+#[test]
+fn a_rib_without_its_offset_is_warned_about() {
+    let build = |kind: ElementKind, beams: &[&[u32]], corner: bool| {
+        let mut m = Model::default();
+        // Three rows of nodes, the middle one shared, and the middles of their edges.
+        for (row, y) in [0.0, 1.0, 2.0].into_iter().enumerate() {
+            for (k, x) in [0.0, 1.0, 0.5].into_iter().enumerate() {
+                let z = if corner && row == 2 { 1.0 } else { 0.0 };
+                m.set_node((3 * row + k + 1) as u32, [x, if z > 0.0 { 1.0 } else { y }, z]).unwrap();
+            }
+        }
+        for (label, x, y) in [(10, 0.0, 0.5), (11, 1.0, 0.5), (12, 0.0, 1.5), (13, 1.0, 1.5)] {
+            m.set_node(label, [x, y, 0.0]).unwrap();
+        }
+        let (lower, upper) = match kind {
+            ElementKind::Quad8 => (vec![1, 2, 5, 4, 3, 11, 6, 10], vec![4, 5, 8, 7, 6, 13, 9, 12]),
+            _ => (vec![1, 2, 5, 4], vec![4, 5, 8, 7]),
+        };
+        m.set_element(1, kind, lower).unwrap();
+        m.set_element(2, kind, upper).unwrap();
+        for (i, n) in beams.iter().enumerate() {
+            m.set_element(20 + i as u32, if n.len() == 3 { ElementKind::Beam3 } else { ElementKind::Beam2 }, n.to_vec()).unwrap();
+        }
+        m
+    };
+    let warned = |m: &Model| m.check().iter().map(ToString::to_string).find(|t| t.contains("in the shells' middle surface"));
+    let text = warned(&build(ElementKind::Quad4, &[&[4, 5]], false)).unwrap();
+    assert!(text.contains("1 beam element(s) (element 20) run along shells"), "{text}");
+    let text = warned(&build(ElementKind::Quad8, &[&[5, 4, 6], &[4, 5, 6]], false)).unwrap();
+    assert!(text.contains("2 beam element(s) (element 20 first)"), "{text}");
+    for beam in [[1, 2], [7, 8], [1, 5], [3, 6]] {
+        assert_eq!(warned(&build(ElementKind::Quad4, &[&beam], false)), None, "{beam:?}");
+    }
+    assert_eq!(warned(&build(ElementKind::Quad4, &[&[4, 5]], true)), None);
+}
+
 /// A set of mesh labels whose mesh a remesh replaced is stale: the check refuses it while a
 /// definition uses it (its labels may name other elements now), warns otherwise, and defining it
 /// again clears it (#1599).

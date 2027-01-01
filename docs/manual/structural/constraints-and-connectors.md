@@ -117,6 +117,22 @@ u_s = u_r + θ_r × (x_s − x_r)
 arms, so a moment on it reaches the face as a couple even when only translations are coupled.
 Coupled rotations tie the rotations of shell and beam nodes, θ_s = θ_r; solid nodes have none.
 
+A beam that shares a single node with shells is hardly held about the shells' normal: shell theory
+has no stiffness for that rotation, and what the drilling penalty gives ([Element
+library](elements.md)) falls with the size of the elements there. Bending in the shells' plane, or
+the twist of a beam standing on them, then turns the joint far too easily, and refining the mesh
+makes it worse. The model check warns where a beam goes on from the shells in this way, nearer to
+their plane than to their normal. It does not warn of a beam that stands on them, as only its twist
+is affected: a static step does, when it twists the beam there by more than a twentieth of its bending
+moment. Where shells meet at an angle they hold each other. Couple the beam's end to the
+shells' edge, or to a patch of their nodes, instead: kinematically, rotations too.
+
+A beam that runs along shells and shares their nodes has its axis in the shells' middle surface. That is
+right for a rib that stands out equally on both sides. A rib on one side stands off the plate, and its
+distance often carries most of the stiffness: without it the plate bends several times too far. The model
+check says where beams run along shells on both sides of them; along a shell's edge, or where shells
+meet at an angle, it does not. Draw such a rib in shells.
+
 In geometrically nonlinear steps (`nonlinear_geometry: true`), kinematic couplings enforce the
 finite-rotation rigid link on SO(3) (Simo & Vu-Quoc 1986; Crisfield 1997, ch. 16; Belytschko et al.
 2014, §6):
