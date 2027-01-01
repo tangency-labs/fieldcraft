@@ -2014,12 +2014,8 @@ mod tests {
             settle(app, &ctx);
         };
         let before = app.cam;
-        swipe(&mut app, egui::vec2(0.0, 40.0), egui::Modifiers::NONE);
-        assert!(app.cam.distance < before.distance, "zooms by default");
-        set(&mut app, &ctx, json!({"trackpad_pan": true}));
-        let before = app.cam;
         swipe(&mut app, egui::vec2(30.0, 0.0), egui::Modifiers::NONE);
-        assert_eq!(app.cam.distance, before.distance);
+        assert_eq!(app.cam.distance, before.distance, "pans by default");
         let right = app.cam.basis().0;
         let moved = app.cam.target - before.target;
         assert!(moved.dot(right) < 0.0, "the model follows the fingers to the right: {moved:?}");
@@ -2031,6 +2027,10 @@ mod tests {
         let before = app.cam;
         swipe(&mut app, egui::vec2(30.0, 0.0), egui::Modifiers::SHIFT);
         assert!((app.cam.yaw - before.yaw).abs() > 0.1, "Shift + two fingers orbits in Fusion");
+        set(&mut app, &ctx, json!({"trackpad_pan": false}));
+        let before = app.cam;
+        swipe(&mut app, egui::vec2(0.0, 40.0), egui::Modifiers::NONE);
+        assert!(app.cam.distance < before.distance, "switched off, it zooms");
     }
 
     /// One frame with these input events, as the platform would send them together.
