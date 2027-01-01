@@ -77,7 +77,7 @@ use fieldcraft_fem::{DofKind, DofLayout, DofSet};
 use fieldcraft_model::connector::axis_zero;
 use fieldcraft_model::linalg::{Rank, spread_rank};
 use fieldcraft_model::nodal::surface_fit as model_surface_fit;
-use fieldcraft_model::{BoundaryCondition, ConnectorKind, CouplingKind, Model, Resolved, ResolvedSet, Step};
+use fieldcraft_model::{ConnectorKind, CouplingKind, Model, Resolved, ResolvedSet, Step};
 
 use crate::sparse::{Csr, NodeGraph};
 use crate::system::Mesh;
@@ -490,12 +490,14 @@ pub fn connector_rows<'m>(model: &Model, resolved: &'m Resolved, mesh: &Mesh) ->
 /// is zero, n · u = 0, eliminating the translation of the largest |nₖ|; at a node with
 /// rotations (shells, beams, a reference point whose rotations exist) the rotation about each of
 /// two in-plane axes t₁, t₂ is zero too, tᵢ · θ = 0: a mirror image turns only about the normal.
+/// An antisymmetry condition holds the others: tᵢ · u = 0 and n · θ = 0.
 /// `exists` says whether a reference point direction exists (mesh node ones always do).
 pub fn symmetry_rows<'m>(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &'m Step, exists: impl Fn(usize) -> bool) -> Result<Vec<Row<'m>>> {
     let mut rows = Vec::new();
     for name in &step.boundary_conditions {
-        let Some(BoundaryCondition::Symmetry { target, plane }) = model.boundary_condition(name) else { continue };
-        let (Some(n), Some([t1, t2])) = (plane.inclined(), plane.in_plane()) else { continue };
+        let Some(bc) = model.boundary_condition(name) else { continue };
+        let Some(held) = bc.inclined_axes() else { continue };
+        let target = bc.target();
         let rp = target.reference_point();
         if rp.is_some_and(|r| mesh.point(r).is_none()) {
             // Reported by `prescribed` as holding nothing, like any condition on such a point.
@@ -519,28 +521,32 @@ pub fn symmetry_rows<'m>(model: &Model, resolved: &Resolved, mesh: &Mesh, step: 
                     }
                 }
                 if missing {
-                    // No rotation exists at a solid node: only its translation is held.
-                    if rotation && terms.is_empty() {
+                    // No rotation exists at a solid node: only its translation is held. A 2D
+                    // model has no motion along Z, an in-plane axis of its (upright) planes.
+                    if terms.is_empty() && (rotation || (axis[0] == 0.0 && axis[1] == 0.0)) {
                         return Ok(None);
                     }
                     return Err(Error::Invalid(format!(
-                        "boundary condition `{name}`: node {label} cannot move along the symmetry plane's normal {n:?} (it has no {} along some axis the normal leans on); in a 2D model the plane must contain the Z axis",
+                        "boundary condition `{name}`: node {label} cannot move along {axis:?}, which its symmetry plane holds (it has no {} along some axis that direction leans on); in a 2D model the plane must contain the Z axis",
                         if rotation { "rotation" } else { "translation" }
                     )));
                 }
                 let pivot = largest_term(&terms);
                 Ok(pivot.map(|pivot| Row { terms, pivot, value: 0.0, coupling: name, source: Source::Symmetry }))
             };
-            rows.extend(row(n, false)?);
-            rows.extend(row(t1, true)?);
-            rows.extend(row(t2, true)?);
+            for t in &held.translations {
+                rows.extend(row(*t, false)?);
+            }
+            for t in &held.rotations {
+                rows.extend(row(*t, true)?);
+            }
         }
     }
     Ok(rows)
 }
 
 /// The constraint rows of a step's frictionless and cylindrical supports, in the step's order,
-/// node by node as [`BoundaryCondition::held_directions`] gives them: d · u = value along each
+/// node by node as [`fieldcraft_model::BoundaryCondition::held_directions`] gives them: d · u = value along each
 /// held unit direction d, eliminating the translation of the largest |dₖ| (Cook et al. 2002 §9.2,
 /// a skew support as a multipoint constraint). The values are taken when `values` (a frequency or
 /// buckling step holds them at zero). The nodes on a cylindrical support's axis, which hold only

@@ -127,6 +127,7 @@ enum BoundaryKind {
     Pinned,
     Fixed,
     Symmetry(Symmetry),
+    Antisymmetry(Symmetry),
 }
 
 #[derive(Clone)]
@@ -338,12 +339,16 @@ fn apply(
                     "XSYMM" => BoundaryKind::Symmetry(Symmetry::X),
                     "YSYMM" => BoundaryKind::Symmetry(Symmetry::Y),
                     "ZSYMM" => BoundaryKind::Symmetry(Symmetry::Z),
+                    "XASYMM" => BoundaryKind::Antisymmetry(Symmetry::X),
+                    "YASYMM" => BoundaryKind::Antisymmetry(Symmetry::Y),
+                    "ZASYMM" => BoundaryKind::Antisymmetry(Symmetry::Z),
                     "PINNED" => BoundaryKind::Pinned,
                     _ => return Err(unsupported(row.line, format!("boundary type {kind}"))),
                 };
                 let dofs = match boundary_kind {
                     BoundaryKind::Fixed => vec![1, 2, 3, 4, 5, 6],
                     BoundaryKind::Symmetry(plane) => plane.dofs().list(),
+                    BoundaryKind::Antisymmetry(plane) => plane.antisymmetric_dofs().list(),
                     BoundaryKind::Displacement => vec![1, 2, 3],
                     BoundaryKind::Pinned => vec![1, 2, 3],
                 };
@@ -809,6 +814,10 @@ fn boundary_key(kind: BoundaryKind) -> u8 {
         BoundaryKind::Symmetry(Symmetry::Y) => 4,
         BoundaryKind::Symmetry(Symmetry::Z) => 5,
         BoundaryKind::Symmetry(Symmetry::Normal(_)) => 6,
+        BoundaryKind::Antisymmetry(Symmetry::X) => 7,
+        BoundaryKind::Antisymmetry(Symmetry::Y) => 8,
+        BoundaryKind::Antisymmetry(Symmetry::Z) => 9,
+        BoundaryKind::Antisymmetry(Symmetry::Normal(_)) => 10,
     }
 }
 
@@ -842,14 +851,15 @@ fn boundary_identity(boundary: &BoundaryCondition) -> String {
         }
         BoundaryCondition::Absorbing { target } => format!("absorbing:{}", target_key(target)),
         BoundaryCondition::MatchedLayer { target, reflection } => format!("matched_layer:{}:{reflection:?}", target_key(target)),
-        BoundaryCondition::Symmetry { target, plane } => {
+        BoundaryCondition::Symmetry { target, plane } | BoundaryCondition::Antisymmetry { target, plane } => {
+            let kind = if matches!(boundary, BoundaryCondition::Antisymmetry { .. }) { "antisymmetry" } else { "symmetry" };
             let plane = match plane {
                 Symmetry::X => "x".to_string(),
                 Symmetry::Y => "y".to_string(),
                 Symmetry::Z => "z".to_string(),
                 Symmetry::Normal(normal) => format!("normal:{}", bits(normal)),
             };
-            format!("symmetry:{plane}:{}", target_key(target))
+            format!("{kind}:{plane}:{}", target_key(target))
         }
         BoundaryCondition::Displacement { target, values } => {
             let values = values.iter().map(|value| format!("{:016x}", optional_bits(*value))).collect::<Vec<_>>().join(":");
@@ -1270,6 +1280,7 @@ fn materialize(
         let boundary = match group.kind {
             BoundaryKind::Fixed => BoundaryCondition::Fixed { target },
             BoundaryKind::Symmetry(plane) => BoundaryCondition::Symmetry { target, plane },
+            BoundaryKind::Antisymmetry(plane) => BoundaryCondition::Antisymmetry { target, plane },
             BoundaryKind::Displacement => BoundaryCondition::Displacement { target, values: group.values },
             BoundaryKind::Pinned => BoundaryCondition::Displacement { target, values: [Some(0.0), Some(0.0), Some(0.0), None, None, None] },
         };
@@ -1317,7 +1328,9 @@ fn materialize(
             BoundaryKind::Fixed => BoundaryCondition::Fixed { target },
             BoundaryKind::Displacement => BoundaryCondition::Displacement { target, values: entry.values },
             BoundaryKind::Pinned => BoundaryCondition::Displacement { target, values: [Some(0.0), Some(0.0), Some(0.0), None, None, None] },
-            BoundaryKind::Symmetry(_) => return Err(unsupported(entry.line, "a symmetry boundary on a reference point")),
+            BoundaryKind::Symmetry(_) | BoundaryKind::Antisymmetry(_) => {
+                return Err(unsupported(entry.line, "a symmetry boundary on a reference point"));
+            }
         };
         let key = boundary_identity(&boundary);
         let name = if let Some(name) = definitions.boundaries.get(&key) {
@@ -1782,6 +1795,9 @@ mod tests {
                 BoundaryCondition::Fixed { target } => format!("fixed:{:?}", roundtrip_target_nodes(model, target)),
                 BoundaryCondition::Symmetry { target, plane } => {
                     format!("symmetry:{plane:?}:{:?}", roundtrip_target_nodes(model, target))
+                }
+                BoundaryCondition::Antisymmetry { target, plane } => {
+                    format!("antisymmetry:{plane:?}:{:?}", roundtrip_target_nodes(model, target))
                 }
                 BoundaryCondition::Displacement { target, values } => {
                     format!("displacement:{:?}:{values:?}", roundtrip_target_nodes(model, target))
@@ -2358,9 +2374,9 @@ mod tests {
         assert_eq!(got.model.steps().len(), 1);
         assert!(got.warnings.iter().any(|warning| warning.contains("already exists") && warning.contains("line")));
         assert_model_data_unchanged(&duplicate);
-        let outside_unsupported = format!("{MODEL}*BOUNDARY\nRoot, XASYMM\n*STEP,NAME=Bad\n*STATIC\n*END STEP\n");
+        let outside_unsupported = format!("{MODEL}*BOUNDARY\nRoot, XMIRROR\n*STEP,NAME=Bad\n*STATIC\n*END STEP\n");
         let got = read_analysis_limited(&outside_unsupported, Preset::MKgS, Limits::default()).unwrap();
-        assert!(got.model.steps().is_empty() && got.warnings.iter().any(|warning| warning.contains("XASYMM")));
+        assert!(got.model.steps().is_empty() && got.warnings.iter().any(|warning| warning.contains("XMIRROR")));
         assert_model_data_unchanged(&outside_unsupported);
         let unsupported = format!("{MODEL}*STEP,NAME=Bad\n*STATIC\n*DYNAMIC\n*END STEP\n");
         assert_model_data_unchanged(&unsupported);
@@ -2739,9 +2755,9 @@ mod tests {
                 let Some(boundary) = model.boundary_condition(name) else { continue };
                 let (target, values) = match boundary {
                     BoundaryCondition::Fixed { target } => (target, [Some(0.0); 6]),
-                    BoundaryCondition::Symmetry { target, plane } => {
+                    BoundaryCondition::Symmetry { target, .. } | BoundaryCondition::Antisymmetry { target, .. } => {
                         let mut values = [None; 6];
-                        for dof in plane.dofs().list() {
+                        for dof in boundary.dofs().list() {
                             values[usize::from(dof - 1)] = Some(0.0);
                         }
                         (target, values)
@@ -2950,12 +2966,15 @@ mod tests {
         let got = read_analysis_limited(&same_type, Preset::MKgS, Limits::default()).unwrap();
         assert_eq!(got.model.steps().len(), 2, "{:?}", got.warnings);
 
-        let type_cases: [(&str, &[u8], Option<u8>); 5] = [
+        let type_cases: [(&str, &[u8], Option<u8>); 8] = [
             ("PINNED", &[1, 2, 3], Some(5)),
             ("ENCASTRE", &[1, 2, 3, 4, 5, 6], None),
             ("XSYMM", &[1, 5, 6], Some(2)),
             ("YSYMM", &[2, 4, 6], Some(1)),
             ("ZSYMM", &[3, 4, 5], Some(1)),
+            ("XASYMM", &[2, 3, 4], Some(1)),
+            ("YASYMM", &[1, 3, 5], Some(2)),
+            ("ZASYMM", &[1, 2, 6], Some(3)),
         ];
         for (label, controlled, uncontrolled) in type_cases {
             let controlled = controlled[0];
@@ -2987,6 +3006,21 @@ mod tests {
             let written = crate::abaqus::write(&first.model, Preset::MKgS).unwrap();
             assert!(written.contains(written_type), "{label}: missing {written_type:?} in {written}");
             assert!(written.contains(written_direct), "{label}: missing {written_direct:?} in {written}");
+            assert_analysis_write_roundtrip(label, &first);
+        }
+    }
+
+    /// The antisymmetry types read as antisymmetry about their plane, and are written back so.
+    #[test]
+    fn antisymmetry_types_roundtrip() {
+        for (label, plane) in [("XASYMM", Symmetry::X), ("YASYMM", Symmetry::Y), ("ZASYMM", Symmetry::Z)] {
+            let deck = format!("{MULTI_MODEL}*BOUNDARY\nTip, {label}\n*STEP, NAME=S1\n*STATIC\n*CLOAD\n1, 1, 1\n*END STEP\n");
+            let first = read_analysis_limited(&deck, Preset::MKgS, Limits::default()).unwrap();
+            assert_eq!(first.model.steps().len(), 1, "{label}: {:?}", first.warnings);
+            let held: Vec<_> = first.model.boundary_conditions().values().collect();
+            assert!(matches!(held.as_slice(), [BoundaryCondition::Antisymmetry { plane: p, .. }] if *p == plane), "{label}: {held:?}");
+            let written = crate::abaqus::write(&first.model, Preset::MKgS).unwrap();
+            assert!(written.contains(&format!("Tip, {label}")), "{written}");
             assert_analysis_write_roundtrip(label, &first);
         }
     }

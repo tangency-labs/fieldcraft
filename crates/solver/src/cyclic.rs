@@ -362,14 +362,25 @@ impl<'m> Sector<'m> {
                 }
             }
         }
-        // Inclined planes hold n · u = 0.
+        // Inclined planes hold n · u = 0 (antisymmetry: the motion across n): the same in every
+        // sector when the turn leaves the plane where it is (n along the axis, or across it with
+        // two sectors, whose half turn reverses it).
+        let stays = |n: Vec3| {
+            let turned = apply(&self.turn, &n);
+            self.along_axis(n) || norm(sub(turned, n)).min(norm(add(turned, n))) <= SAME
+        };
         for name in &step.boundary_conditions {
-            let Some(fieldcraft_model::BoundaryCondition::Symmetry { target, plane }) = model.boundary_condition(name) else { continue };
-            if plane.inclined().is_some_and(|n| !self.along_axis(n))
+            let Some(
+                fieldcraft_model::BoundaryCondition::Symmetry { target, plane } | fieldcraft_model::BoundaryCondition::Antisymmetry { target, plane },
+            ) = model.boundary_condition(name)
+            else {
+                continue;
+            };
+            if plane.inclined().is_some_and(|n| !stays(n))
                 && let Some(node) = self.crossed(mesh, resolved.target_nodes(target))
             {
                 return Err(Error::NotSupported(format!(
-                    "boundary condition `{name}` is not the same in every sector of cyclic symmetry `{}`: its symmetry plane is not normal to the axis and holds node {node} on the cuts",
+                    "boundary condition `{name}` is not the same in every sector of cyclic symmetry `{}`: its symmetry plane turns into another one and holds node {node} on the cuts",
                     self.name
                 )));
             }

@@ -288,11 +288,14 @@ pub struct Wall {
 
 /// One velocity constraint of symmetry planes not normal to an axis at a node: c · v = 0 over
 /// three global DOFs (`dofs`: a node's translations, or its rotations for the two in-plane tangent
-/// axes), `q` its part on the components no prescribed velocity holds, of unit length and
-/// perpendicular to the node's other rows' (Gram–Schmidt over the constraints at the node).
-/// [`SymmetryRow::project`] removes q (c · v) from the velocity: with equal lumped mass (or
-/// isotropic rotary inertia) on those three components this is the mass-weighted closest velocity
-/// that satisfies the constraints and the prescribed values, exactly, in one pass over the rows.
+/// axes), `q` = W c on the components no prescribed velocity holds and 0 on the others, with W the
+/// inverse masses of the three translations (relative to the smallest, so 1 where they are equal;
+/// a directional point mass makes them differ). The rows at a node are scaled and made
+/// perpendicular in that measure (cᵢ · qⱼ = δᵢⱼ, Gram–Schmidt).
+/// [`SymmetryRow::project`] removes q (c · v) from the velocity: the constraint's impulse acts
+/// along c and each component answers by its own mass, so this is the mass-weighted closest
+/// velocity that satisfies the constraints and the prescribed values, exactly, in one pass over
+/// the rows.
 #[derive(Debug, Clone)]
 pub struct SymmetryRow {
     pub dofs: [usize; 3],
@@ -1373,23 +1376,18 @@ impl System {
             if bc.is_thermal() {
                 return Err(Error::NotSupported(format!("temperature boundary conditions (`{name}`) in explicit dynamics")));
             }
-            if let BoundaryCondition::Symmetry { plane, .. } = bc
-                && let Some(normal) = plane.inclined()
+            if let BoundaryCondition::Symmetry { plane, .. } | BoundaryCondition::Antisymmetry { plane, .. } = bc
+                && let (Some(normal), Some(held)) = (plane.inclined(), bc.inclined_axes())
             {
                 if self.planar && normal[2] != 0.0 {
                     return Err(invalid(format!(
                         "boundary condition `{name}`: a symmetry plane in a 2D plane model must be perpendicular to the XY plane"
                     )));
                 }
-                let in_plane = plane.in_plane();
                 for node in resolved.target_nodes(bc.target()).iter().filter_map(|l| self.node(*l)) {
-                    normals.entry(node).or_default().push(normal);
-                    if self.rot_offset(node).is_some()
-                        && let Some([t1, t2]) = in_plane
-                    {
-                        let entry = rot_planes.entry(node).or_default();
-                        entry.push(t1);
-                        entry.push(t2);
+                    normals.entry(node).or_default().extend(&held.translations);
+                    if self.rot_offset(node).is_some() {
+                        rot_planes.entry(node).or_default().extend(&held.rotations);
                     }
                 }
                 continue;
@@ -1516,10 +1514,15 @@ impl System {
             .collect();
         let rot_entries: Vec<_> =
             rot_planes.into_iter().filter_map(|(node, rows)| self.rot_offset(node).map(|roff| (node, [roff, roff + 1, roff + 2], rows))).collect();
+        let masses = self.dof_mass();
         let mut add_planes = |node: usize, dofs: [usize; 3], rows: Vec<[f64; 3]>, rotational: bool| -> Result<()> {
             let p = dofs.map(|d| self.prescribed.get(d).copied().flatten());
             let scaled = dofs.map(|d| self.scaled_prescribed.iter().find(|s| s.0 == d).map(|s| (s.1, s.2)));
             let held = [0, 1, 2].map(|k| p[k].is_some() || scaled[k].is_some());
+            // Rotations answer by their inertia tensor instead ([`RotSymmetry`]).
+            let m = dofs.map(|d| masses.get(d).copied().filter(|m| !rotational && *m > 0.0));
+            let least = (0..3).filter(|k| !held[*k]).filter_map(|k| m[k]).fold(f64::INFINITY, f64::min);
+            let inverse = m.map(|m| m.map_or(1.0, |m| least / m));
             let mut done: Vec<SymmetryRow> = Vec::new();
             for n in rows {
                 let mut c = n;
@@ -1529,9 +1532,10 @@ impl System {
                         c[k] -= f * r.c[k];
                     }
                 }
-                let q = [0, 1, 2].map(|k| if held[k] { 0.0 } else { c[k] });
-                let length = q.iter().map(|x| x * x).sum::<f64>().sqrt();
-                if length > REPEATED {
+                let free = [0, 1, 2].map(|k| if held[k] { 0.0 } else { c[k] });
+                let q = [0, 1, 2].map(|k| inverse[k] * free[k]);
+                if free.iter().map(|x| x * x).sum::<f64>().sqrt() > REPEATED {
+                    let length = (0..3).map(|k| free[k] * q[k]).sum::<f64>().sqrt();
                     done.push(SymmetryRow { dofs, q: q.map(|x| x / length), c: c.map(|x| x / length) });
                     continue;
                 }
@@ -1540,7 +1544,7 @@ impl System {
                 let size: f64 = (0..3).map(|k| (n[k] * p[k].unwrap_or(0.0)).abs()).sum();
                 let label = self.labels.get(node).copied().unwrap_or_default();
                 if along.abs() > ROUND_OFF * size {
-                    return Err(invalid(format!("node {label} moves off a symmetry plane (normal {n:?}) by its prescribed velocities")));
+                    return Err(invalid(format!("node {label} moves off a symmetry plane (held along {n:?}) by its prescribed velocities")));
                 }
                 // The same for the displacements that follow each amplitude, one amplitude at a time.
                 for (a, (name, _)) in self.amplitudes.iter().enumerate() {
@@ -1549,7 +1553,7 @@ impl System {
                     let size: f64 = (0..3).map(|k| (n[k] * share(k)).abs()).sum();
                     if along.abs() > ROUND_OFF * size {
                         return Err(invalid(format!(
-                            "node {label} moves off a symmetry plane (normal {n:?}) by its displacements that follow amplitude `{name}`"
+                            "node {label} moves off a symmetry plane (held along {n:?}) by its displacements that follow amplitude `{name}`"
                         )));
                     }
                 }

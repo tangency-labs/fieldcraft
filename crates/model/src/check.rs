@@ -774,6 +774,32 @@ impl Model {
             }
         }
 
+        // Symmetry and antisymmetry about one plane together hold every direction there.
+        for step in &self.steps {
+            let planes = |antisymmetric: bool| {
+                step.boundary_conditions.iter().filter_map(move |name| match self.boundary_conditions.get(name)? {
+                    BoundaryCondition::Symmetry { target, plane } if !antisymmetric => Some((name, target, *plane)),
+                    BoundaryCondition::Antisymmetry { target, plane } if antisymmetric => Some((name, target, *plane)),
+                    _ => None,
+                })
+            };
+            for (a, on_a, plane) in planes(false) {
+                for (b, on_b, _) in planes(true).filter(|p| plane.parallel(p.2)) {
+                    let also = resolved.target_nodes(on_b);
+                    let shared = resolved.target_nodes(on_a).iter().filter(|n| also.binary_search(n).is_ok()).count();
+                    if shared > 0 {
+                        d.warning(
+                            format!("step `{}`", step.name),
+                            format!(
+                                "boundary conditions `{a}` (symmetry) and `{b}` (antisymmetry) about the same plane share {shared} node(s), which together they hold fixed: \
+                                 solve the symmetric and the antisymmetric part of the loads in steps of their own"
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
         // Point masses, springs, dashpots and connectors.
         let (masses, springs, connectors) = self.resolve_discrete(&resolved, &mut d, &has_rotations, &node_has_rotations);
         resolved.masses = masses;
@@ -1863,7 +1889,7 @@ impl Model {
 #[cfg(test)]
 mod side_tests {
     use super::*;
-    use crate::{ElementFace, Set};
+    use crate::{ElementFace, Set, Symmetry};
 
     /// A strip of `n` unit quad4 shells along x on the plane z = 0; the elements in `reversed`
     /// have their nodes in the other order (their right-hand normal along −z).
@@ -1879,6 +1905,29 @@ mod side_tests {
             m.set_element(e, ElementKind::Quad4, nodes).unwrap();
         }
         m
+    }
+
+    /// Symmetry and antisymmetry about one plane on the same nodes hold them fixed: named, with
+    /// the step; about planes across each other (or in steps of their own) they do not.
+    #[test]
+    fn symmetry_and_antisymmetry_about_one_plane_are_named() {
+        let warned = |plane: Symmetry, together: bool| {
+            let mut m = strip(2, &[]);
+            m.add_set("cut", Set { nodes: vec![1, 101], ..Set::default() }).unwrap();
+            let target = || Target::Set("cut".into());
+            m.add_boundary_condition("Sym", BoundaryCondition::Symmetry { target: target(), plane: Symmetry::X }).unwrap();
+            m.add_boundary_condition("Anti", BoundaryCondition::Antisymmetry { target: target(), plane }).unwrap();
+            let steps: &[(&str, &[&str])] = if together { &[("Both", &["Sym", "Anti"])] } else { &[("One", &["Sym"]), ("Two", &["Anti"])] };
+            for (name, conditions) in steps {
+                let mut step = crate::Step::new(*name, Procedure::Static {});
+                step.boundary_conditions = conditions.iter().map(|c| c.to_string()).collect();
+                m.add_step(step, None).unwrap();
+            }
+            m.check().iter().filter(|d| d.to_string().contains("about the same plane share 2 node(s)")).count()
+        };
+        assert_eq!(warned(Symmetry::X, true), 1);
+        assert_eq!(warned(Symmetry::Normal([-2.0, 0.0, 0.0]), true), 1);
+        assert_eq!((warned(Symmetry::Y, true), warned(Symmetry::X, false)), (0, 0));
     }
 
     /// The warnings about load `P`, a pressure on the faces `faces`.

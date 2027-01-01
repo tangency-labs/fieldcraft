@@ -285,6 +285,7 @@ impl Quantities for BoundaryCondition {
         match self {
             BoundaryCondition::Fixed { target: _ }
             | BoundaryCondition::Symmetry { target: _, plane: _ }
+            | BoundaryCondition::Antisymmetry { target: _, plane: _ }
             | BoundaryCondition::PerfectConductor { target: _ } => {}
             // The conductivity is an electrical conductivity (stored in S/m, like every quantity in
             // SI); the permeability is a ratio.

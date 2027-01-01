@@ -1,9 +1,14 @@
-//! `model.boundary_condition.symmetry`: a symmetry condition on a datum plane, so half of a
-//! symmetric part can be solved as a half.
+//! `model.boundary_condition.symmetry`: a symmetry or antisymmetry condition on a datum plane, so
+//! half of a symmetric part can be solved as a half.
 //!
 //! The condition holds the displacement normal to the plane, and the rotations about the two
 //! axes in it, at zero (`type: "symmetry"`): on a plane normal to X, Y or Z those are global
-//! degrees of freedom; on any other plane they are linear constraints along its normal. Its set is given, or made of the faces of the open
+//! degrees of freedom; on any other plane they are linear constraints along its normal.
+//!
+//! With `antisymmetric` (`type: "antisymmetry"`), for loads that change sign in the mirror, it
+//! holds the others instead: the two displacements in the plane and the rotation about its normal.
+//!
+//! Its set is given, or made of the faces of the open
 //! design's bodies that lie on the plane (the cut faces of a partition by that datum, `partition:
 //! <name>:a|b`), so it follows the geometry through a remesh.
 
@@ -20,7 +25,7 @@ const PARALLEL: f64 = 1e-9; // unit-factors: relative to the normal's length
 pub const SYMMETRY: CommandSpec = CommandSpec {
     id: "model.boundary_condition.symmetry",
     label: "Symmetry Plane",
-    params: r#"{"name": "Sym", "datum": "Mid" (a datum plane, any orientation), "set"?: "cut" (default: a new set of the same name holding every face of the open design's bodies on the plane, e.g. a partition's cut faces), "bodies"?: ["Part/a"] (only their faces)} — a symmetry boundary condition on the plane: zero displacement normal to it and zero rotation about the axes in it, so half a symmetric part (loaded symmetrically, with half the load) is solved as a half. Add it to the steps (model.step.activate). Reports the plane as "x", "y", "z" or its unit normal"#,
+    params: r#"{"name": "Sym", "datum": "Mid" (a datum plane, any orientation), "set"?: "cut" (default: a new set of the same name holding every face of the open design's bodies on the plane, e.g. a partition's cut faces), "bodies"?: ["Part/a"] (only their faces), "antisymmetric"?: false (true: the loads change sign in the mirror; it holds the two displacements in the plane and the rotation about its normal, and leaves the rest free)} — a symmetry boundary condition on the plane: zero displacement normal to it and zero rotation about the axes in it, so half a symmetric part (loaded symmetrically, with half the load) is solved as a half. Add it to the steps (model.step.activate). Reports the plane as "x", "y", "z" or its unit normal, and in "holds" the unit directions along which `translations` and `rotations` (at nodes that have them: shells and beams) are held at zero"#,
     form: Some(super::forms::SYMMETRY),
     kind: CommandKind::Model,
     requires: &[Requirement::DatumPlane],
@@ -33,10 +38,12 @@ const ON_PLANE: f64 = 1e-6; // unit-factors: relative to the body's size
 fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
     let name = super::name(p)?.to_string();
     let datum: String = super::req(p, "datum")?;
+    let antisymmetric = super::opt(p, "antisymmetric")?.unwrap_or(false);
     let (point, normal) = super::datum::datum_plane_of(&s.model, &datum)?;
     let unusable = || EngineError::Params(format!("datum `{datum}` has no usable normal ({normal:?})"));
     let plane = Symmetry::from_normal(normal).ok_or_else(unusable)?;
     let n = plane.unit_normal().ok_or_else(unusable)?;
+    let holds = plane.held(antisymmetric).ok_or_else(unusable)?;
     let along = |x: [f64; 3]| (0..3).map(|k| x[k] * n[k]).sum::<f64>();
     let set = match p.get("set") {
         Some(_) => super::req::<String>(p, "set")?,
@@ -67,13 +74,22 @@ fn symmetry(s: &mut Session, p: &Value) -> Result<Value> {
             name.clone()
         }
     };
-    s.model.add_boundary_condition(&name, BoundaryCondition::Symmetry { target: Target::Set(set.clone()), plane })?;
+    let target = Target::Set(set.clone());
+    let condition = if antisymmetric { BoundaryCondition::Antisymmetry { target, plane } } else { BoundaryCondition::Symmetry { target, plane } };
+    s.model.add_boundary_condition(&name, condition)?;
     let faces = s.model.set(&set).map_or(0, |x| x.geometry.len());
     let reported = match plane.axis() {
         Some(k) => json!(["x", "y", "z"].get(k).copied().unwrap_or("x")),
         None => json!(n),
     };
-    Ok(json!({"name": name, "set": set, "plane": reported, "faces": faces}))
+    Ok(json!({
+        "name": name,
+        "set": set,
+        "plane": reported,
+        "faces": faces,
+        "antisymmetric": antisymmetric,
+        "holds": {"translations": holds.translations, "rotations": holds.rotations},
+    }))
 }
 
 #[cfg(test)]
@@ -102,9 +118,16 @@ mod tests {
         shape.faces()[f as usize].name.clone()
     }
 
-    /// Clamp the x = 0 end and push the x = 40 end down (−z) with `force`, solve, and give the
-    /// largest downward tip deflection and the clamp's reaction.
+    /// [`push`] the bar down (−z).
     fn bend(s: &mut Session, body: &str, force: f64, extra: &[&str]) -> (f64, f64) {
+        push(s, body, 2, force, extra)
+    }
+
+    /// Clamp the x = 0 end and push the x = 40 end against the axis `k` with `force`, solve, and
+    /// give the largest tip deflection that way and the clamp's reaction along the axis.
+    fn push(s: &mut Session, body: &str, k: usize, force: f64, extra: &[&str]) -> (f64, f64) {
+        let mut vector = [0.0; 3];
+        vector[k] = -force;
         let (root, tip) = (face(s, body, [0.0, 2.5, 5.0]), face(s, body, [40.0, 2.5, 5.0]));
         let mut bcs = vec!["Clamp".to_string()];
         bcs.extend(extra.iter().map(|x| x.to_string()));
@@ -115,16 +138,16 @@ mod tests {
             {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
             {"command": "model.section.create", "params": {"name": "Bar", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
             {"command": "model.boundary_condition.create", "params": {"name": "Clamp", "type": "fixed", "target": {"set": "root"}}},
-            {"command": "model.load.create", "params": {"name": "Push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -force]}},
+            {"command": "model.load.create", "params": {"name": "Push", "type": "force", "target": {"set": "tip"}, "vector": vector}},
             {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": bcs, "loads": ["Push"]}},
         ]);
         s.run_script(&script).unwrap();
         s.execute("solve.static", &json!({})).unwrap();
         let tip = s.model.resolve_set("tip").unwrap().nodes;
         let probe = s.execute("solve.probe", &json!({"step": "Load", "nodes": tip})).unwrap();
-        let w = probe["nodes"].as_array().unwrap().iter().map(|n| -n["displacement"][2].as_f64().unwrap()).fold(f64::MIN, f64::max);
+        let w = probe["nodes"].as_array().unwrap().iter().map(|n| -n["displacement"][k].as_f64().unwrap()).fold(f64::MIN, f64::max);
         let r = s.execute("results.reactions", &json!({"step": "Load", "sets": ["root"]})).unwrap();
-        (w, r["sets"][0]["force"][2].as_f64().unwrap_or(f64::NAN))
+        (w, r["sets"][0]["force"][k].as_f64().unwrap_or(f64::NAN))
     }
 
     /// Half the bar, cut on its symmetry plane y = 5, with the symmetry condition and half the
@@ -138,10 +161,33 @@ mod tests {
         let (_d2, mut half) = bar(true);
         half.execute("mesh.hex.mapped", &json!({"body": "Bar/a", "size": 2.5, "order": 2})).unwrap();
         let r = half.execute("model.boundary_condition.symmetry", &json!({"name": "Sym", "datum": "Mid", "bodies": ["Bar/a"]})).unwrap();
-        assert_eq!(r, json!({"name": "Sym", "set": "Sym", "plane": "y", "faces": 1}));
+        let holds = json!({"translations": [[0.0, 1.0, 0.0]], "rotations": [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]});
+        assert_eq!(r, json!({"name": "Sym", "set": "Sym", "plane": "y", "faces": 1, "antisymmetric": false, "holds": holds}));
         assert_eq!(half.model.set("Sym").unwrap().geometry[0].entity, fieldcraft_model::geometry::Entity::Face("partition:Half:a".into()));
         let halved = bend(&mut half, "Bar/a", 500.0, &["Sym"]);
         assert!((halved.0 - full.0).abs() < 1e-9 * full.0, "deflection {} vs {}", halved.0, full.0);
+        assert!((2.0 * halved.1 - full.1).abs() < 1e-9 * full.1.abs(), "reaction {} vs {}", halved.1, full.1);
+    }
+
+    /// Pushed across the plane y = 5 (a load that changes sign in the mirror), the bar bends
+    /// antisymmetrically about it: half of it with the antisymmetry condition and half the load
+    /// moves as the whole does. The choice is kept in the saved model.
+    #[test]
+    fn a_half_model_with_antisymmetry_matches_the_whole() {
+        let (_d1, mut whole) = bar(false);
+        whole.execute("mesh.hex.mapped", &json!({"body": "Bar", "size": 2.5, "order": 2})).unwrap();
+        let full = push(&mut whole, "Bar", 1, 1000.0, &[]);
+
+        let (_d2, mut half) = bar(true);
+        half.execute("mesh.hex.mapped", &json!({"body": "Bar/a", "size": 2.5, "order": 2})).unwrap();
+        let p = json!({"name": "Anti", "datum": "Mid", "bodies": ["Bar/a"], "antisymmetric": true});
+        let r = half.execute("model.boundary_condition.symmetry", &p).unwrap();
+        let holds = json!({"translations": [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], "rotations": [[0.0, 1.0, 0.0]]});
+        assert_eq!(r, json!({"name": "Anti", "set": "Anti", "plane": "y", "faces": 1, "antisymmetric": true, "holds": holds}));
+        let kept = serde_json::to_value(half.model.boundary_condition("Anti").unwrap()).unwrap();
+        assert_eq!(kept, json!({"type": "antisymmetry", "target": {"set": "Anti"}, "plane": "y"}));
+        let halved = push(&mut half, "Bar/a", 1, 500.0, &["Anti"]);
+        assert!(full.0 > 0.0 && (halved.0 - full.0).abs() < 1e-9 * full.0, "deflection {} vs {}", halved.0, full.0);
         assert!((2.0 * halved.1 - full.1).abs() < 1e-9 * full.1.abs(), "reaction {} vs {}", halved.1, full.1);
     }
 
@@ -260,6 +306,7 @@ mod tests {
             json!({"name": "S", "datum": "Nope"}),
             json!({"name": "S", "datum": "Mid", "set": "nope"}),
             json!({"name": "S", "datum": "Mid", "bodies": ["Nope"]}),
+            json!({"name": "S", "datum": "Mid", "antisymmetric": "yes"}),
             json!({"name": "1S", "datum": "Mid"}),
             json!({"datum": "Mid"}),
         ] {

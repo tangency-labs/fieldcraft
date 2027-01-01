@@ -138,6 +138,7 @@ is the one exception: it acts on a set of whole bodies, or with no set on every 
 | `fixed` | the three displacement components of the faces held at zero |
 | `displacement` | the given values of u1, u2, u3 (`null` free); rotations are left out with a warning ("a solid has none"), and a condition that prescribes rotations only is refused |
 | `symmetry`, `plane` `x`, `y` or `z` | the displacement component along that axis held at zero |
+| `antisymmetry`, `plane` `x`, `y` or `z` | the two displacement components across that axis held at zero |
 | `frictionless` | on a plane face normal to X, Y or Z: the component along the normal held at zero |
 | `force`, `distribution` `total` | the total spread evenly over the area of all the set's faces together, on every body they are of |
 | `traction` | a force per area on the faces, in the global axes |
@@ -420,7 +421,7 @@ meshing corpus under its own weight (`corpus.rs`); the iteration (`iteration.rs`
 - Linear elastic, isotropic, static. An orthotropic material and a section that is not solid are
   refused; plastic, hyperelastic and temperature-dependent data are left out with a warning.
 - Boundary conditions and loads other than those in the table above are refused by name, as are
-  a symmetry plane inclined to the axes, a frictionless support on a face that is no plane
+  a symmetry or antisymmetry plane inclined to the axes, a frictionless support on a face that is no plane
   normal to X, Y or Z, a force with `distribution` `per_node`, and a load or boundary condition
   that follows an amplitude.
 - Sets must name whole geometry faces of the body (for gravity, whole bodies). A set that lists

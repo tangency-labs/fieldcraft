@@ -378,8 +378,12 @@ fn supports(model: &Model, parts: &[&Part], step: &Step, warnings: &mut Vec<Stri
                 }
                 Some(translations)
             }
-            BoundaryCondition::Symmetry { plane, .. } => match plane.axis() {
-                Some(axis) => Some(vec![(axis, 0.0)]),
+            BoundaryCondition::Symmetry { plane, .. } | BoundaryCondition::Antisymmetry { plane, .. } => match plane.axis() {
+                // Symmetry holds the motion along the normal, antisymmetry the two across it.
+                Some(axis) => {
+                    let across = matches!(bc, BoundaryCondition::Antisymmetry { .. });
+                    Some((0..3).filter(|k| (*k == axis) != across).map(|k| (k, 0.0)).collect())
+                }
                 None => {
                     return Err(Error::Refused(format!(
                         "{what} is a symmetry plane inclined to the axes; the grid holds displacement components along X, Y and Z only"
@@ -389,7 +393,7 @@ fn supports(model: &Model, parts: &[&Part], step: &Step, warnings: &mut Vec<Stri
             BoundaryCondition::Frictionless { .. } => None,
             _ => {
                 return Err(Error::Refused(format!(
-                    "{what} is not one the grid takes: it holds whole faces fixed, by displacement components, by symmetry about a global plane or without friction"
+                    "{what} is not one the grid takes: it holds whole faces fixed, by displacement components, by symmetry or antisymmetry about a global plane or without friction"
                 )));
             }
         };

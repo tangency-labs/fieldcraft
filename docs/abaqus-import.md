@@ -155,9 +155,9 @@ mode; multiple `OP=NEW` blocks therefore accumulate. Concentrated-load `OP=MOD` 
 the same target spelling and DOF, while different target spellings add. A node and DOF may be
 held through several targets when every prescribed value is zero; introducing a non-zero value
 through a second target is unread. Reusing one target modifies it. A type-format boundary
-(`ENCASTRE`, `PINNED` or a symmetry label) and a direct-format boundary on the same target and
+(`ENCASTRE`, `PINNED` or a symmetry or antisymmetry label such as `XSYMM` or `XASYMM`) and a direct-format boundary on the same target and
 degree of freedom are different definitions and require `OP=NEW` to change between them; a
-type-format change to another type also requires `OP=NEW`. A direct row on a different target is
+type-format change to another type also requires `OP=NEW`, unless the two types hold disjoint degrees of freedom (`XSYMM` holds 1, 5 and 6, `XASYMM` holds 2, 3 and 4): then they accumulate under `OP=MOD`, as a direct row does. A direct row on a different target is
 still governed only by node-overlap and value rules, because that constraint is the same and is
 also emitted by the writer. Static state carries forward, frequency and buckling perturbations do not. Frequency
 boundary magnitudes remain on the imported frequency step, but are treated as zero only while

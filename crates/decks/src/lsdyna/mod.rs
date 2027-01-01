@@ -1265,8 +1265,9 @@ fn boundary_condition(
         }
     };
     // A symmetry plane not normal to an axis: held in a coordinate system whose x axis is its
-    // normal and whose xy plane holds its first in-plane axis (translation x, rotations y and z).
-    if let BoundaryCondition::Symmetry { plane, .. } = bc
+    // normal and whose xy plane holds its first in-plane axis (translation x, rotations y and z;
+    // antisymmetry holds the other three).
+    if let BoundaryCondition::Symmetry { plane, .. } | BoundaryCondition::Antisymmetry { plane, .. } = bc
         && let (Some(n), Some([t1, _])) = (plane.inclined(), plane.in_plane())
     {
         *constraint_id = constraint_id.saturating_add(1);
@@ -1279,7 +1280,8 @@ fn boundary_condition(
         d.line(&format!("*BOUNDARY_SPC_{suffix}_ID"));
         id_card(d, constraint_id, name);
         d.header(&["nsid", "cid", "dofx", "dofy", "dofz", "dofrx", "dofry", "dofrz"]);
-        d.card([Field::from(entity), Field::from(cid)].into_iter().chain([1, 0, 0, 0, 1, 1].map(|v: i32| Field::from(v))));
+        let held: [i32; 6] = if matches!(bc, BoundaryCondition::Antisymmetry { .. }) { [0, 1, 1, 1, 0, 0] } else { [1, 0, 0, 0, 1, 1] };
+        d.card([Field::from(entity), Field::from(cid)].into_iter().chain(held.map(Field::from)));
         return Ok(());
     }
     let dofs = bc.dofs();
