@@ -80,6 +80,7 @@ fn heat() -> HeatResult {
     HeatResult {
         step: "Heat".into(),
         nodes: vec![1, 2, 3, 4],
+        end_time: 2.0,
         times: vec![0.0, 0.5, 1.0, 2.0],
         frames: (0..4).map(|k| (0..4).map(|i| 293.15 + 10.0 * k as f64 + i as f64).collect()).collect(),
         flux: (0..4).map(|i| [i as f64, -0.5, 1e-6]).collect(),
@@ -110,6 +111,7 @@ fn heat_transient() -> HeatResult {
     HeatResult {
         step: "Transient".into(),
         nodes: vec![1, 2],
+        end_time: 1.0,
         times: vec![0.0, 1.0],
         frames: vec![vec![300.0, 301.5], vec![305.0, 306.0]],
         flux: Vec::new(),
@@ -274,7 +276,15 @@ fn heat_transient_without_flux_round_trip() -> Result<(), Error> {
 /// Two elements and two bodies: reads back equal.
 #[test]
 fn magnetostatic_round_trip() -> Result<(), Error> {
-    let r = magnetostatic();
+    let mut r = magnetostatic();
+    assert_eq!(magnetostatic::schema(&r), 1);
+    assert_eq!(round_trip_magnetostatic(&r)?, r);
+    r.potential.clear();
+    assert_eq!(magnetostatic::schema(&r), 2);
+    assert_eq!(round_trip_magnetostatic(&r)?, r);
+    r.elements.clear();
+    assert!(magnetostatic::check(&r).is_err());
+    r.b.clear();
     assert_eq!(round_trip_magnetostatic(&r)?, r);
     Ok(())
 }
@@ -355,6 +365,32 @@ fn magnetostatic_truncated_potential_is_refused() -> Result<(), Error> {
     rewrite(&mut store, "potential", drop_last_row)?;
     let result = read_magnetostatic(&store);
     assert!(invalid(&result), "{result:?}");
+    Ok(())
+}
+
+/// Declared omissions cannot disguise a missing or unexpected array.
+#[test]
+fn partial_results_must_match_their_declarations() -> Result<(), Error> {
+    let mut h = heat();
+    h.frames.clear();
+    h.times = vec![h.end_time];
+    assert_eq!(heat::schema(&h), 2);
+    assert_eq!(round_trip_heat(&h)?, h);
+    let mut store = MemoryStore::new(BUDGET);
+    let mut w = StepWriter::create(&mut store, key(STEP)?)?;
+    let (mut head, frames) = heat::write(&mut store, &mut w, &h, Encoding::LOSSLESS)?;
+    head["fields"]["temperature"] = json!(true);
+    commit(&mut store, &mut w, &head, &frames)?;
+    assert!(invalid(&read_heat(&store)));
+
+    let mut m = magnetostatic();
+    m.potential.clear();
+    let mut store = MemoryStore::new(BUDGET);
+    let mut w = StepWriter::create(&mut store, key(STEP)?)?;
+    let (mut head, frames) = magnetostatic::write(&mut store, &mut w, &m, Encoding::LOSSLESS)?;
+    head["fields"]["potential"] = json!(true);
+    commit(&mut store, &mut w, &head, &frames)?;
+    assert!(invalid(&read_magnetostatic(&store)));
     Ok(())
 }
 

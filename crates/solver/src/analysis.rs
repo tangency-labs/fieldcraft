@@ -1062,6 +1062,15 @@ pub enum StepResult {
 }
 
 impl StepResult {
+    /// Dispatch once at the boundary with the legacy result types.
+    pub fn published(&self) -> Option<&dyn crate::output::PublishedResult> {
+        match self {
+            Self::Heat(r) => Some(r),
+            Self::Magnetostatic(r) => Some(r),
+            _ => None,
+        }
+    }
+
     pub fn step(&self) -> &str {
         match self {
             StepResult::Static(r) => &r.step,

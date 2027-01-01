@@ -487,7 +487,7 @@ pub fn plot(view: &ResultsView, result: &Arc<StepResult>, traced: &TraceCache) -
     let k = frame_index(r, view.pick())?;
     let f = frame(r, view.pick())?;
     let fv = FlowView::of(view, r).into_owned();
-    let contour = match view.contour.filter(|c| matches!(c, Field::Velocity | Field::Pressure | Field::Temperature)) {
+    let contour = match view.contour.filter(|c| matches!(*c, Field::Velocity | Field::Pressure | Field::Temperature)) {
         Some(field) => {
             let values = cell_values(r, field, f)?;
             interior_range(r, &values).map(|(min, max)| CellContour { field, bands: view.bands(min.1, max.1), min, max, values })

@@ -309,7 +309,7 @@ fn the_check_names_output_a_step_will_not_write() {
     let t = text(&m);
     let has = |needle: &str| t.iter().any(|t| t.contains(needle));
     assert!(has("warning: step `Bend`: requests temperature, which a static step does not compute"), "{t:#?}");
-    assert!(has("warning: step `Modes`: requests no output, so it writes no results"), "{t:#?}");
+    assert!(has("warning: step `Modes`: requests no selectable fields"), "{t:#?}");
 
     // A pure heat transfer step computes no stress; a coupled one computes both.
     let mut m = defined();

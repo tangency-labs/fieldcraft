@@ -66,11 +66,14 @@
 
 use std::borrow::Cow;
 
+use crate::output::{Access, NodalField, Projection, PublishedResult, Values, View};
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::frame::norm;
 use fieldcraft_fem::heat::{Conduction, PointFlux, face_film, face_radiation, face_weights};
 use fieldcraft_fem::mortar::face_area_vector;
 use fieldcraft_fem::{DofKind, DofLayout, DofSet};
+use fieldcraft_model::output::heat as output;
+use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{
     ElementKind, Load, Model, Procedure, Resolved, STEFAN_BOLTZMANN, SectionKind, Step, TEMPERATURE_DOF, TableRange, TemperatureDependent,
     TemperatureTable,
@@ -420,7 +423,7 @@ impl<'m> HistoryRecord<'m> {
                 _ => {}
             }
         }
-        let start = (initial, 0, 0.0, 0, Some(0));
+        let start = (initial, 0, 0.0, 0, step.requests(output::TEMPERATURE).then_some(0));
         HistoryRecord { prescribed, surroundings, supplies, range: [initial; 2], heated: false, cooled: false, min: start, max: start }
     }
 
@@ -490,11 +493,14 @@ pub struct LoadFlow {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeatResult {
     pub step: String,
-    /// Node labels with a temperature, sorted; per-node vectors follow this order.
+    /// Sorted labels of the solved domain, even when no fields were requested.
     pub nodes: Vec<u32>,
-    /// The time of each frame (one frame at time 0 for a steady step).
+    /// Actual end time, including a step with no published frames.
+    #[serde(skip)]
+    pub end_time: f64,
+    /// The times of the published states, independent of the temperature arrays.
     pub times: Vec<f64>,
-    /// Nodal temperatures per frame; the last frame is the end of the step.
+    /// Nodal temperatures per published frame, empty when omitted.
     pub frames: Vec<Vec<f64>>,
     /// Heat flux averaged at the nodes, at the end of the step.
     pub flux: Vec<[f64; 3]>,
@@ -524,6 +530,47 @@ pub struct HeatResult {
     pub history: Option<HeatHistory>,
 }
 
+pub const TEMPERATURE: View =
+    View::new(output::TEMPERATURE, Quantity::Temperature, output::TEMPERATURE.id, output::TEMPERATURE.label, Projection::Scalar);
+pub const FLUX: View = View::new(output::FLUX, Quantity::HeatFlux, output::FLUX.id, "Heat flux magnitude", Projection::Magnitude);
+
+pub const FIELDS: &[NodalField] = &[
+    NodalField { id: output::TEMPERATURE.id, probe_key: "temperature", unit: Quantity::Temperature, views: &[TEMPERATURE] },
+    NodalField { id: output::FLUX.id, probe_key: "heat_flux", unit: Quantity::HeatFlux, views: &[FLUX] },
+    NodalField { id: "reaction", probe_key: "reaction", unit: Quantity::Power, views: &[] },
+];
+
+impl PublishedResult for HeatResult {
+    fn fields(&self) -> &'static [NodalField] {
+        FIELDS
+    }
+
+    fn access(&self, id: &str, frame: Option<usize>) -> Access<'_> {
+        let last = self.times.len().saturating_sub(1);
+        let frame = frame.unwrap_or(last);
+        if id == "reaction" && frame == last && !self.reaction.is_empty() {
+            return Access::Stored(Values::Scalar(&self.reaction));
+        }
+        if frame >= self.times.len() {
+            return Access::Unavailable;
+        }
+        if id == output::TEMPERATURE.id
+            && let Some(t) = self.frames.get(frame)
+        {
+            return Access::Stored(Values::Scalar(t));
+        }
+        if id == output::FLUX.id && !self.flux.is_empty() {
+            if frame == last {
+                return Access::Stored(Values::Vector(Cow::Borrowed(&self.flux)));
+            }
+            if let Some(t) = self.frames.get(frame) {
+                return Access::Recoverable(Box::new(move |model| self.recover_flux(model, frame, t).map(Values::Vector)));
+            }
+        }
+        Access::Unavailable
+    }
+}
+
 impl HeatResult {
     /// The temperatures at the end of the step.
     pub fn temperature(&self) -> &[f64] {
@@ -536,10 +583,13 @@ impl HeatResult {
     /// their temperatures with the same extrapolation and averaging as the final frame;
     /// the final frame borrows the stored flux. No additional frame history is kept.
     pub fn flux_at(&self, model: &Model, frame: usize) -> Result<Cow<'_, [[f64; 3]]>> {
-        let t = self.frames.get(frame).ok_or_else(|| Error::Invalid(format!("step `{}` has no frame {frame}", self.step)))?;
-        if frame + 1 == self.frames.len() {
-            return Ok(Cow::Borrowed(&self.flux));
+        match self.read(output::FLUX.id, Some(frame), Some(model))? {
+            Values::Vector(flux) => Ok(flux),
+            Values::Scalar(_) => Err(Error::Invalid("heat flux must be a vector".into())),
         }
+    }
+
+    fn recover_flux(&self, model: &Model, frame: usize, t: &[f64]) -> Result<Cow<'_, [[f64; 3]]>> {
         if t.len() != self.nodes.len() || t.iter().any(|v| !v.is_finite()) {
             return Err(Error::Invalid(format!("step `{}` frame {frame} has invalid temperatures", self.step)));
         }
@@ -943,7 +993,12 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
             let mut t = vec![tr.initial_temperature; n];
             let mut radiated = radiate(&p.radiation, &p.mesh.layout, &t, None)?.0;
             let mut previous = t.clone();
-            let (mut frames, mut times) = (vec![t.clone()], vec![0.0]);
+            let save = step.requests(output::TEMPERATURE);
+            let (mut frames, mut times) = (Vec::new(), Vec::new());
+            if save {
+                frames.push(t.clone());
+                times.push(0.0);
+            }
             let mut stopped = None;
             let mut record = HistoryRecord::new(model, resolved, &p.mesh, step, tr.initial_temperature);
             if tr.theta < 1.0 {
@@ -1002,12 +1057,12 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
                 }
                 radiated = lost;
                 previous = std::mem::replace(&mut t, next);
-                let kept = i % every == 0 || i == steps;
+                let kept = save && (i % every == 0 || i == steps);
                 record.conditions(t_end);
                 record.state(&t, t_end, i, kept.then_some(frames.len()));
-                if kept {
+                if kept && i != steps {
                     frames.push(t.clone());
-                    times.push(if i == steps { tr.end_time } else { i as f64 * dt });
+                    times.push(t_end);
                 }
             }
             history = Some(record.finish(&p.mesh.labels));
@@ -1022,6 +1077,9 @@ fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Resu
                 }
             }
             let rate = t.iter().zip(&previous).map(|(a, b)| (a - b) / dt).collect();
+            // The balance and material checks always need the working end state.
+            frames.push(t);
+            times.push(tr.end_time);
             (times, frames, rate, radiated)
         }
         None => {
@@ -1246,7 +1304,7 @@ pub fn solve_heat(model: &Model, step: Option<&str>, limits: &Limits) -> Result<
     // Σ (f − K_film T − r) = Σ (f − K T − r) since conduction alone has zero row sums.
     let applied_total: f64 = out.iter().zip(&s.f).map(|(a, b)| b - a).sum();
     let reaction_total: f64 = reaction.iter().sum();
-    let (flux, elements) = fluxes(&s.mesh, t)?;
+    let (flux, elements) = if step.requests(output::FLUX) { fluxes(&s.mesh, t)? } else { (Vec::new(), Vec::new()) };
     let loads = load_flows(model, &resolved, &s.mesh, step, t)?;
     // Measured against the gross heat flows, which cancel in the net sums.
     let scale = reaction.iter().chain(&s.f).chain(&s.radiated).map(|v| v.abs()).sum::<f64>();
@@ -1254,9 +1312,17 @@ pub fn solve_heat(model: &Model, step: Option<&str>, limits: &Limits) -> Result<
         warnings.push(format!("heat supplied and removed differ by {:.3e}", (applied_total + reaction_total).abs()));
     }
     let stats = Stats { dofs: s.mesh.layout.dofs(), equations: s.eqs.neq(), factor_entries: s.factor_entries, lanczos_vectors: 0 };
+    let end_time = s.times.last().copied().unwrap_or_default();
+    if !step.requests(output::TEMPERATURE) {
+        s.frames.clear();
+        if flux.is_empty() {
+            s.times.clear();
+        }
+    }
     Ok(HeatResult {
         step: step.name.clone(),
         nodes: s.mesh.labels,
+        end_time,
         times: s.times,
         frames: s.frames,
         flux,

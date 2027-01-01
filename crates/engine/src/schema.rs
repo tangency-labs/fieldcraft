@@ -105,6 +105,10 @@ pub enum Kind {
     Bool,
     /// One of these strings: (value, label).
     Choice(&'static [(&'static str, &'static str)]),
+    /// The registered result representations, narrowed to a solved step in the UI.
+    ResultField {
+        allow_none: bool,
+    },
     /// A fixed-length list of numbers, one per label (`["x", "y", "z"]`); `nullable` entries may
     /// be null (a free degree of freedom).
     Vector {
@@ -149,6 +153,9 @@ pub enum Kind {
     /// Any of these values, as a list: (the value as JSON text, label), e.g. `("1", "UX")` or
     /// `("\"stress\"", "Stress")`.
     Multi(&'static [(&'static str, &'static str)]),
+    /// The procedure determines the selectable quantities. Editing a step can
+    /// omit the procedure, so the command resolves the final request.
+    StepOutput,
     /// A number at least `min`, or the string `"auto"`.
     NumberOrAuto {
         dim: Dim,
@@ -897,6 +904,22 @@ pub const fn table(key: &'static str, label: &'static str, dim: Dim, columns: &'
     field(key, label, Kind::Points { dim, columns, max })
 }
 /// Any of `options` (each a value as JSON text, and a label), as a list.
+pub const fn result_field(label: &'static str, allow_none: bool) -> Field {
+    field("field", label, Kind::ResultField { allow_none })
+}
+
+pub fn result_choices(allow_none: bool) -> Vec<(&'static str, &'static str)> {
+    let mut choices: Vec<_> = crate::results::Field::all().map(|f| (f.id(), f.label())).collect();
+    if allow_none {
+        choices.push(("none", "None"));
+    }
+    choices
+}
+
+pub const fn step_output() -> Field {
+    field("output", "Output", Kind::StepOutput)
+}
+
 pub const fn multi(key: &'static str, label: &'static str, options: &'static [(&'static str, &'static str)]) -> Field {
     field(key, label, Kind::Multi(options))
 }
@@ -1431,6 +1454,10 @@ fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem
             None => Some(ProblemKind::NotText),
         },
         Kind::Bool => (!v.is_boolean()).then_some(ProblemKind::NotABool),
+        Kind::ResultField { allow_none } => match v.as_str() {
+            Some(id) if (allow_none && id == "none") || crate::results::Field::parse(id).is_some() => None,
+            _ => Some(ProblemKind::NotAChoice),
+        },
         Kind::Choice(options) => match v.as_str() {
             Some(s) if options.iter().any(|(o, _)| *o == s) => None,
             _ => Some(ProblemKind::NotAChoice),
@@ -1529,6 +1556,10 @@ fn value_problem(f: &'static Field, v: &Value, path: &str, out: &mut Vec<Problem
                 None
             }
             _ => Some(ProblemKind::NotAList { max, what: if columns == XYZ { "points [x, y, z]" } else { "rows of numbers" } }),
+        },
+        Kind::StepOutput => match v.as_array() {
+            Some(ids) if ids.iter().all(Value::is_string) => None,
+            _ => Some(ProblemKind::Invalid("a list of output IDs".into())),
         },
         Kind::Multi(options) => match v.as_array() {
             Some(a) if a.iter().all(|x| options.iter().any(|(o, _)| multi_value(o) == *x)) => None,
@@ -1643,6 +1674,18 @@ fn object_schema(fields: &[Field], depth: usize) -> Value {
             required.push(json!(f.key));
         }
     }
+    // A headless client gets the same declarations as the form, including
+    // defaults even when a particular procedure still has unfilled parameters.
+    if let Some(output) = properties.get_mut("output")
+        && fields.iter().any(|f| matches!(f.kind, Kind::StepOutput))
+        && let Some(Kind::Variants { variants, .. }) = fields.iter().find(|f| f.key == "procedure").map(|f| f.kind)
+    {
+        let specs = variants
+            .iter()
+            .filter_map(|v| Some((v.tag, fieldcraft_model::OutputSpec::for_tag(v.tag)?)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        output["x-procedure-outputs"] = json!(specs);
+    }
     let mut s = json!({"type": "object", "properties": properties});
     if !required.is_empty() {
         s["required"] = Value::Array(required);
@@ -1688,6 +1731,7 @@ fn field_schema(f: &Field, depth: usize) -> Value {
         Kind::Text | Kind::Path { .. } => json!({"type": "string"}),
         Kind::Topology { entity, body_key } => json!({"type": "string", "x-topology": entity.label(), "x-body": body_key}),
         Kind::Bool => json!({"type": "boolean"}),
+        Kind::ResultField { allow_none } => json!({"enum": result_choices(allow_none).into_iter().map(|(id, _)| id).collect::<Vec<_>>()}),
         Kind::Choice(options) => json!({"enum": options.iter().map(|(o, _)| *o).collect::<Vec<_>>()}),
         Kind::Vector { labels, nullable, .. } => {
             let item = if nullable { json!({"type": ["number", "null"]}) } else { json!({"type": "number"}) };
@@ -1762,6 +1806,7 @@ fn field_schema(f: &Field, depth: usize) -> Value {
             }
             json!({"type": "array", "items": item, "maxItems": max})
         }
+        Kind::StepOutput => json!({"type": "array", "items": {"type": "string"}, "uniqueItems": true}),
         Kind::Multi(options) => {
             json!({"type": "array", "items": {"enum": options.iter().map(|(o, _)| multi_value(o)).collect::<Vec<_>>()}, "uniqueItems": true})
         }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fluid_regions::MAX_FV_PROBES;
 use crate::fluid_zones::curve_value;
+pub use crate::output::{OutputOption, OutputSpec, OutputVariable};
 use crate::{Error, Friction, Model, Result, check_name, context, finite, nonnegative, positive, require};
 
 /// Most steps in a model.
@@ -1873,89 +1874,14 @@ impl Procedure {
         Ok(())
     }
 
-    /// The output a step of this procedure requests unless told otherwise.
+    /// The shared declaration for this procedure, also usable by a form with
+    /// incomplete procedure parameters through `OutputSpec::for_tag`.
+    pub fn output_spec(&self) -> OutputSpec {
+        OutputSpec::for_tag(self.name()).unwrap_or_default()
+    }
+
     pub fn default_output(&self) -> BTreeSet<OutputVariable> {
-        match self {
-            Procedure::Static {} | Procedure::NonlinearStatic(_) => OutputVariable::ALL.into_iter().collect(),
-            Procedure::Frequency { .. } | Procedure::Buckle { .. } | Procedure::Harmonic(_) => [OutputVariable::Displacement].into_iter().collect(),
-            Procedure::ExplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
-            // Velocity, pressure and wall forces, always.
-            Procedure::Fluid { .. } | Procedure::FluidFv(_) => BTreeSet::new(),
-            Procedure::HeatTransfer { .. } => [OutputVariable::Temperature, OutputVariable::HeatFlux].into_iter().collect(),
-            // As an explicit step's: the motion and the element stresses of each frame.
-            Procedure::ImplicitDynamic(_) => [OutputVariable::Displacement, OutputVariable::Stress].into_iter().collect(),
-            Procedure::Cavity { .. } | Procedure::Driven { .. } => [OutputVariable::ElectricField].into_iter().collect(),
-            Procedure::Magnetostatic {} => [OutputVariable::MagneticPotential, OutputVariable::MagneticField].into_iter().collect(),
-            Procedure::CoupledTemperatureDisplacement {} => {
-                OutputVariable::ALL.into_iter().chain([OutputVariable::Temperature, OutputVariable::HeatFlux]).collect()
-            }
-        }
-    }
-}
-
-/// A result a step writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OutputVariable {
-    /// Nodal displacements (mode shapes in a frequency step).
-    Displacement,
-    /// Reaction forces at constrained nodes.
-    ReactionForce,
-    Stress,
-    Strain,
-    /// The equivalent plastic strain of plastic materials: at the integration points and
-    /// averaged at the nodes, per frame of a nonlinear static step.
-    PlasticStrain,
-    /// Nodal temperatures (heat transfer).
-    Temperature,
-    /// Heat flux at the integration points (heat transfer).
-    HeatFlux,
-    /// The electric field of each mode (electromagnetic steps).
-    ElectricField,
-    /// Nodal magnetic vector potential \(A_z\) (magnetostatic steps).
-    MagneticPotential,
-    /// Magnetic field \(\mathbf{B}\) at the nodes and integration points (magnetostatic steps).
-    MagneticField,
-}
-
-impl OutputVariable {
-    /// The structural variables.
-    pub const ALL: [OutputVariable; 4] =
-        [OutputVariable::Displacement, OutputVariable::ReactionForce, OutputVariable::Stress, OutputVariable::Strain];
-
-    /// The name commands and files use for it.
-    pub fn name(self) -> &'static str {
-        match self {
-            OutputVariable::Displacement => "displacement",
-            OutputVariable::ReactionForce => "reaction_force",
-            OutputVariable::Stress => "stress",
-            OutputVariable::Strain => "strain",
-            OutputVariable::PlasticStrain => "plastic_strain",
-            OutputVariable::Temperature => "temperature",
-            OutputVariable::HeatFlux => "heat_flux",
-            OutputVariable::ElectricField => "electric_field",
-            OutputVariable::MagneticPotential => "magnetic_potential",
-            OutputVariable::MagneticField => "magnetic_field",
-        }
-    }
-
-    /// Whether a step of `procedure` computes it.
-    pub fn computed_by(self, procedure: &Procedure) -> bool {
-        match self {
-            OutputVariable::Temperature | OutputVariable::HeatFlux => procedure.is_thermal(),
-            OutputVariable::ElectricField => procedure.is_electromagnetic(),
-            // A harmonic step keeps the complex displacements only.
-            OutputVariable::ReactionForce | OutputVariable::Stress | OutputVariable::Strain if matches!(procedure, Procedure::Harmonic(_)) => false,
-            OutputVariable::MagneticPotential | OutputVariable::MagneticField => procedure.is_magnetostatic(),
-            // Plastic materials act in nonlinear static and explicit steps only.
-            OutputVariable::PlasticStrain => matches!(procedure, Procedure::NonlinearStatic(_) | Procedure::ExplicitDynamic(_)),
-            _ => procedure.is_structural(),
-        }
-    }
-
-    /// Whether the variable is a temperature result (else a structural one).
-    pub fn is_thermal(self) -> bool {
-        matches!(self, OutputVariable::Temperature | OutputVariable::HeatFlux)
+        self.output_spec().defaults()
     }
 }
 
@@ -1980,11 +1906,21 @@ impl Step {
         Step { name: name.into(), output: procedure.default_output(), procedure, boundary_conditions: BTreeSet::new(), loads: BTreeSet::new() }
     }
 
-    /// Change the procedure. Moving between a structural and a fluid procedure starts from the
-    /// new procedure's default output and, for a fluid step, nothing active (a fluid step takes
-    /// its conditions from its domain); between structural procedures the output and table stay.
+    /// The solver's request, independent of the fields it needs for its working state.
+    pub fn requests(&self, option: OutputOption) -> bool {
+        self.output.contains(&option.variable())
+    }
+
+    /// Validate a new request. Older models can still load and report incompatible
+    /// selections through model.check.
+    pub fn validate_output(&self) -> Result<()> {
+        self.procedure.output_spec().validate(self.procedure.name(), &self.output)
+    }
+
+    /// A different procedure starts with its own defaults. Editing its parameters
+    /// preserves even an explicitly empty selection.
     pub fn set_procedure(&mut self, procedure: Procedure) {
-        if procedure.is_fluid() != self.procedure.is_fluid() {
+        if procedure.name() != self.procedure.name() {
             self.output = procedure.default_output();
             if procedure.is_fluid() {
                 self.boundary_conditions.clear();

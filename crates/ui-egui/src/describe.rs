@@ -161,6 +161,9 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
         Kind::Number { .. } => v.as_f64().map_or_else(|| crate::context::value_text(v), |x| with_unit(x, unit.as_deref())),
         Kind::Integer { .. } => v.as_i64().map_or_else(|| crate::context::value_text(v), |x| quantity(x as f64)),
         Kind::Bool => (if v.as_bool() == Some(true) { "yes" } else { "no" }).into(),
+        Kind::ResultField { .. } => {
+            v.as_str().and_then(fieldcraft_engine::results::Field::parse).map_or_else(|| crate::context::value_text(v), |f| f.label().to_string())
+        }
         Kind::Choice(options) => {
             let s = v.as_str().unwrap_or_default();
             options.iter().find(|(o, _)| *o == s).map_or_else(|| s.to_string(), |(_, l)| (*l).to_string())
@@ -237,6 +240,7 @@ fn scalar(f: &Field, v: &Value, units: &DisplaySystem) -> String {
         Kind::Points { columns, .. } => {
             v.as_array().map_or_else(|| crate::context::value_text(v), |a| plural(a.len(), if columns == schema::XYZ { "point" } else { "row" }))
         }
+        Kind::StepOutput => list(v, |x| x.as_str().map(str::to_owned)),
         Kind::Multi(options) => {
             list(v, |x| options.iter().find(|(o, _)| fieldcraft_engine::schema::multi_value(o) == *x).map(|(_, l)| (*l).to_string()))
         }

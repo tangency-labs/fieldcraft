@@ -83,14 +83,7 @@ pub(super) fn pick(model: &fieldcraft_model::Model, result: &StepResult, field: 
             if mode.is_some() {
                 return Err(EngineError::invalid("mode", "heat results have no modes"));
             }
-            let last = h.frames.len().checked_sub(1).ok_or_else(|| EngineError::invalid("frame", "heat result has no stored temperatures"))?;
-            let k = frame.unwrap_or(last);
-            if k > last {
-                return Err(EngineError::invalid("frame", format!("must be from 0 to {last}")));
-            }
-            if field == Field::HeatFlux && k != last {
-                return Err(EngineError::invalid("field", "heat flux is stored only for the final state; select the final frame"));
-            }
+            crate::results::heat_state(h, pick)?;
         }
         Kind::Explicit(e) => {
             if mode.is_some() {
@@ -447,12 +440,13 @@ mod tests {
         assert!(s.execute("results.path", &p).unwrap()["values"].as_array().unwrap().iter().all(|v| v.as_f64() == Some(0.0)));
         p["frame"] = json!(2);
         assert!(s.execute("results.path", &p).is_err());
-        // A stored thermal frame may be sampled, but final-only heat flux may not.
+        // A stored thermal frame may be sampled. Recovery requires a matching conducting mesh.
         let nodes = s.result("Bend").unwrap().nodes().to_vec();
         let count = nodes.len();
         let heat = fieldcraft_solver::HeatResult {
             step: "Bend".into(),
             nodes,
+            end_time: 1.0,
             times: vec![0.0, 1.0],
             frames: vec![vec![300.0; count], vec![310.0; count]],
             flux: vec![[2.0, 0.0, 0.0]; count],

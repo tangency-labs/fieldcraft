@@ -507,6 +507,7 @@ fn heat_result() -> fieldcraft_solver::HeatResult {
     fieldcraft_solver::HeatResult {
         step: "Heat".into(),
         nodes: vec![1, 2, 3],
+        end_time: 0.5,
         times: vec![0.0, 0.5],
         frames: vec![vec![293.15; 3], vec![300.0, 310.0, f64::NAN]],
         flux: vec![[1.0, 0.0, -0.0]; 3],

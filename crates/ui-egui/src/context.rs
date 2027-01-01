@@ -694,6 +694,11 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                         }
                     });
                     let cx = crate::form::Context {
+                        step: if spec.id == "model.step.edit" {
+                            obj.get("name").and_then(Value::as_str).and_then(|name| session.model.step(name))
+                        } else {
+                            None
+                        },
                         units: &units,
                         names: &|c| {
                             let mut names = session.names(c);

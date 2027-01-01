@@ -287,6 +287,14 @@ element names, cards and keywords):
 - **Files.** A model deserializes by replaying its contents through the same checked methods the
   commands use, so a file cannot hold what commands would refuse.
 
+## Step output
+
+The procedure declares selectable quantities and defaults. The step records the resolved
+selection. The solved result describes what a reader can access at each state. The
+[step output reference](solvers/step-output.md) covers the shared UI, command and solver
+interfaces with examples from magnetostatics and heat transfer. The
+[changeover checklist](solvers/step-output-migration.md) tracks the remaining result types.
+
 ## Implicit solver
 
 `fieldcraft-solver` solves a model's linear static and frequency steps (`solve.static`,

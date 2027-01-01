@@ -5020,7 +5020,7 @@ fn probe_rows(reply: &Value, plot: Option<&results::Plot>, units: &DisplaySystem
     }
     let contour = plot.and_then(|p| p.contour.as_ref().map(|c| (c.field, c.at(p.result.nodes(), node), &p.result)));
     if let Some((field, v, result)) =
-        contour.filter(|(f, ..)| !matches!(f, Field::VonMises | Field::Temperature) && !f.label().starts_with("Displacement"))
+        contour.filter(|(f, ..)| !matches!(*f, Field::VonMises | Field::Temperature) && !f.label().starts_with("Displacement"))
     {
         let label = if plot.is_some_and(|p| p.amplitude.is_some()) { format!("Displayed {}", field.label()) } else { field.label().to_string() };
         rows.push((label, results::with_unit(results::number(v), field.unit(result, units).as_deref())));

@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature and heat_flux magnitude (thermal frames), magnetic_potential and magnetic_field with its x/y/z components (magnetostatics), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -54,7 +54,7 @@ pub const ANIMATE: CommandSpec = CommandSpec {
 pub const FRAME: CommandSpec = CommandSpec {
     id: "results.frame",
     label: "Field Frame",
-    params: r#"{"step": "Impact", "frame": 3, "time": 0.002} — shows a field frame of a solved explicit or fluid step, by index from 0 or the frame nearest a time (neither: the last), or of a nonlinear static step (one per converged increment, `time` its load factor), or a harmonic step's frequency (one frame per frequency of its sweep, by `frame`; the reply's `frames` lists them). The shape and recorded contours follow the frame: a nonlinear frame's stresses and contact pressure, gap, status, shear and slip are those of its own converged increment (a frame keeps its stress only when the step's `output` requests stress, and frames past the step's field cap, 30 million values, keep displacements only, showing no stress or contact contours; the complete final frame always has the final fields)"#,
+    params: r#"{"step": "Impact", "frame": 3, "time": 0.002} — shows a field frame of a solved explicit, heat transfer or fluid step, by index from 0 or the frame nearest a time (neither: the last), or of a nonlinear static step (one per converged increment, `time` its load factor), or a harmonic step's frequency (one frame per frequency of its sweep, by `frame`; the reply's `frames` lists them). The shape and recorded contours follow the frame: a nonlinear frame's stresses and contact pressure, gap, status, shear and slip are those of its own converged increment (a frame keeps its stress only when the step's `output` requests stress, and frames past the step's field cap, 30 million values, keep displacements only, showing no stress or contact contours; the complete final frame always has the final fields)"#,
     form: Some(super::forms::FRAME),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -74,7 +74,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
 pub const EXPORT_VTU: CommandSpec = CommandSpec {
     id: "results.export.vtu",
     label: "Export VTU",
-    params: r#"{"step": "Load", "path": "out.vtu" | "out.vti" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary", "slice": false} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity, pressure and vorticity per frame; `.pvd` frames); with `slice: true` the slice `results.slice` shows instead, as triangles with those fields averaged at the nodes and interpolated onto the plane as point data (without the hidden cells; whole when a section view cuts the picture). Fluid steps on a lattice write their grid as VTK image data, a `.vti` path (one frame, the last) or `out_0000.vti`, … beside a `.pvd`, with cell arrays velocity, pressure, solid (1 in cells that are not fluid, where velocity and pressure are 0) and, when the frames have them, temperature, fill and density. Replies {files, bytes, points, cells}"#,
+    params: r#"{"step": "Load", "path": "out.vtu" | "out.vti" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary", "slice": false} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: requested temperature per frame and requested heat_flux on the last. Flux alone gives one state at the end time. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity, pressure and vorticity per frame; `.pvd` frames); with `slice: true` the slice `results.slice` shows instead, as triangles with those fields averaged at the nodes and interpolated onto the plane as point data (without the hidden cells; whole when a section view cuts the picture). Fluid steps on a lattice write their grid as VTK image data, a `.vti` path (one frame, the last) or `out_0000.vti`, … beside a `.pvd`, with cell arrays velocity, pressure, solid (1 in cells that are not fluid, where velocity and pressure are 0) and, when the frames have them, temperature, fill and density. Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -177,6 +177,7 @@ impl Want {
             (Want::Any, _) | (Want::Frames | Want::Fluid | Want::Flow, Kind::Fluid(_)) | (Want::Flow, Kind::FluidFv(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
+            (Want::Frames, Kind::Heat(h)) => !h.times.is_empty(),
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Driven, Kind::Driven(_)) => true,
             (Want::Modes | Want::Frames | Want::Fluid | Want::Flow | Want::Driven, _) => false,
@@ -186,7 +187,7 @@ impl Want {
         match self {
             Want::Any => "solved",
             Want::Modes => "frequency, buckling or cavity",
-            Want::Frames => "explicit, fluid, nonlinear static or harmonic",
+            Want::Frames => "explicit, fluid, heat transfer, nonlinear static or harmonic",
             Want::Fluid | Want::Flow => "fluid",
             Want::Driven => "driven",
             Want::Mesh(_) => "mesh-solved",
@@ -260,7 +261,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
     let field = match name.as_str() {
         "none" => None,
         id => Some(Field::parse(id).ok_or_else(|| {
-            let ids: Vec<&str> = Field::ALL.iter().map(|f| f.id()).collect();
+            let ids: Vec<&str> = Field::all().map(|f| f.id()).collect();
             EngineError::Params(format!("unknown field `{id}` (one of {}, or none)", ids.join(", ")))
         })?),
     };
@@ -298,6 +299,13 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
             _ => format!("step `{step}` has no {}", f.label().to_lowercase()),
         };
         return Err(EngineError::Params(lacks));
+    }
+    if let Some(f) = field
+        && let Some((r, false)) = s.latest_result(&step)
+        && let Some(view) = s.results_view.as_ref().filter(|v| v.step == step)
+        && f.availability(r, view.pick()) == fieldcraft_solver::Availability::Recoverable
+    {
+        return Err(EngineError::Params("Recovering heat flux at this frame requires the original model.".into()));
     }
     if let Some(f) = field.filter(|f| f.needs_current_solve())
         && let Some((r, current)) = s.latest_result(&step)
@@ -435,6 +443,7 @@ fn frame(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Kind::Static(r)) => r.nonlinear.as_ref().map(|h| h.load_factors()).unwrap_or_default(),
         Some(Kind::Fluid(f)) => f.frames.iter().map(|f| f.time).collect(),
         Some(Kind::FluidFv(f)) => f.frames.iter().map(|f| f.time).collect(),
+        Some(Kind::Heat(h)) => h.times.clone(),
         Some(Kind::Harmonic(h)) => h.frequencies(),
         _ => Vec::new(),
     };
@@ -464,8 +473,17 @@ fn frame(s: &mut Session, p: &Value) -> Result<Value> {
         (None, Some(_)) => return Err(EngineError::param("time", ProblemKind::NotANumber)),
         (None, None) => last,
     };
+    let stale = s.latest_result(&step).filter(|(_, current)| !current).map(|(r, _)| r.clone());
     let v = view_of(s, &step)?;
     v.frame = Some(k);
+    if let Some(result) = stale
+        && v.contour.is_some_and(|f| f.availability(&result, v.pick()) == fieldcraft_solver::Availability::Recoverable)
+    {
+        v.contour = None;
+        let mut report = s.results_report();
+        report["contour_unavailable"] = json!("Recovering heat flux at this frame requires the original model.");
+        return Ok(report);
+    }
     Ok(s.results_report())
 }
 
@@ -1250,7 +1268,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Kind::Explicit(e) => frames(e.frames.len(), "field frames")?,
-        Kind::Heat(h) => frames(h.frames.len(), "temperatures")?,
+        Kind::Heat(h) => frames(h.times.len(), "published heat fields")?,
         Kind::FluidFv(f) => frames(f.frames.len(), "frames")?,
     };
     if states.len() > MAX_VTU_FILES {
@@ -1309,7 +1327,7 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(c) => fluid_forces::slice_fields(&s.model, f, &c.points, k, &display)?,
                 None => fluid_forces::frame_fields(f, k, &display)?,
             },
-            _ => vtu_fields(&r, state, &nodes, &elements, &display),
+            _ => vtu_fields(&r, state, &nodes, &elements, &display)?,
         };
         let data: Vec<(&str, f64)> = data.iter().map(|(n, v)| (*n, *v)).collect();
         Ok((time, vtk::write_vtu_in(model, &fields, &data, encoding, &units)?))
@@ -1403,13 +1421,9 @@ fn scalars(values: &[f64]) -> Vec<[f64; 1]> {
 
 /// The fields of one state of a result, its time (load factor, mode number), its field data and
 /// the units of each, every value in `display`.
-fn vtu_fields(
-    r: &crate::StepResult,
-    state: State,
-    nodes: &[u32],
-    elements: &[u32],
-    display: &fieldcraft_model::DisplaySystem,
-) -> (f64, Vec<fieldcraft_io::vtk::Field>, Vec<(&'static str, f64)>, Vec<(String, String)>) {
+type VtuFields = (f64, Vec<fieldcraft_io::vtk::Field>, Vec<(&'static str, f64)>, Vec<(String, String)>);
+
+fn vtu_fields(r: &crate::StepResult, state: State, nodes: &[u32], elements: &[u32], display: &fieldcraft_model::DisplaySystem) -> Result<VtuFields> {
     use crate::results::Quantity as Q;
     use fieldcraft_io::vtk::{Field, Location};
     let mut fields = Vec::new();
@@ -1423,7 +1437,9 @@ fn vtu_fields(
     }
     let heat = matches!(r.kind(), Kind::Heat(_));
     let mut add = |name: &str, location: Location, components: usize, mut values: Vec<f64>, integer: bool| {
+        let published = r.published().and_then(|source| source.fields().iter().find(|f| f.id == name));
         let unit = match name {
+            _ if published.is_some() => published.map_or(Unit::Plain, |f| Unit::Of(f.unit)),
             "displacement" => Unit::Of(Q::Length),
             "rotation" => Unit::Of(Q::Angle),
             "reaction" if heat => Unit::Of(Q::Power),
@@ -1431,7 +1447,6 @@ fn vtu_fields(
             "stress" | "von_mises" => Unit::Of(Q::Pressure),
             "temperature" => Unit::Of(Q::Temperature),
             "velocity" => Unit::Of(Q::Velocity),
-            "heat_flux" => Unit::Of(Q::HeatFlux),
             "mode_shape" => Unit::Factor(crate::results::mode_scale(r, display).0),
             _ => Unit::Plain,
         };
@@ -1527,7 +1542,7 @@ fn vtu_fields(
             m as f64
         }
         (Kind::Explicit(e), State::Frame(k)) => {
-            let Some(f) = e.frames.get(k) else { return (0.0, fields, data, units) };
+            let Some(f) = e.frames.get(k) else { return Ok((0.0, fields, data, units)) };
             if !f.displacement.is_empty() {
                 add("displacement", point, 3, spread(nodes, &e.nodes, &f.displacement), false);
             }
@@ -1554,11 +1569,18 @@ fn vtu_fields(
         }
         (Kind::Heat(h), State::Frame(k)) => {
             let time = crate::results::shown(Q::Time, h.times.get(k).copied().unwrap_or(0.0), display);
-            if let Some(t) = h.frames.get(k) {
-                add("temperature", point, 1, spread(nodes, &h.nodes, &scalars(t)), false);
-            }
-            if k + 1 == h.frames.len() && !h.flux.is_empty() {
-                add("heat_flux", point, 3, spread(nodes, &h.nodes, &h.flux), false);
+            // The series is stored-only. Recovery is allowed for interactive
+            // reads, but exporting it would change the series' storage policy.
+            if let Some(source) = r.published() {
+                for field in source.fields().iter().filter(|f| !f.views.is_empty()) {
+                    if source.availability(field.id, Some(k)) != fieldcraft_solver::Availability::Stored {
+                        continue;
+                    }
+                    match source.read(field.id, Some(k), None)? {
+                        fieldcraft_solver::output::Values::Scalar(t) => add(field.id, point, 1, spread(nodes, &h.nodes, &scalars(t)), false),
+                        fieldcraft_solver::output::Values::Vector(v) => add(field.id, point, 3, spread(nodes, &h.nodes, &v), false),
+                    }
+                }
             }
             data.push(("time", time));
             time
@@ -1570,7 +1592,7 @@ fn vtu_fields(
             units.push((name.to_string(), display.symbol(q).to_string()));
         }
     }
-    (time, fields, data, units)
+    Ok((time, fields, data, units))
 }
 
 fn export_csv(s: &mut Session, p: &Value) -> Result<Value> {
@@ -2005,6 +2027,14 @@ mod tests {
         let t = vtu_array(&xml, "temperature");
         assert!(t.contains(&100.0), "the heater's temperature");
         assert_eq!(vtu_array(&xml, "heat_flux").len(), 3 * s.model.nodes().len());
+        for (output, temperature, flux) in [(json!(["temperature"]), true, false), (json!(["heat_flux"]), false, true)] {
+            s.execute("model.step.edit", &json!({"name":"Therm","output":output})).unwrap();
+            s.execute("solve.heat", &json!({"step":"Therm"})).unwrap();
+            s.execute("results.export.vtu", &json!({"step":"Therm","path":heat})).unwrap();
+            let xml = std::fs::read_to_string(&heat).unwrap();
+            assert_eq!(xml.contains(r#"Name="temperature""#), temperature);
+            assert_eq!(xml.contains(r#"Name="heat_flux""#), flux);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

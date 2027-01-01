@@ -16,7 +16,12 @@ use crate::store::{ReadStore, WriteStore};
 use crate::{Error, Result};
 
 pub const KIND: &str = "magnetostatic";
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
+
+/// Full results still use schema 1. Schema 2 declares the retained fields explicitly.
+pub fn schema(r: &MagnetostaticResult) -> u32 {
+    if r.potential.is_empty() || r.b.is_empty() { SCHEMA } else { 1 }
+}
 
 /// The head: the step's name and the stats.
 #[derive(Serialize, Deserialize, Default)]
@@ -24,6 +29,14 @@ pub const SCHEMA: u32 = 1;
 struct Head {
     step: String,
     stats: Stats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fields: Option<Fields>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Fields {
+    potential: bool,
+    magnetic_field: bool,
 }
 
 /// Checks the result, then writes it.
@@ -45,26 +58,37 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     enc: Encoding,
 ) -> Result<(Value, Vec<(String, u64)>)> {
     w.labels(store, "nodes", &r.nodes)?;
-    w.field_f64(store, "potential", "nodes", 1, Some("magnetic_vector_potential"), &r.potential, enc)?;
-    w.field_f64(store, "b", "nodes", 3, Some("magnetic_flux_density"), &flat(&r.b), enc)?;
-    if !r.elements.is_empty() {
+    if !r.potential.is_empty() {
+        w.field_f64(store, "potential", "nodes", 1, Some("magnetic_vector_potential"), &r.potential, enc)?;
+    }
+    if !r.b.is_empty() {
+        w.field_f64(store, "b", "nodes", 3, Some("magnetic_flux_density"), &flat(&r.b), enc)?;
         write_elements(store, w, &r.elements)?;
     }
     w.strings(store, "warnings", &r.warnings)?;
     write_bodies(store, w, &r.bodies)?;
-    let head = Head { step: r.step.clone(), stats: r.stats.clone() };
+    let fields = (schema(r) == SCHEMA).then_some(Fields { potential: !r.potential.is_empty(), magnetic_field: !r.b.is_empty() });
+    let head = Head { step: r.step.clone(), stats: r.stats.clone(), fields };
     Ok((head_value(&head, "the magnetostatic head")?, Vec::new()))
 }
 
 pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<MagnetostaticResult> {
+    read_schema(r, 0)
+}
+
+pub(super) fn read_schema<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, schema: u32) -> Result<MagnetostaticResult> {
     let head: Head = read_head(r, "the magnetostatic head")?;
+    if schema == SCHEMA && head.fields.is_none() {
+        return Err(Error::Invalid("missing magnetic field declaration".into()));
+    }
+    let fields = head.fields.unwrap_or(Fields { potential: true, magnetic_field: true });
     let nodes = r.labels("nodes")?;
     let n = nodes.len();
     let potential = r.field_f64("potential", "nodes", 1)?;
-    check_count("the magnetic potential", potential.len(), n, false)?;
+    check_count("the magnetic potential", potential.len(), if fields.potential { n } else { 0 }, false)?;
     let b = records::<3>(&r.field_f64("b", "nodes", 3)?)?;
-    check_count("the magnetic field", b.len(), n, false)?;
-    Ok(MagnetostaticResult {
+    check_count("the magnetic field", b.len(), if fields.magnetic_field { n } else { 0 }, false)?;
+    let result = MagnetostaticResult {
         step: head.step,
         nodes,
         potential,
@@ -73,7 +97,9 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Magnetostati
         bodies: read_bodies(r)?,
         stats: head.stats,
         warnings: r.strings("warnings")?,
-    })
+    };
+    check(&result)?;
+    Ok(result)
 }
 
 fn write_elements<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, elements: &[ElementB]) -> Result<()> {
@@ -117,11 +143,14 @@ fn read_bodies<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<BodyF
     Ok(names.into_iter().zip(force).zip(torque).map(|((name, force), torque)| BodyForce { name, force, torque }).collect())
 }
 
-/// A magnetostatic result is checked for what reading it relies on: ascending nodes and a potential and field per node.
+/// The nodal and integration-point field is a single publication unit.
 pub fn check(m: &MagnetostaticResult) -> Result<()> {
     if !ascending(&m.nodes) {
         return Err(Error::Invalid("its nodes do not ascend".into()));
     }
-    check_count("the magnetic potential", m.potential.len(), m.nodes.len(), false)?;
-    check_count("the magnetic field", m.b.len(), m.nodes.len(), false)
+    if m.nodes.is_empty() || m.b.is_empty() != m.elements.is_empty() || m.elements.iter().any(|e| e.points.is_empty()) {
+        return Err(Error::Invalid("incomplete magnetic field or missing node domain".into()));
+    }
+    check_count("the magnetic potential", m.potential.len(), m.nodes.len(), true)?;
+    check_count("the magnetic field", m.b.len(), m.nodes.len(), true)
 }

@@ -949,7 +949,7 @@ impl Model {
             // A fluid step writes its flow fields always and lists no output.
             if !s.procedure.is_fluid() {
                 if s.output.is_empty() {
-                    d.warning(&subject, "requests no output, so it writes no results");
+                    d.warning(&subject, "requests no selectable fields");
                 }
                 for v in s.output.iter().filter(|v| !v.computed_by(&s.procedure)) {
                     d.warning(&subject, format!("requests {}, which a {} step does not compute", v.name(), s.procedure.name()));

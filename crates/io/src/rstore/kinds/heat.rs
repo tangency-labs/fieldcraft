@@ -20,7 +20,13 @@ use crate::zarr::codec::DataType;
 use crate::{Error, Result};
 
 pub const KIND: &str = "heat";
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
+
+/// Schema 2 allows a step without a temperature history and records the end
+/// time independently of the temperature frame set.
+pub fn schema(r: &HeatResult) -> u32 {
+    if r.frames.is_empty() || r.flux.is_empty() { SCHEMA } else { 1 }
+}
 
 /// The frame set of the temperatures, and its axis (the time of each frame).
 const FRAMES: &str = "frames";
@@ -34,6 +40,15 @@ const LOADS: &str = "loads";
 struct Head {
     step: String,
     stats: Stats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fields: Option<Fields>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Fields {
+    temperature: bool,
+    heat_flux: bool,
+    end_time: f64,
 }
 
 /// Checks the result, then writes it.
@@ -64,21 +79,41 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
     write_summary(store, w, "applied_total", &[r.applied_total])?;
     write_summary(store, w, "reaction_total", &[r.reaction_total])?;
     write_loads(store, w, &r.loads)?;
-    let head = Head { step: r.step.clone(), stats: r.stats.clone() };
+    let fields = (schema(r) == SCHEMA).then_some(Fields { temperature: !r.frames.is_empty(), heat_flux: !r.flux.is_empty(), end_time: r.end_time });
+    let head = Head { step: r.step.clone(), stats: r.stats.clone(), fields };
     Ok((head_value(&head, "the heat head")?, frames))
 }
 
 pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<HeatResult> {
+    read_schema(r, 0)
+}
+
+pub(super) fn read_schema<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, schema: u32) -> Result<HeatResult> {
     let head: Head = read_head(r, "the heat head")?;
+    if schema == SCHEMA && head.fields.is_none() {
+        return Err(Error::Invalid("missing heat field declaration".into()));
+    }
     let nodes = r.labels("nodes")?;
     let n = nodes.len();
     let count = frame_count(r, FRAMES)?;
-    let times = r.axis(FRAMES)?;
+    let mut times = r.axis(FRAMES)?;
     let temperatures = if count == 0 { Vec::new() } else { r.frames_f64(FRAMES, "temperature")? };
     let frames = (0..count).map(|k| frame_of(&temperatures, k, n).map(<[f64]>::to_vec)).collect::<Result<Vec<_>>>()?;
     let flux = records::<3>(&r.field_f64("flux", "nodes", 3)?)?;
     let reaction = r.field_f64("reaction", "nodes", 1)?;
-    Ok(HeatResult {
+    let end_time = if let Some(fields) = head.fields {
+        if fields.temperature == frames.is_empty() || fields.heat_flux == flux.is_empty() {
+            return Err(Error::Invalid("heat fields do not match their declaration".into()));
+        }
+        if !fields.temperature && fields.heat_flux {
+            times.push(fields.end_time);
+        }
+        fields.end_time
+    } else {
+        times.last().copied().ok_or_else(|| Error::Invalid("missing temperature frames".into()))?
+    };
+    let result = HeatResult {
+        end_time,
         step: head.step,
         nodes,
         times,
@@ -93,7 +128,9 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<HeatResult> 
         warnings: r.strings("warnings")?,
         table_ranges: Vec::new(),
         history: None,
-    })
+    };
+    check(&result)?;
+    Ok(result)
 }
 
 /// Writes the temperature frames, one per time; returns the durable frame count.
@@ -132,8 +169,17 @@ pub fn check(h: &HeatResult) -> Result<()> {
     if !ascending(&h.nodes) {
         return Err(Error::Invalid("its nodes do not ascend".into()));
     }
-    if h.times.len() != h.frames.len() {
-        return Err(Error::Invalid(format!("{} frame times for {} frames", h.times.len(), h.frames.len())));
+    let states = if h.frames.is_empty() { usize::from(!h.flux.is_empty()) } else { h.frames.len() };
+    if h.nodes.is_empty()
+        || h.times.len() != states
+        || !h.end_time.is_finite()
+        || h.times.iter().any(|t| !t.is_finite())
+        || h.times.last().is_some_and(|t| *t != h.end_time)
+    {
+        return Err(Error::Invalid("invalid heat domain or frame times".into()));
+    }
+    if h.flux.is_empty() && !h.elements.is_empty() {
+        return Err(Error::Invalid("element flux without nodal heat flux".into()));
     }
     for f in &h.frames {
         check_count("a temperature frame", f.len(), h.nodes.len(), false)?;

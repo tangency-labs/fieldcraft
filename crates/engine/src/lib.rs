@@ -177,6 +177,13 @@ pub enum StepResult {
 }
 
 impl StepResult {
+    pub fn published(&self) -> Option<&dyn fieldcraft_solver::output::PublishedResult> {
+        match self {
+            Self::Implicit(r) => r.published(),
+            _ => None,
+        }
+    }
+
     pub fn step(&self) -> &str {
         match self {
             StepResult::Implicit(r) => r.step(),
@@ -947,6 +954,10 @@ impl Session {
             Some(v) if v.step == result.step() && results::displacements(&result, v.pick()).is_err() => {
                 v.mode = 1;
                 v.frame = None;
+                // A different selection can remove the field shown by the previous solve.
+                if result.published().is_some() && v.contour.is_some_and(|shown| !results::Field::available(&result).any(|field| field == shown)) {
+                    v.contour = results::ResultsView::for_result(&result, &self.model).contour;
+                }
                 // A driven result has no nodal field to contour.
                 if matches!(result.kind(), results::Kind::Driven(_)) {
                     v.contour = None;

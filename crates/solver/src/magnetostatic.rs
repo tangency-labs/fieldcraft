@@ -11,9 +11,12 @@
 
 use std::collections::BTreeSet;
 
+use crate::output::{Access, NodalField, Projection, PublishedResult, Values, View};
 use fieldcraft_fem::element::{Extrapolation, extrapolation};
 use fieldcraft_fem::magnetostatic::{Magnetostatic, PointB};
 use fieldcraft_fem::{DofLayout, DofSet};
+use fieldcraft_model::output::magnetostatic as output;
+use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{ElementKind, Load, MAGNETIC_POTENTIAL_DOF, Model, Procedure, Resolved, SectionKind, Step, VACUUM_PERMEABILITY};
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
@@ -134,7 +137,7 @@ pub struct BodyForce {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MagnetostaticResult {
     pub step: String,
-    /// Node labels with a potential, sorted; per-node vectors follow this order.
+    /// Sorted labels of the solved domain, even when no fields were requested.
     pub nodes: Vec<u32>,
     /// Nodal \(A_z\).
     pub potential: Vec<f64>,
@@ -146,6 +149,37 @@ pub struct MagnetostaticResult {
     pub bodies: Vec<BodyForce>,
     pub stats: Stats,
     pub warnings: Vec<String>,
+}
+
+pub const POTENTIAL: View =
+    View::new(output::POTENTIAL, Quantity::MagneticVectorPotential, output::POTENTIAL.id, "Magnetic potential Az", Projection::Scalar);
+pub const MAGNITUDE: View =
+    View::new(output::FIELD, Quantity::MagneticFluxDensity, output::FIELD.id, "Magnetic field magnitude", Projection::Magnitude);
+const COMPONENTS: &[View] = &[
+    MAGNITUDE,
+    View::new(output::FIELD, Quantity::MagneticFluxDensity, "magnetic_field_x", "Magnetic field X", Projection::Component(0)),
+    View::new(output::FIELD, Quantity::MagneticFluxDensity, "magnetic_field_y", "Magnetic field Y", Projection::Component(1)),
+    View::new(output::FIELD, Quantity::MagneticFluxDensity, "magnetic_field_z", "Magnetic field Z", Projection::Component(2)),
+];
+
+pub const FIELDS: &[NodalField] = &[
+    NodalField { id: output::FIELD.id, probe_key: "magnetic_field", unit: Quantity::MagneticFluxDensity, views: COMPONENTS },
+    NodalField { id: output::POTENTIAL.id, probe_key: "potential", unit: Quantity::MagneticVectorPotential, views: &[POTENTIAL] },
+];
+
+impl PublishedResult for MagnetostaticResult {
+    fn fields(&self) -> &'static [NodalField] {
+        FIELDS
+    }
+
+    fn access(&self, id: &str, frame: Option<usize>) -> Access<'_> {
+        match id {
+            _ if frame.is_some() => Access::Unavailable,
+            id if id == output::POTENTIAL.id && !self.potential.is_empty() => Access::Stored(Values::Scalar(&self.potential)),
+            id if id == output::FIELD.id && !self.b.is_empty() => Access::Stored(Values::Vector(std::borrow::Cow::Borrowed(&self.b))),
+            _ => Access::Unavailable,
+        }
+    }
 }
 
 /// Solve a magnetostatic step: the step named `step`, or the model's only one.
@@ -230,14 +264,15 @@ pub fn solve_magnetostatic(model: &Model, step: Option<&str>, limits: &Limits) -
     let mut q = eqs.rhs(&f, &k);
     factor.solve(&mut q)?;
     let a = eqs.expand(&q, true);
-    let (b, elements) = fields(&mesh, &a)?;
+    let (b, elements) = if step.requests(output::FIELD) { fields(&mesh, &a)? } else { (Vec::new(), Vec::new()) };
     let mut warnings = warnings;
     let bodies = body_forces(&resolved, &mesh, &a, &driven, &mut warnings)?;
     let stats = Stats { dofs: mesh.layout.dofs(), equations: eqs.neq(), factor_entries: factor.entries(), lanczos_vectors: 0 };
     if a.iter().any(|v| !v.is_finite()) || b.iter().flatten().any(|v| !v.is_finite()) {
         return Err(Error::Invalid("the magnetic potential is not finite".into()));
     }
-    Ok(MagnetostaticResult { step: step.name.clone(), nodes: mesh.labels, potential: a, b, elements, bodies, stats, warnings })
+    let potential = if step.requests(output::POTENTIAL) { a } else { Vec::new() };
+    Ok(MagnetostaticResult { step: step.name.clone(), nodes: mesh.labels, potential, b, elements, bodies, stats, warnings })
 }
 
 fn prescribed(model: &Model, resolved: &Resolved, mesh: &MagMesh, step: &Step) -> Result<Vec<Option<f64>>> {

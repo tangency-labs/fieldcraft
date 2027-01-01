@@ -49,6 +49,7 @@ pub mod magnetostatic;
 pub mod mass;
 pub mod nonlinear;
 pub mod ordering;
+pub mod output;
 pub mod psd;
 pub mod radiation;
 pub mod scalar;
@@ -75,6 +76,15 @@ pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetos
 pub use mass::{ElementGroup, MassBy, MissingMembers, ModelMass, PointMasses, Principal, RigidMass, model_mass};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
+
+/// Availability of a physical quantity in a solved result at the requested state.
+/// Recovery needs the original model. Stored values remain readable independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    Stored,
+    Recoverable,
+    Unavailable,
+}
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

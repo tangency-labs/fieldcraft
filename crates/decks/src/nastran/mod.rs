@@ -71,7 +71,7 @@ use std::fmt::Write as _;
 
 use fieldcraft_model::{
     BeamProfile, BeamProperties, BeamTheory, ConnectorKind, Coupling, CouplingKind, Dofs, Elastic, ElementKind, Formulation, Hardening, Integration,
-    Load, MAX_LABEL, Model, OutputVariable, Plastic, Procedure, Resolved, SectionKind, Step,
+    Load, MAX_LABEL, Model, Plastic, Procedure, Resolved, SectionKind, Step,
 };
 
 use fieldcraft_model::units::Preset;
@@ -951,20 +951,14 @@ impl<'m> Deck<'m> {
                 }
             }
             for v in &sub.step.output {
-                let request = match v {
-                    OutputVariable::Displacement => "DISPLACEMENT",
-                    OutputVariable::ReactionForce if sub.mpc.is_some() => "SPCFORCES = ALL\n  MPCFORCES",
-                    OutputVariable::ReactionForce => "SPCFORCES",
-                    OutputVariable::Stress => "STRESS",
-                    OutputVariable::Strain => "STRAIN",
-                    // Nastran's linear solutions have no plastic strain; heat transfer and
-                    // electromagnetic steps are refused (thermal_items).
-                    OutputVariable::PlasticStrain
-                    | OutputVariable::Temperature
-                    | OutputVariable::HeatFlux
-                    | OutputVariable::ElectricField
-                    | OutputVariable::MagneticPotential
-                    | OutputVariable::MagneticField => continue,
+                let request = match v.name() {
+                    "displacement" => "DISPLACEMENT",
+                    "reaction_force" if sub.mpc.is_some() => "SPCFORCES = ALL\n  MPCFORCES",
+                    "reaction_force" => "SPCFORCES",
+                    "stress" => "STRESS",
+                    "strain" => "STRAIN",
+                    // Only the structural quantities above have a Nastran request here.
+                    _ => continue,
                 };
                 let _ = writeln!(out, "  {request} = ALL");
             }

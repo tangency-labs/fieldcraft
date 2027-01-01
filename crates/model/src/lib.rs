@@ -64,6 +64,7 @@ pub mod materials;
 mod mesh;
 pub mod mesh_plans;
 pub mod nodal;
+pub mod output;
 pub mod progress;
 pub mod pvt;
 pub mod relaxations;
@@ -119,6 +120,7 @@ pub use mesh::{
     tet4_jacobian,
 };
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
+pub use output::{OutputOption, OutputSpec, OutputVariable};
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
 pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
@@ -130,8 +132,8 @@ pub use steps::{
     ArcConstraint, ArcLength, Averaging, BulkViscosity, Collision, DEFAULT_HRR_SIGMA, Damping, DisplacementLimit, ExplicitDynamic, FlowMonitor,
     FluidFv, ForceReference, Harmonic, Hourglass, HourglassKind, HrrSigma, Imperfection, ImplicitDynamic, InitialVelocity, LoadPhase, MAX_DAMPING,
     MAX_HARMONIC_POINTS, MAX_HZ, MAX_IMPLICIT_INCREMENTS, MAX_LOAD_PATH_POINTS, MAX_LOAD_PATHS, MAX_NONLINEAR_INCREMENTS, MAX_NONLINEAR_ITERATIONS,
-    MIN_HHT_ALPHA, MassScaling, NonlinearStatic, OutputVariable, Procedure, RigidWall, Spacing, Steady, Step, StepInputs, StressRate, Tolerances,
-    Transient, Turbulence, WallModel, WallTreatment,
+    MIN_HHT_ALPHA, MassScaling, NonlinearStatic, Procedure, RigidWall, Spacing, Steady, Step, StepInputs, StressRate, Tolerances, Transient,
+    Turbulence, WallModel, WallTreatment,
 };
 pub use tie::Tie;
 pub use units::DisplaySystem;

@@ -202,12 +202,7 @@ fn values(r: &Implicit, stress: bool, frame: Option<usize>) -> Result<InitialFie
     let source = String::new();
     match (stress, r) {
         (false, Implicit::Heat(h)) => {
-            let at = match frame {
-                Some(f) => h.frames.get(f).ok_or_else(|| {
-                    EngineError::invalid("frame", format!("step `{}` has frames 0 to {}", short(&h.step), h.frames.len().saturating_sub(1)))
-                })?,
-                None => h.frames.last().ok_or_else(|| wrong("empty"))?,
-            };
+            let (_, at) = crate::results::heat_frame(h, crate::results::Pick { mode: 1, frame })?;
             Ok(InitialField::Temperature { values: h.nodes.iter().copied().zip(at.iter().copied()).collect(), source })
         }
         (false, Implicit::Static(st)) => {

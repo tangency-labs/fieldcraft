@@ -29,6 +29,8 @@ pub const FIELD_CHOICES: &str = "fc_form_field_choices";
 
 /// What the form reads beside the parameters.
 pub struct Context<'a> {
+    /// The step being edited, for a form that omits the procedure or output.
+    pub step: Option<&'a fieldcraft_model::Step>,
     /// The display system: the numbers' units.
     pub units: &'a DisplaySystem,
     /// The names of a collection's items.
@@ -347,7 +349,11 @@ impl Form<'_> {
                 }
                 continue;
             }
-            self.field(ui, f, obj, prefix, depth);
+            if matches!(f.kind, Kind::StepOutput) {
+                self.step_output(ui, f, obj);
+            } else {
+                self.field(ui, f, obj, prefix, depth);
+            }
         }
         self.add_links(ui, fields, obj, prefix);
     }
@@ -571,7 +577,16 @@ impl Form<'_> {
                 }
                 r.changed().then(|| json!(on))
             }
-            Kind::Choice(options) => {
+            Kind::Choice(_) | Kind::ResultField { .. } => {
+                let dynamic;
+                let options = match f.kind {
+                    Kind::Choice(options) => options,
+                    Kind::ResultField { allow_none } => {
+                        dynamic = schema::result_choices(allow_none);
+                        dynamic.as_slice()
+                    }
+                    _ => return None,
+                };
                 let current = value.and_then(Value::as_str);
                 let limited: Vec<(&str, &str)>;
                 let offered: Option<Vec<String>> = ui.data(|d| d.get_temp(Id::unique(FIELD_CHOICES)));
@@ -612,11 +627,12 @@ impl Form<'_> {
             Kind::Labels(of) => self.labels(ui, id, value, f, of),
             Kind::Sides(side) => self.sides(ui, id, value, side, f.hint),
             Kind::Points { columns, max, .. } => self.points(ui, id, value, f, columns, max),
-            Kind::Multi(options) => self.multi(ui, value, options),
+            Kind::Multi(options) => Self::multi(ui, value, options),
             Kind::NumberOrAuto { .. } => self.number_or_auto(ui, id, value, f),
             Kind::PerAxis { labels, .. } => self.per_axis(ui, id, value, f, labels),
             // Drawn by `field` over rows of their own, never as one row.
             Kind::Unit
+            | Kind::StepOutput
             | Kind::Group(_)
             | Kind::Variants { .. }
             | Kind::Rows { .. }
@@ -1527,9 +1543,48 @@ impl Form<'_> {
         changed.then_some(if next.is_empty() { Value::Null } else { Value::Array(next) })
     }
 
+    /// Show the effective selection even when the command omits it. Only an
+    /// explicit edit writes the array, including an empty array.
+    fn step_output(&mut self, ui: &mut Ui, f: &Field, obj: &mut Map<String, Value>) {
+        let original = self.cx.step;
+        let tag = obj.get("procedure").and_then(|v| v.get("type")).and_then(Value::as_str).or_else(|| original.map(|s| s.procedure.name()));
+        let Some(current_tag) = tag else { return };
+        let Some(spec) = fieldcraft_model::OutputSpec::for_tag(current_tag) else { return };
+        let previous = self.scopes.last().and_then(|(_, values)| values.get("procedure")).and_then(|v| v.get("type")).and_then(Value::as_str);
+        let existing = original.filter(|s| s.procedure.name() == current_tag).map(|s| json!(s.output));
+        if previous.is_some_and(|tag| tag != current_tag) && obj.remove("output").is_some() {
+            self.touch(f.key);
+        }
+        let options: Vec<_> = spec.options.iter().map(|o| o.choice()).collect();
+        let defaults = json!(spec.defaults());
+        let value = obj.get(f.key).or(existing.as_ref()).unwrap_or(&defaults);
+        if !options.is_empty() {
+            let help = f.help_text(self.cx.units);
+            let next = fields::row(ui, &self.style, f.label, false, &help, |ui| {
+                ui.vertical(|ui| {
+                    let next = Self::multi(ui, Some(value), &options);
+                    if kit::button(ui, "Reset to defaults", kit::Button::Small).clicked() {
+                        Some(defaults.clone())
+                    } else {
+                        next.map(|v| if v.is_null() { json!([]) } else { v })
+                    }
+                })
+                .inner
+            });
+            if let Some(next) = next {
+                obj.insert(f.key.into(), next);
+                self.touch(f.key);
+            }
+        }
+        if let Some(text) = spec.fixed {
+            fields::note(ui, &self.style, text, self.style.dim);
+        }
+        self.problem_note(ui, f.key);
+    }
+
     /// Any of `options`: the kit's checkbox grid, two columns where the labels fit; none ticked
     /// leaves the key out.
-    fn multi(&mut self, ui: &mut Ui, value: Option<&Value>, options: &[(&str, &str)]) -> Option<Value> {
+    fn multi(ui: &mut Ui, value: Option<&Value>, options: &[(&str, &str)]) -> Option<Value> {
         /// Columns of the grid (fewer when a label would be cut).
         const COLUMNS: usize = 2;
         let chosen: Vec<Value> = value.and_then(Value::as_array).cloned().unwrap_or_default();
@@ -2064,6 +2119,7 @@ pub(crate) mod tests {
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let touched = BTreeSet::new();
                     let cx = Context {
+                        step: None,
                         units: &mm(),
                         names,
                         salt: Id::unique(c.id),
@@ -2116,6 +2172,7 @@ pub(crate) mod tests {
             Kind::Path { .. } => "Path",
             Kind::Bool => "Bool",
             Kind::Choice(_) => "Choice",
+            Kind::ResultField { .. } => "ResultField",
             Kind::Vector { .. } => "Vector",
             Kind::Ref(_) => "Ref",
             Kind::RefList(_) => "RefList",
@@ -2127,6 +2184,7 @@ pub(crate) mod tests {
             Kind::Rows { .. } => "Rows",
             Kind::Labels(_) => "Labels",
             Kind::Points { .. } => "Points",
+            Kind::StepOutput => "StepOutput",
             Kind::Multi(_) => "Multi",
             Kind::NumberOrAuto { .. } => "NumberOrAuto",
             Kind::PerAxis { .. } => "PerAxis",
@@ -2178,6 +2236,7 @@ pub(crate) mod tests {
             Kind::Ref(c) => json!(name_of(c)),
             Kind::Bool => json!(true),
             Kind::Choice(options) => options.first().map_or(Value::Null, |(v, _)| json!(v)),
+            Kind::ResultField { .. } => json!("displacement"),
             Kind::Vector { labels, .. } => json!(vec![1.0; labels.len()]),
             Kind::Tuple { labels, .. } => json!(vec![1; labels.len()]),
             Kind::PerAxis { .. } => json!(1.0),
@@ -2223,6 +2282,7 @@ pub(crate) mod tests {
             Kind::Labels(_) => json!([1, 2]),
             Kind::Sides(side) => json!([{"element": 1, side.key(): 1}]),
             Kind::Points { columns, .. } => json!([vec![1.0; columns.len()]]),
+            Kind::StepOutput => json!([]),
             Kind::Multi(options) => options.first().map_or(Value::Null, |(o, _)| json!([schema::multi_value(o)])),
             Kind::List { item, .. } => json!([example(item, &format!("{path}/0"), depth + 1, cover)]),
             Kind::NameOrValue { name, value } => match cover.pick(path, 2) {
@@ -2351,6 +2411,7 @@ pub(crate) mod tests {
                 let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                     let touched = BTreeSet::new();
                     let cx = Context {
+                        step: None,
                         units: &mm(),
                         names: &names,
                         salt: Id::unique(c.id),
@@ -2453,6 +2514,7 @@ pub(crate) mod tests {
                 let mut out = ctx.run_ui(input(), |ui| {
                     let touched = BTreeSet::new();
                     let cx = Context {
+                        step: None,
                         units: &mm(),
                         names: &one,
                         salt: Id::unique(c.id),
@@ -2566,6 +2628,7 @@ pub(crate) mod tests {
             let names = |_: Collection| Vec::new();
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let cx = Context {
+                    step: None,
                     units: &mm(),
                     names: &names,
                     salt: Id::unique("t"),
@@ -2616,6 +2679,7 @@ pub(crate) mod tests {
         let touched = BTreeSet::new();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let cx = Context {
+                step: None,
                 units: &mm(),
                 names: &names,
                 salt,
@@ -2645,6 +2709,7 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let units = DisplaySystem::default();
         let cx = Context {
+            step: None,
             units: &units,
             names: &|_| Vec::new(),
             salt: Id::unique("external-clear"),
@@ -2696,6 +2761,7 @@ pub(crate) mod tests {
         let touched = BTreeSet::new();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let cx = Context {
+                step: None,
                 units,
                 names: &names,
                 salt: Id::unique("t"),
@@ -2753,6 +2819,7 @@ pub(crate) mod tests {
         for _ in 0..2 {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let cx = Context {
+                    step: None,
                     units: &mm(),
                     names: &names,
                     salt,
@@ -2792,6 +2859,7 @@ pub(crate) mod tests {
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             solidcraft_ui_registry::clear_handles();
             let cx = Context {
+                step: None,
                 units: &mm(),
                 names: &names,
                 salt: Id::unique("t"),
@@ -2821,7 +2889,7 @@ pub(crate) mod tests {
     fn multi_choices_are_a_checkbox_grid() {
         drawn_in_panel(&egui::Context::default(), "model.step.create", json!({"name": "Load", "procedure": {"type": "static"}}));
         let boxes = solidcraft_ui_registry::rects("dialog:checkbox:");
-        let labels = ["Displacement", "Reaction force", "Stress", "Strain", "Temperature", "Heat flux"];
+        let labels = ["Displacement", "Reaction force", "Stress", "Strain"];
         let rects: Vec<egui::Rect> =
             labels.iter().filter_map(|l| boxes.iter().find(|(n, _)| n == &format!("dialog:checkbox:{l}")).map(|(_, r)| *r)).collect();
         assert_eq!(rects.len(), labels.len(), "{boxes:?}");
@@ -2911,6 +2979,7 @@ pub(crate) mod tests {
             };
             let mut out = ctx.run_ui(raw, |ui| {
                 let cx = Context {
+                    step: None,
                     units: &mm(),
                     names: &names,
                     salt: Id::unique("t"),
@@ -3143,7 +3212,11 @@ pub(crate) mod tests {
         );
         assert!(!probe.contains("set in JSON"), "{probe}");
         let step = drawn("model.step.create", &mm(), json!({"name": "S", "procedure": {"type": "static"}, "output": ["stress"]}));
-        assert!(step.contains("Reaction force") && step.contains("Heat flux"), "{step}");
+        assert!(step.contains("Reaction force") && !step.contains("Heat flux"), "{step}");
+        let heat = drawn("model.step.create", &mm(), json!({"name":"S","procedure":{"type":"heat_transfer"}}));
+        assert!(heat.contains("Heat flux") && heat.contains("Temperature") && !heat.contains("Stress"), "{heat}");
+        let magnetic = drawn("model.step.create", &mm(), json!({"name":"S","procedure":{"type":"magnetostatic"}}));
+        assert!(magnetic.contains("Magnetic potential") && magnetic.contains("Magnetic field") && !magnetic.contains("Heat flux"), "{magnetic}");
         let deformed = drawn("results.deformed", &mm(), json!({"scale": "auto"}));
         assert!(deformed.contains("Auto"), "{deformed}");
     }
@@ -3172,6 +3245,7 @@ pub(crate) mod tests {
             };
             let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
                 let cx = Context {
+                    step: None,
                     units: &mm(),
                     names: &names,
                     salt: Id::unique("deck-browse"),
@@ -3218,6 +3292,7 @@ pub(crate) mod tests {
             let touched = BTreeSet::new();
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let cx = Context {
+                    step: None,
                     units: &mm(),
                     names: &names,
                     salt: Id::unique(("create-btn", allow_create)),
@@ -3286,6 +3361,7 @@ pub(crate) mod tests {
             let mut out = ctx.run_ui(raw, |ui| {
                 solidcraft_ui_registry::clear_handles();
                 let cx = Context {
+                    step: None,
                     units: &mm(),
                     names: &names,
                     salt: Id::unique("t"),

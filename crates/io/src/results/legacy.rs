@@ -468,7 +468,11 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded> {
         let result = match kind {
             0 => Solved::Implicit(StepResult::Static(codec::decode::<Static>(payload).map_err(damaged)?.into_result())),
             1 => Solved::Implicit(codec::decode::<Modal>(payload).map_err(damaged)?.into_result()),
-            2 => Solved::Implicit(StepResult::Heat(codec::decode(payload).map_err(damaged)?)),
+            2 => {
+                let mut heat: fieldcraft_solver::HeatResult = codec::decode(payload).map_err(damaged)?;
+                heat.end_time = heat.times.last().copied().unwrap_or_default();
+                Solved::Implicit(StepResult::Heat(heat))
+            }
             3 => Solved::Explicit(codec::decode::<ExplicitV16>(payload).map_err(damaged)?.into_result()),
             4 => Solved::Fluid(Box::new(codec::decode(payload).map_err(damaged)?)),
             5 => Solved::Implicit(StepResult::Cavity(codec::decode(payload).map_err(damaged)?)),

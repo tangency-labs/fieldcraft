@@ -14,7 +14,7 @@ use fieldcraft_model::units::DisplaySystem;
 pub use fieldcraft_model::units::Quantity;
 use fieldcraft_render::DisplayMesh;
 use fieldcraft_solver::{
-    BucklingResult, CavityResult, DrivenResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult,
+    Availability, BucklingResult, CavityResult, DrivenResult, FrequencyResult, HarmonicResult, HeatResult, MagnetostaticResult, Mode, StaticResult,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,7 +30,7 @@ pub use fieldcraft_solver::system::BALANCE_TOLERANCE;
 pub const MAX_DEFORMATION_SCALE: f64 = 1e12; // unit-factors: a cap on a scale factor
 
 pub mod electromagnetic;
-pub use electromagnetic::{ElectricField, MagneticField};
+pub use electromagnetic::ElectricField;
 
 pub mod harmonic;
 pub use harmonic::HarmonicField;
@@ -371,14 +371,20 @@ pub struct Pick {
     pub frame: Option<usize>,
 }
 
+/// The published state of a heat result, including a flux-only end state.
+pub fn heat_state(r: &HeatResult, pick: Pick) -> Result<(usize, f64)> {
+    let last = r.times.len().checked_sub(1).ok_or_else(|| EngineError::Params(format!("step `{}` has no published heat fields", r.step)))?;
+    let k = pick.frame.unwrap_or(last);
+    r.times.get(k).map(|t| (k, *t)).ok_or_else(|| EngineError::Params(format!("step `{}` has frames 0 to {last}; there is no frame {k}", r.step)))
+}
+
 /// The temperature frame of a heat result `pick` asks for.
 pub fn heat_frame(r: &HeatResult, pick: Pick) -> Result<(f64, &[f64])> {
-    let last = r.frames.len().checked_sub(1).ok_or_else(|| EngineError::Params(format!("step `{}` has no temperatures", r.step)))?;
-    let k = pick.frame.unwrap_or(last);
-    match (r.times.get(k), r.frames.get(k)) {
-        (Some(t), Some(f)) => Ok((*t, f)),
-        _ => Err(EngineError::Params(format!("step `{}` has frames 0 to {last}; there is no frame {k}", r.step))),
+    if r.frames.is_empty() {
+        return Err(EngineError::Params(format!("step `{}` has no temperature output", r.step)));
     }
+    let (k, time) = heat_state(r, pick)?;
+    r.frames.get(k).map(|t| (time, t.as_slice())).ok_or_else(|| EngineError::Params(format!("step `{}` has no temperature output", r.step)))
 }
 
 /// The field frame of an explicit result `pick` asks for.
@@ -418,10 +424,8 @@ pub enum Field {
     StressXy,
     StressXz,
     StressYz,
-    /// Temperature (heat transfer and coupled steps).
-    Temperature,
-    /// Heat flux magnitude (heat transfer steps, at the end of the step).
-    HeatFlux,
+    /// A solver-defined scalar representation of a published field.
+    Published(fieldcraft_solver::output::View),
     /// Signed fluid heat received by an obstacle face per geometric area.
     WallHeatFlux,
     /// Contact pressure (nonlinear static steps with contact: 0 off the contacts' secondary
@@ -438,8 +442,6 @@ pub enum Field {
     Electric(ElectricField),
     /// A harmonic step's amplitude, phase or imaginary displacement ([`harmonic`]).
     Harmonic(HarmonicField),
-    /// A magnetostatic \(A_z\) or \(\mathbf{B}\) ([`electromagnetic::MagneticField`]).
-    Magnetic(MagneticField),
     /// The magnitude of the frictional slip over the last increment (secondary surfaces' nodes).
     ContactSlip,
     /// The equivalent plastic strain (nonlinear static steps with a plastic material, averaged at
@@ -456,7 +458,13 @@ pub enum Field {
 }
 
 impl Field {
-    pub const ALL: [Field; 52] = [
+    // Temperature is also shared by the legacy coupled and fluid readers.
+    #[allow(non_upper_case_globals)]
+    pub const Temperature: Self = Self::Published(fieldcraft_solver::heat::TEMPERATURE);
+    #[allow(non_upper_case_globals)]
+    pub const HeatFlux: Self = Self::Published(fieldcraft_solver::heat::FLUX);
+
+    const LEGACY: [Field; 45] = [
         Field::Displacement,
         Field::DisplacementX,
         Field::DisplacementY,
@@ -479,8 +487,6 @@ impl Field {
         Field::StressXz,
         Field::StressYz,
         Field::PlasticStrain,
-        Field::Temperature,
-        Field::HeatFlux,
         Field::WallHeatFlux,
         Field::ContactPressure,
         Field::ContactGap,
@@ -501,11 +507,6 @@ impl Field {
         Field::Harmonic(HarmonicField::ImaginaryX),
         Field::Harmonic(HarmonicField::ImaginaryY),
         Field::Harmonic(HarmonicField::ImaginaryZ),
-        Field::Magnetic(MagneticField::Potential),
-        Field::Magnetic(MagneticField::Magnitude),
-        Field::Magnetic(MagneticField::X),
-        Field::Magnetic(MagneticField::Y),
-        Field::Magnetic(MagneticField::Z),
         Field::FatigueLogLife,
         Field::FatigueDamage,
         Field::FatigueSafetyFactor,
@@ -536,8 +537,7 @@ impl Field {
             Field::StressXz => "stress_xz",
             Field::StressYz => "stress_yz",
             Field::PlasticStrain => "equivalent_plastic_strain",
-            Field::Temperature => "temperature",
-            Field::HeatFlux => "heat_flux",
+            Field::Published(view) => view.id,
             Field::WallHeatFlux => "wall_heat_flux",
             Field::ContactPressure => "contact_pressure",
             Field::ContactGap => "contact_gap",
@@ -546,7 +546,6 @@ impl Field {
             Field::ContactSlip => "contact_slip",
             Field::Electric(e) => e.id(),
             Field::Harmonic(h) => h.id(),
-            Field::Magnetic(m) => m.id(),
             Field::FatigueLogLife => "fatigue_log_life",
             Field::FatigueDamage => "fatigue_damage",
             Field::FatigueSafetyFactor => "fatigue_safety_factor",
@@ -577,8 +576,7 @@ impl Field {
             Field::StressXz => "Stress XZ",
             Field::StressYz => "Stress YZ",
             Field::PlasticStrain => "Equivalent plastic strain",
-            Field::Temperature => "Temperature",
-            Field::HeatFlux => "Heat flux magnitude",
+            Field::Published(view) => view.label,
             Field::WallHeatFlux => "Wall heat flux (into wall)",
             Field::ContactPressure => "Contact pressure",
             Field::ContactGap => "Contact gap",
@@ -587,7 +585,6 @@ impl Field {
             Field::ContactSlip => "Contact slip",
             Field::Electric(e) => e.label(),
             Field::Harmonic(h) => h.label(),
-            Field::Magnetic(m) => m.label(),
             Field::FatigueLogLife => "Fatigue life, log10 of cycles (blocks of a repeating history)",
             Field::FatigueDamage => "Fatigue damage per cycle (per block of a history)",
             Field::FatigueSafetyFactor => "Fatigue safety factor against the endurance limit",
@@ -604,15 +601,14 @@ impl Field {
             Field::Velocity | Field::VelocityX | Field::VelocityY | Field::VelocityZ => Quantity::Velocity,
             Field::Vorticity => Quantity::StrainRate,
             Field::Pressure => Quantity::Pressure,
-            Field::Temperature => Quantity::Temperature,
-            Field::HeatFlux | Field::WallHeatFlux => Quantity::HeatFlux,
+            Field::Published(view) => view.unit,
+            Field::WallHeatFlux => Quantity::HeatFlux,
             // A status code; a ratio; a strain; the fatigue fields are pure numbers; a cavity mode's
             // field, normalised; magnetostatic A_z and B in SI (the units system has no current dimension).
             Field::ContactStatus
             | Field::SafetyFactor
             | Field::PlasticStrain
             | Field::Electric(_)
-            | Field::Magnetic(_)
             | Field::FatigueLogLife
             | Field::FatigueDamage
             | Field::FatigueSafetyFactor => return None,
@@ -684,8 +680,12 @@ impl Field {
         }
     }
 
+    pub fn all() -> impl Iterator<Item = Field> {
+        Self::LEGACY.into_iter().chain(fieldcraft_solver::output::views().map(Field::Published))
+    }
+
     pub fn parse(id: &str) -> Option<Field> {
-        Field::ALL.into_iter().find(|f| f.id() == id)
+        Field::all().find(|f| f.id() == id)
     }
 
     /// Whether it is a stress.
@@ -698,8 +698,7 @@ impl Field {
                 | Field::DisplacementZ
                 | Field::Velocity
                 | Field::Pressure
-                | Field::Temperature
-                | Field::HeatFlux
+                | Field::Published(_)
                 | Field::WallHeatFlux
                 | Field::PlasticStrain
         ) && !self.is_finite_volume()
@@ -727,7 +726,7 @@ impl Field {
 
     /// Whether it is an electromagnetic quantity.
     pub fn is_electromagnetic(self) -> bool {
-        matches!(self, Field::Electric(_) | Field::Magnetic(_))
+        matches!(self, Field::Electric(_)) || matches!(self.quantity(), Some(Quantity::MagneticVectorPotential | Quantity::MagneticFluxDensity))
     }
 
     /// Whether it is a fatigue quantity (computed from a linear static step's stress and its
@@ -759,7 +758,7 @@ impl Field {
 
     /// Whether it is a heat transfer quantity.
     pub fn is_thermal(self) -> bool {
-        matches!(self, Field::Temperature | Field::HeatFlux)
+        matches!(self.quantity(), Some(Quantity::Temperature | Quantity::HeatFlux)) && self != Field::WallHeatFlux
     }
 
     /// The ids a contour form offers for `step` (the shown step when `None`): that step's available fields, then
@@ -776,21 +775,30 @@ impl Field {
         Some((ids, start))
     }
 
+    /// The availability query is independent of the current step definition.
+    pub fn availability(self, r: &StepResult, pick: Pick) -> Availability {
+        match (r.published(), self) {
+            (Some(source), Field::Published(view)) => source.availability(view.source, pick.frame),
+            _ => Availability::Unavailable,
+        }
+    }
+
     /// The fields a result has: displacements everywhere, stresses for static steps and explicit
     /// frames that kept them (mode shapes have no stress scale), velocity for explicit frames.
     pub fn available(r: &StepResult) -> impl Iterator<Item = Field> + '_ {
+        if let Some(source) = r.published() {
+            return fieldcraft_solver::output::available_views(source, None).map(Field::Published).collect::<Vec<_>>().into_iter();
+        }
         let contact = matches!(r.kind(), Kind::Static(s) if !s.contacts.is_empty());
         let plastic = match r.kind() {
             Kind::Static(s) => !s.plastic_strain.is_empty(),
             Kind::Explicit(e) => e.frames.last().is_some_and(|f| !f.plastic_strain.is_empty()),
             _ => false,
         };
-        let (stress, velocity, temperature, flux) = match r.kind() {
-            Kind::Static(s) => (true, false, s.temperature.is_some(), false),
-            Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
-            Kind::Explicit(e) => {
-                e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
-            }
+        let (stress, velocity, temperature) = match r.kind() {
+            Kind::Static(s) => (true, false, s.temperature.is_some()),
+            Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false),
+            Kind::Explicit(e) => e.frames.last().map_or((false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false)),
             // Cell fields averaged at the nodes ([`crate::fv::fields`]).
             Kind::FluidFv(_) => {
                 let fields = [Field::Velocity, Field::VelocityX, Field::VelocityY, Field::VelocityZ, Field::Pressure, Field::Vorticity];
@@ -807,20 +815,16 @@ impl Field {
                 }
                 return fields.into_iter();
             }
-            Kind::Heat(_) => return Field::ALL.into_iter().filter(|f| f.is_thermal()).collect::<Vec<_>>().into_iter(),
-            Kind::Cavity(_) => return Field::ALL.into_iter().filter(|f| matches!(f, Field::Electric(_))).collect::<Vec<_>>().into_iter(),
+            Kind::Heat(_) | Kind::Magnetostatic(_) => return Vec::new().into_iter(),
+            Kind::Cavity(_) => return Field::all().filter(|f| matches!(f, Field::Electric(_))).collect::<Vec<_>>().into_iter(),
             // The real part as displacements, then the amplitude, phase and imaginary part.
             Kind::Harmonic(_) => {
                 let real = [Field::Displacement, Field::DisplacementX, Field::DisplacementY, Field::DisplacementZ];
-                return real.into_iter().chain(Field::ALL.into_iter().filter(|f| f.is_harmonic())).collect::<Vec<_>>().into_iter();
-            }
-            Kind::Magnetostatic(_) => {
-                return Field::ALL.into_iter().filter(|f| matches!(f, Field::Magnetic(_))).collect::<Vec<_>>().into_iter();
+                return real.into_iter().chain(Field::all().filter(|f| f.is_harmonic())).collect::<Vec<_>>().into_iter();
             }
             Kind::Driven(_) => return Vec::new().into_iter(),
         };
-        Field::ALL
-            .into_iter()
+        Field::all()
             .filter(move |f| match f {
                 f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
@@ -828,8 +832,8 @@ impl Field {
                 Field::Pressure => false,
                 f if f.is_finite_volume() => false,
                 Field::WallHeatFlux => false,
-                Field::Temperature => temperature,
-                Field::HeatFlux => flux,
+                f if *f == Field::Temperature => temperature,
+                Field::Published(_) => false,
                 Field::PlasticStrain => plastic,
                 f if f.is_contact() => contact,
                 f if f.is_electromagnetic() || f.is_harmonic() => false,
@@ -1003,41 +1007,39 @@ impl ResultsView {
     /// with von Mises contours when they kept stresses); a heat step undeformed; a fluid step's
     /// velocity magnitude on a slice, the obstacles and streamlines ([`crate::flow::FlowView`]).
     pub fn for_result(r: &StepResult, model: &fieldcraft_model::Model) -> ResultsView {
-        let heat = matches!(r.kind(), Kind::Heat(_));
         let cavity = matches!(r.kind(), Kind::Cavity(_));
         let harmonic = matches!(r.kind(), Kind::Harmonic(_));
-        let magnetostatic = matches!(r.kind(), Kind::Magnetostatic(_));
         let fv = matches!(r.kind(), Kind::FluidFv(_));
         let flow = match r.kind() {
             Kind::Fluid(f) => Some(crate::flow::FlowView::for_result(f, crate::flow::symmetry_faces(model, f))),
             _ => None,
         };
-        let contour = if heat {
-            Field::Temperature
+        let contour = if r.published().is_some() {
+            Field::available(r).next()
         } else if cavity {
-            Field::Electric(ElectricField::Magnitude)
+            Some(Field::Electric(ElectricField::Magnitude))
         } else if harmonic {
-            Field::Harmonic(HarmonicField::Amplitude)
-        } else if magnetostatic {
-            Field::Magnetic(MagneticField::Magnitude)
+            Some(Field::Harmonic(HarmonicField::Amplitude))
         } else if flow.is_some() {
-            Field::Velocity
+            Some(Field::Velocity)
         } else if fv {
-            Field::Vorticity
+            Some(Field::Vorticity)
         } else if Field::available(r).any(|f| f == Field::VonMises) {
-            Field::VonMises
+            Some(Field::VonMises)
+        } else if matches!(r.kind(), Kind::Driven(_)) {
+            None
         } else {
-            Field::Displacement
+            Some(Field::Displacement)
         };
         let true_scale = true_scale(r);
         // A signed field's bands are symmetric about zero, over the nodes off the wall layer when there are any (the wall's
         // shear would flatten the wake).
         let largest = match r.kind() {
-            Kind::FluidFv(f) if contour.is_signed() => (contour == Field::Vorticity)
+            Kind::FluidFv(f) if contour.is_some_and(Field::is_signed) => (contour == Some(Field::Vorticity))
                 .then(|| saved_vorticity(model, f))
                 .flatten()
                 .map(|(_, bound)| bound)
-                .or_else(|| automatic_bound(model, f, contour)),
+                .or_else(|| contour.and_then(|field| automatic_bound(model, f, field))),
             _ => None,
         };
         ResultsView {
@@ -1045,7 +1047,7 @@ impl ResultsView {
             deformed: true_scale || r.kind().modal().is_some() || harmonic,
             scale: true_scale.then_some(1.0),
             // None for a result without the field (a driven step has no nodal field at all).
-            contour: Field::available(r).any(|f| f == contour).then_some(contour),
+            contour: contour.filter(|f| Field::available(r).any(|x| x == *f)),
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
@@ -1255,15 +1257,17 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
             _ => Err(unavailable()),
         },
         Field::WallHeatFlux => Err(unavailable()),
-        Field::Temperature => match r.kind() {
-            Kind::Heat(h) => Ok(heat_frame(h, pick)?.1.to_vec()),
-            Kind::Static(StaticResult { temperature: Some(t), .. }) => Ok(t.clone()),
-            _ => Err(unavailable()),
-        },
-        Field::HeatFlux => match r.kind() {
-            Kind::Heat(h) => Ok(h.flux.iter().map(|v| magnitude(*v)).collect()),
-            _ => Err(unavailable()),
-        },
+        Field::Published(view) => {
+            if let Some(source) = r.published() {
+                Ok(source.read(view.source, pick.frame, Some(model))?.project(view.projection)?)
+            } else if let Kind::Static(StaticResult { temperature: Some(t), .. }) = r.kind()
+                && field == Field::Temperature
+            {
+                Ok(t.clone())
+            } else {
+                Err(unavailable())
+            }
+        }
         Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip => match r.kind() {
             Kind::Static(s) if !s.contacts.is_empty() => Ok(contact_values(&s.nodes, frame_fields.map_or(&s.contacts, |f| &f.contacts), field)),
             _ => Err(unavailable()),
@@ -1289,10 +1293,6 @@ pub fn field_values(model: &Model, r: &StepResult, field: Field, pick: Pick) -> 
         },
         Field::Harmonic(h) => match r.kind() {
             Kind::Harmonic(hr) => h.values(hr, pick),
-            _ => Err(unavailable()),
-        },
-        Field::Magnetic(m) => match r.kind() {
-            Kind::Magnetostatic(r) => Ok(m.values(r)),
             _ => Err(unavailable()),
         },
         Field::VonMises => each(&fieldcraft_fem::von_mises),
@@ -1665,7 +1665,7 @@ impl Session {
             Kind::Heat(h) => {
                 out["heat_flows"] = heat_flows(h, display);
                 out["frames"] = h.times.iter().map(|t| time(*t)).collect();
-                if let Ok((t, _)) = heat_frame(h, v.pick()) {
+                if let Ok((_, t)) = heat_state(h, v.pick()) {
                     out["time"] = json!(time(t));
                 }
             }
@@ -1813,7 +1813,7 @@ mod tests {
     /// ASCII glyphs and draws anything else as `?`, so every field label is plain ASCII.
     #[test]
     fn every_field_label_is_ascii() {
-        for f in Field::ALL {
+        for f in Field::all() {
             assert!(f.label().is_ascii(), "{}: the label {:?} has a non-ASCII character", f.id(), f.label());
         }
     }
@@ -2015,7 +2015,7 @@ mod tests {
         }
         let last = bare.nonlinear.as_ref().unwrap().frames.len() - 1;
         let bare = StepResult::Implicit(fieldcraft_solver::StepResult::Static(bare));
-        for field in Field::ALL.into_iter().filter(|f| f.is_stress()) {
+        for field in Field::all().filter(|f| f.is_stress()) {
             let e = field_values(&s.model, &bare, field, Pick { mode: 1, frame: Some(0) }).unwrap_err().to_string();
             assert!(e.contains("not saved at nonlinear increment 0"), "{e}");
         }
@@ -2062,7 +2062,7 @@ mod tests {
         assert_eq!(Field::available(modes).count(), 4);
         assert_eq!(
             Field::available(bend).count(),
-            Field::ALL.len() - 37,
+            Field::all().count() - 37,
             "all but velocity, pressure, the thermal, the contact, the electromagnetic, the harmonic, the finite-volume and the fatigue fields"
         );
         assert!(field_values(&s.model, modes, Field::VonMises, Pick { mode: 1, frame: None }).is_err());
@@ -2209,7 +2209,7 @@ mod tests {
     /// ones were nested: saved views read back the same.
     #[test]
     fn fields_are_written_as_their_ids() {
-        for f in Field::ALL {
+        for f in Field::all() {
             assert_eq!(serde_json::to_value(f).unwrap(), serde_json::json!(f.id()));
             assert_eq!(serde_json::from_value::<Field>(serde_json::json!(f.id())).unwrap(), f);
         }
@@ -2219,7 +2219,7 @@ mod tests {
 
     #[test]
     fn field_ids_round_trip() {
-        for f in Field::ALL {
+        for f in Field::all() {
             assert_eq!(Field::parse(f.id()), Some(f));
             assert_eq!(serde_json::to_value(f).unwrap(), json!(f.id()));
         }

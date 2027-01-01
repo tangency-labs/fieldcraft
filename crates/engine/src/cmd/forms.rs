@@ -2217,23 +2217,9 @@ const PROCEDURE: Field = variants(
 )
 .help("What the step solves: linear or nonlinear static, buckling, frequencies, harmonic response, implicit or explicit dynamics, heat transfer, magnetostatics or flow.");
 
-const OUTPUT: Field = multi(
-    "output",
-    "Output",
-    &[
-        ("\"displacement\"", "Displacement"),
-        ("\"reaction_force\"", "Reaction force"),
-        ("\"stress\"", "Stress"),
-        ("\"strain\"", "Strain"),
-        ("\"plastic_strain\"", "Plastic strain"),
-        ("\"temperature\"", "Temperature"),
-        ("\"heat_flux\"", "Heat flux"),
-        ("\"magnetic_potential\"", "Magnetic potential"),
-        ("\"magnetic_field\"", "Magnetic field"),
-    ],
-)
-.help("Which results to keep; by procedure when none is ticked.")
-.hint("by procedure");
+const OUTPUT: Field = step_output().help(
+    "Omit for procedure defaults on creation. An empty list requests no selectable fields. The procedure determines the choices and fixed outputs.",
+);
 const STEP_BCS: Field =
     references("boundary_conditions", "Boundary conditions", C::BoundaryCondition).help("The boundary conditions active in the step.");
 const STEP_LOADS: Field = references("loads", "Loads", C::Load).help("The loads active in the step.");
@@ -4554,71 +4540,9 @@ pub const DEFORMED: &[Field] = &[
     flag("show", "Show").help("Show the deformed shape.").def("true"),
     number_or_auto("scale", "Scale", D::None, Some(0.0)).help("Displacement magnification: auto, or a factor (1 is true scale).").def("\"auto\""),
 ];
-/// The fields a contour shows (every one of results::Field::ALL, a test checks), then "none".
-const CONTOUR_FIELDS: &[(&str, &str)] = &[
-    ("von_mises", "Von Mises stress"),
-    ("safety_factor", "Factor of safety (von Mises)"),
-    ("displacement", "Displacement"),
-    ("displacement_x", "Displacement X"),
-    ("displacement_y", "Displacement Y"),
-    ("displacement_z", "Displacement Z"),
-    ("velocity", "Velocity magnitude"),
-    ("velocity_x", "Velocity X"),
-    ("velocity_y", "Velocity Y"),
-    ("velocity_z", "Velocity Z"),
-    ("vorticity", "Vorticity"),
-    ("pressure", "Pressure (fluid)"),
-    ("temperature", "Temperature"),
-    ("heat_flux", "Heat flux"),
-    ("wall_heat_flux", "Wall heat flux (into wall)"),
-    ("max_principal", "Max principal"),
-    ("mid_principal", "Mid principal"),
-    ("min_principal", "Min principal"),
-    ("stress_xx", "Stress XX"),
-    ("stress_yy", "Stress YY"),
-    ("stress_zz", "Stress ZZ"),
-    ("stress_xy", "Stress XY"),
-    ("stress_xz", "Stress XZ"),
-    ("stress_yz", "Stress YZ"),
-    ("equivalent_plastic_strain", "Equivalent plastic strain"),
-    ("contact_pressure", "Contact pressure"),
-    ("contact_gap", "Contact gap"),
-    ("contact_status", "Contact status"),
-    ("contact_shear", "Contact shear"),
-    ("contact_slip", "Contact slip"),
-    ("electric_field", "Electric field magnitude"),
-    ("electric_field_x", "Electric field X"),
-    ("electric_field_y", "Electric field Y"),
-    ("electric_field_z", "Electric field Z"),
-    ("amplitude", "Displacement amplitude (harmonic)"),
-    ("amplitude_x", "Amplitude X"),
-    ("amplitude_y", "Amplitude Y"),
-    ("amplitude_z", "Amplitude Z"),
-    ("phase_x", "Phase X"),
-    ("phase_y", "Phase Y"),
-    ("phase_z", "Phase Z"),
-    ("displacement_imag_x", "Imaginary displacement X"),
-    ("displacement_imag_y", "Imaginary displacement Y"),
-    ("displacement_imag_z", "Imaginary displacement Z"),
-    ("magnetic_potential", "Magnetic potential Az"),
-    ("magnetic_field", "Magnetic field magnitude"),
-    ("magnetic_field_x", "Magnetic field X"),
-    ("magnetic_field_y", "Magnetic field Y"),
-    ("magnetic_field_z", "Magnetic field Z"),
-    ("fatigue_log_life", "Fatigue life (log₁₀)"),
-    ("fatigue_damage", "Fatigue damage"),
-    ("fatigue_safety_factor", "Fatigue safety factor"),
-    ("none", "None"),
-];
-/// The nodal fields, without "none": what a path plot or an XY series reads.
-const NODAL_FIELDS: &[(&str, &str)] = match CONTOUR_FIELDS.split_last() {
-    Some((_, fields)) => fields,
-    None => &[],
-};
-
 pub const CONTOUR: &[Field] = &[
     SOLVED,
-    choice("field", "Field", CONTOUR_FIELDS).help("The result shown as colours.").req().def("\"von_mises\""),
+    result_field("Field", true).help("The result shown as colours.").req().def("\"von_mises\""),
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
     group(
         "range",
@@ -4789,7 +4713,7 @@ const XY_MODAL: Field = choice("", "Modal series", &[("frequency", "Frequencies 
 /// `results.xy`'s `y` as an object: fill in one pair (a field and a node, an energy, a history,
 /// a history node and its quantity, or a reaction set and its component).
 const XY_SERIES: &[Field] = &[
-    choice("field", "Nodal field", NODAL_FIELDS).help("A nodal field at a node, per frame or mode; with Node."),
+    result_field("Nodal field", false).help("A nodal field at a node, per frame or mode; with Node."),
     int("node", "Node", 1, 99_999_999).help("The node whose field to plot; with Nodal field."),
     choice("energy", "Energy", XY_ENERGIES).help("An explicit step's energy."),
     choice("history", "History", XY_HISTORIES).help("An explicit step's constraint force, momentum or time increment."),
@@ -4818,7 +4742,7 @@ pub const RESULTS_XY: &[Field] = &[
 ];
 pub const RESULTS_PATH: &[Field] = &[
     SOLVED,
-    choice("field", "Nodal field", NODAL_FIELDS).req().help("The nodal field to interpolate along the path.").def("\"displacement\""),
+    result_field("Nodal field", false).req().help("The nodal field to interpolate along the path.").def("\"displacement\""),
     points("points", "Polyline points", D::Length, 1000).req().help("Two or more points in undeformed reference coordinates."),
     int("samples", "Samples", 2, 10_000).help("Equally spaced arc-length stations along the complete polyline, including both ends.").def("101"),
     int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame; empty means final state."),
@@ -4832,7 +4756,7 @@ pub const RESULTS_FATIGUE: &[Field] = &[
 pub const RESULTS_DIFFERENCE: &[Field] = &[
     SOLVED,
     reference("minus", "Minus", C::SolvedStep).req().help("The step to subtract: another load case, or the same step at another frame."),
-    choice("field", "Nodal field", NODAL_FIELDS).help("The nodal field to subtract, computed in each result first.").def("\"von_mises\""),
+    result_field("Nodal field", false).help("The nodal field to subtract, computed in each result first.").def("\"von_mises\""),
     int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame of the step.").hint("the final state"),
     int("minus_frame", "Minus frame", 0, 1_000_000_000).help("A stored field frame of the step to subtract.").hint("the final state"),
     labels("nodes", "Nodes", LabelOf::Node).help("Node labels to list, each with its own difference.").hint("none"),
@@ -5356,14 +5280,29 @@ mod tests {
 
     /// The contour list is every results field and "none"; a path plot picks from the fields.
     #[test]
+    fn step_schema_exposes_the_procedures_own_defaults() {
+        for fields in [STEP_CREATE, STEP_EDIT] {
+            let schema = json_schema(fields);
+            let output = &schema["properties"]["output"];
+            let specs = &output["x-procedure-outputs"];
+            let Kind::Variants { variants, .. } = PROCEDURE.kind else { panic!("procedure variants") };
+            for variant in variants {
+                let declaration = fieldcraft_model::OutputSpec::for_tag(variant.tag).unwrap();
+                assert_eq!(specs[variant.tag], json!(declaration));
+                assert_eq!(declaration.options.iter().filter(|o| o.default).count(), declaration.defaults().len());
+            }
+            assert_eq!(output["items"]["type"], "string");
+            assert!(output["items"].get("enum").is_none());
+        }
+    }
+
+    #[test]
     fn field_lists_follow_the_results_fields() {
-        let mut ids: Vec<&str> = crate::results::Field::ALL.iter().map(|f| f.id()).collect();
-        let mut listed: Vec<&str> = NODAL_FIELDS.iter().map(|(v, _)| *v).collect();
-        ids.sort_unstable();
-        listed.sort_unstable();
+        let ids: Vec<_> = crate::results::Field::all().map(|f| f.id()).collect();
+        let listed: Vec<_> = result_choices(false).into_iter().map(|(id, _)| id).collect();
         assert_eq!(listed, ids);
-        assert_eq!(CONTOUR_FIELDS.last().map(|(v, _)| *v), Some("none"));
-        assert!(matches!(field_of("results.path", "field").kind, Kind::Choice(c) if c.len() == ids.len()));
+        assert_eq!(result_choices(true).last().map(|(v, _)| *v), Some("none"));
+        assert!(matches!(field_of("results.path", "field").kind, Kind::ResultField { allow_none: false }));
         assert!(!problems(RESULTS_PATH, &json!({"field": "nope", "points": [[0, 0, 0], [1, 0, 0]]})).is_empty());
         assert!(matches!(field_of("results.render.save", "step").kind, Kind::Ref(C::Step)));
     }

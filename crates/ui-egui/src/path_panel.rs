@@ -39,7 +39,7 @@ fn fields(model: &fieldcraft_model::Model, result: &StepResult) -> Vec<Field> {
 
 fn stored_frames(result: &StepResult, field: Field) -> usize {
     match result.kind() {
-        Kind::Heat(h) if field != Field::HeatFlux => h.frames.len(),
+        Kind::Heat(h) => h.times.len(),
         Kind::Explicit(e) => e.frames.len(),
         Kind::Harmonic(h) => h.frames.len(),
         // A frame keeps stress and contact only when the step saved them; results.path names one
@@ -661,9 +661,7 @@ mod tests {
         }
         let mut session = Session::default();
         session.run_script(&script).unwrap();
-        // A real stored heat result with the visible view on its first frame. The baseline
-        // results.frame command omits heat; setting view state here isolates draft inheritance.
-        session.results_view.as_mut().unwrap().frame = Some(0);
+        session.execute("results.frame", &json!({"frame":0})).unwrap();
         let mut app = ModelApp::new(session);
         app.open_path_plot();
         assert_eq!(app.path_editor.as_ref().unwrap().field, Field::Temperature);
@@ -672,7 +670,7 @@ mod tests {
         app.session.results_view.as_mut().unwrap().contour = Some(Field::HeatFlux);
         app.open_path_plot();
         assert_eq!(app.path_editor.as_ref().unwrap().field, Field::HeatFlux);
-        assert!(app.path_editor.as_ref().unwrap().frame.is_none(), "heat flux is final-only");
+        assert_eq!(app.path_editor.as_ref().unwrap().frame, Some(0));
     }
 
     #[test]

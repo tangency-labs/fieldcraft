@@ -414,7 +414,14 @@ impl Session {
             Field::FatigueLogLife => Quantity::LogLife,
             Field::FatigueDamage => Quantity::Damage,
             Field::FatigueSafetyFactor => Quantity::SafetyFactor,
-            _ => return crate::results::field_values(&self.model, r, field, pick),
+            _ => {
+                if field.availability(r, pick) == fieldcraft_solver::Availability::Recoverable
+                    && self.result(r.step()).is_none_or(|current| !Arc::ptr_eq(current, r))
+                {
+                    return Err(EngineError::Params(format!("recovering heat flux for step `{}` requires its original model", r.step())));
+                }
+                return crate::results::field_values(&self.model, r, field, pick);
+            }
         };
         let fields = match self.kept_fatigue(r) {
             Some(fields) => fields,
