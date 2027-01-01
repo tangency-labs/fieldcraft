@@ -408,11 +408,52 @@ fn largest_stress(model: &fieldcraft_model::Model, r: &StaticResult) -> Value {
     largest(r.nodes.iter().zip(&r.von_mises).enumerate().filter(|(i, _)| !without.contains(i)).map(|(_, (l, v))| (*l, *v)))
 }
 
+/// A stress the largest nodal stress hides is said when it is over that by more than 5 %: a choice of when it is
+/// worth a line, no property of the method.
+const NOTED: f64 = 1.05;
+
+/// How many times the largest given a hidden stress is. As a ratio, because the warning is kept with the result,
+/// whatever units it is read in.
+fn times(hidden: f64, shown: f64) -> String {
+    if hidden < 100.0 * shown { format!("{:.2} times", hidden / shown) } else { "over 100 times".to_string() }
+}
+
+/// The largest von Mises stress on the face of the shells that the nodal stress leaves out: it reads a shell at
+/// its top, the side its normal points to. Averaged over the shells at a node as the nodal stress is, the faces
+/// that lie on one side of them together, also where a normal points the other way.
+fn hidden_on_the_other_face(s: &Session, r: &StaticResult) -> Option<String> {
+    // By node: the first shell's normal, the sums of the stress on that side and on the other, and the shells.
+    let mut at: std::collections::BTreeMap<u32, ([f64; 3], [[f64; 6]; 2], f64)> = std::collections::BTreeMap::new();
+    for shell in &r.shells {
+        let Some(e) = s.model.element(shell.label) else { continue };
+        let normal = shell.stress.axes[2];
+        for (n, (top, bottom)) in e.nodes.iter().zip(shell.stress.top.iter().zip(&shell.stress.bottom)) {
+            let (first, sums, count) = at.entry(*n).or_insert((normal, [[0.0; 6]; 2], 0.0));
+            let along: f64 = first.iter().zip(&normal).map(|(a, b)| a * b).sum();
+            let sides = if along < 0.0 { [bottom, top] } else { [top, bottom] };
+            for (sum, face) in sums.iter_mut().zip(sides) {
+                sum.iter_mut().zip(face).for_each(|(a, b)| *a += b);
+            }
+            *count += 1.0;
+        }
+    }
+    // Against what the shells' own nodes show, as a higher stress in a solid elsewhere says nothing about the shells.
+    let shown = r.nodes.iter().zip(&r.von_mises).filter(|(n, _)| at.contains_key(n)).fold(0.0, |most, (_, v)| f64::max(most, *v));
+    let faces = at.iter().flat_map(|(n, (_, sums, count))| sums.iter().map(move |sum| (*n, fieldcraft_fem::von_mises(&sum.map(|x| x / count)))));
+    let (node, v) = faces.fold(None, |best: Option<(u32, f64)>, (n, v)| if best.is_none_or(|b| v > b.1) { Some((n, v)) } else { best })?;
+    // Under a hundredth of the model's largest stress, which may be rounding, it is not worth a line.
+    let largest = r.von_mises.iter().copied().filter(|v| v.is_finite()).fold(0.0, f64::max);
+    (v > NOTED * shown && v > 0.01 * largest).then(|| {
+        format!(
+            "the largest stress of the shells is on the face that is not shown: at node {node} it is {} the largest they show. A node shows a shell's top face, the side its normal points to, in contours, probes and the factor of safety too. Read both faces in the elements there (solve.probe with `elements`)",
+            times(v, shown)
+        )
+    })
+}
+
 /// The largest von Mises stress of a shell or solid that a node shared with another section hides. The
-/// stress there jumps, and the nodal stress is the average of both sides. Said when it is over the
-/// largest nodal stress by more than 5 %: a choice of when it is worth a line, no property of the method.
+/// stress there jumps, and the nodal stress is the average of both sides.
 fn hidden_where_sections_meet(s: &Session, r: &StaticResult) -> Option<String> {
-    const NOTED: f64 = 1.05;
     let model = &s.model;
     let shown = largest_stress(model, r)["value"].as_f64()?;
     // Sections of one kind (a thickness, say) and one stiffness and expansion are one to the stress, whatever
@@ -462,8 +503,7 @@ fn hidden_where_sections_meet(s: &Session, r: &StaticResult) -> Option<String> {
     });
     let nothing = CANCELLED * stiffest.fold(0.0, f64::max);
     let (element, node, v) = worst.filter(|(.., v)| *v > NOTED * shown && *v > nothing)?;
-    // As a ratio: the warning is kept with the result, whatever units it is read in.
-    let over = if v < 100.0 * shown { format!("{:.2} times", v / shown) } else { "over 100 times".to_string() };
+    let over = times(v, shown);
     Some(format!(
         "the largest stress is hidden where two sections meet: element {element} has {over} the largest given, at node {node}. The stress jumps there, and a node shows the average of both sides, in contours, probes and the factor of safety too. Read the elements themselves (solve.probe with `elements`)"
     ))
@@ -482,8 +522,8 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         ));
     }
 
-    let hidden = hidden_where_sections_meet(s, &r);
-    r.warnings.extend(hidden);
+    let hidden = [hidden_on_the_other_face(s, &r), hidden_where_sections_meet(s, &r)];
+    r.warnings.extend(hidden.into_iter().flatten());
     let summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
@@ -6587,6 +6627,81 @@ pub(crate) mod tests {
             }
         }
     }
+    /// A strip of four shells pulled (30 MPa) and bent (60 MPa on its faces): 90 MPa on one face and −30 on the
+    /// other. Where the nodes show the face with 30, the solve says that the other has 3 times as much, whichever
+    /// way the strip is bent and the shells' normals point; where they show the 90, and with next to no bending (29.4 and 30.6), it is silent.
+    #[test]
+    fn a_stress_on_the_other_face_of_a_shell_is_said() {
+        let beside = |moment: f64, turned: &[usize], solid: f64| {
+            let mut s = Session::default();
+            let mut script = vec![json!({"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}})];
+            for (i, j) in (0..5).flat_map(|i| [(i, 0), (i, 1)]) {
+                script.push(json!({"command": "mesh.node.add", "params": {"label": 1 + i + 5 * j, "xyz": [10 * i, 10 * j, 0]}}));
+            }
+            for i in 1..5 {
+                let nodes = if turned.contains(&i) { [i, i + 5, i + 6, i + 1] } else { [i, i + 1, i + 6, i + 5] };
+                script.push(json!({"command": "mesh.element.add", "params": {"label": i, "kind": "quad4", "nodes": nodes}}));
+            }
+            script.extend([
+                json!({"command": "model.set.create", "params": {"name": "strip", "elements": [1, 2, 3, 4]}}),
+                json!({"command": "model.set.create", "params": {"name": "root", "nodes": [1, 6]}}),
+                json!({"command": "model.set.create", "params": {"name": "end", "nodes": [5, 10]}}),
+                json!({"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}}),
+                json!({"command": "model.section.create", "params": {"name": "skin", "set": "strip", "material": "Mat", "kind": {"type": "shell", "thickness": 1}}}),
+                json!({"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}}),
+                json!({"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"set": "end"}, "vector": [300, 0, 0]}}),
+                json!({"command": "model.load.create", "params": {"name": "bend", "type": "moment", "target": {"set": "end"}, "vector": [0, moment, 0]}}),
+                json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["pull", "bend"]}}),
+            ]);
+            // A cube apart from the strip, pulled to the stress `solid`.
+            if solid > 0.0 {
+                script.extend([
+                    json!({"command": "mesh.block", "params": {"body": "Cube", "kind": "hex8", "corners": [[0, 50, 0], [1, 50, 0], [1, 51, 0], [0, 51, 0], [0, 50, 1], [1, 50, 1], [1, 51, 1], [0, 51, 1]], "divisions": [1, 1, 1], "faces": {"6": "held", "4": "pulled"}}}),
+                    json!({"command": "model.set.create", "params": {"name": "cube", "geometry": [{"body": "Cube"}]}}),
+                    json!({"command": "model.set.create", "params": {"name": "held", "geometry": [{"body": "Cube", "face": "held"}]}}),
+                    json!({"command": "model.set.create", "params": {"name": "pulled", "geometry": [{"body": "Cube", "face": "pulled"}]}}),
+                    json!({"command": "model.section.create", "params": {"name": "cube", "set": "cube", "material": "Mat", "kind": {"type": "solid"}}}),
+                    json!({"command": "model.boundary_condition.create", "params": {"name": "held", "type": "fixed", "target": {"set": "held"}}}),
+                    json!({"command": "model.load.create", "params": {"name": "cube", "type": "traction", "set": "pulled", "vector": [solid, 0, 0]}}),
+                    json!({"command": "model.step.edit", "params": {"name": "Load", "boundary_conditions": ["clamp", "held"], "loads": ["pull", "bend", "cube"]}}),
+                ]);
+            }
+            s.run_script(&Value::Array(script)).unwrap();
+            let r = s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+            let said = r["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|w| w.contains("on the face that is not shown"))
+                .map(String::from);
+            (r["max_von_mises"]["value"].as_f64().unwrap(), said)
+        };
+        let solved = |moment: f64, turned: &[usize]| beside(moment, turned, 0.0);
+        // A higher stress in a solid apart from the shells does not silence it, unless theirs is next to nothing beside it.
+        for (solid, warned) in [(1e3, true), (1e5, false)] {
+            let (largest, said) = beside(-100.0, &[], solid);
+            assert!((largest / solid - 1.0).abs() < 1e-6, "{largest}");
+            assert_eq!(said.as_deref().is_some_and(|w| w.contains(" 3.00 times the largest they show")), warned, "{solid}: {said:?}");
+        }
+        let all = [1, 2, 3, 4];
+        for (moment, turned, shown, warned) in [
+            (100.0, &[][..], 90.0, false),
+            (-100.0, &[], 30.0, true),
+            (100.0, &all, 30.0, true),
+            (-100.0, &all, 90.0, false),
+            (-1.0, &[], 29.4, false),
+        ] {
+            let (largest, said) = solved(moment, turned);
+            assert!((largest - shown).abs() < 1e-6, "{moment} {turned:?}: {largest}");
+            assert_eq!(said.as_deref().is_some_and(|w| w.contains(" 3.00 times the largest they show")), warned, "{moment} {turned:?}: {said:?}");
+            assert_eq!(said.is_some(), warned, "{moment} {turned:?}: {said:?}");
+        }
+        // The last shell alone turned: its own two nodes show its top, and the average where it meets the next hides both.
+        let (largest, said) = solved(-100.0, &[4]);
+        assert!((largest - 90.0).abs() < 1e-6 && said.is_none(), "{largest} {said:?}");
+    }
+
     /// Two bonded layers of E 200,000 and no Poisson's ratio, one expanding by 1e-5 more, heated by 100: ±100 MPa
     /// where they meet and 50 outside (Timoshenko 1925). The nodes there average it to nothing and the
     /// largest nodal stress is 50, so the solve says what an element has. Silent when the layers are
