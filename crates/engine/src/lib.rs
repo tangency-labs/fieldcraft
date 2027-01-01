@@ -438,6 +438,10 @@ pub struct Session {
     /// The section plane the viewport and pictures cut the model by (`view.section`, in metres);
     /// `None` draws it whole.
     pub section: Option<fieldcraft_render::section::Plane>,
+    /// The box a section along an axis is centred in ([`view::section_bounds`]), with the model
+    /// revision, hidden items and wireframe bodies it was measured for: moving the plane does
+    /// not draw the whole model again only to find its middle.
+    pub(crate) section_bounds: Option<(view::SectionBoundsKey, fieldcraft_render::Aabb3)>,
     /// How pictures draw the model (`view.style`): shaded with element edges by default.
     pub style: view::Style,
     /// The bodies whose mesh is drawn as wireframe, its element edges only (`view.wireframe`),

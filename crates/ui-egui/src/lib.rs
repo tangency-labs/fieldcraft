@@ -416,6 +416,26 @@ pub struct Status {
     pub at: f64,
 }
 
+/// What a section view's caps were cut for ([`ModelApp::section_caps`]): the scene key, the Mesh
+/// toggle and the results plot itself, compared by identity while it is held.
+#[derive(Clone)]
+struct CapsKey {
+    scene: u64,
+    mesh: bool,
+    plot: Option<Arc<results::Plot>>,
+}
+
+impl PartialEq for CapsKey {
+    fn eq(&self, other: &Self) -> bool {
+        let same_plot = match (&self.plot, &other.plot) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        self.scene == other.scene && self.mesh == other.mesh && same_plot
+    }
+}
+
 /// Selection by picking in the viewport ([`selection`]): the filter, what is selected and what
 /// is under the pointer, and what they are drawn with.
 #[derive(Default)]
@@ -439,6 +459,10 @@ pub struct PickState {
     hover_generation: u64,
     /// The geometry tags behind the drawn mesh and the model revision they were read at.
     index: (Option<u64>, Arc<selection::Index>),
+    /// A section view's caps the picker hits, and the scene key and mesh switch they were cut
+    /// for: every hover over a cut model picks, and cutting the whole mesh again each time took
+    /// 0.4 s at a million unknowns.
+    caps: (Option<CapsKey>, Arc<Vec<fieldcraft_render::section::CapTri>>),
     /// The names of the drawn geometry surfaces, in the order they were added to the display.
     names: Vec<selection::BodyNames>,
     /// The selection's highlight and what it was built for (kept while only the hover changes).
@@ -2135,13 +2159,17 @@ impl ModelApp {
             self.external_display_error = None;
             let t = theme::Tokens::get(self.ui.dark);
             let (style, show) = (self.ui.style, self.ui.show());
-            let mut s = match (monitor::preview_scene(self, style, show, &t), &self.plot.1) {
+            let preview = monitor::preview_scene(self, style, show, &t);
+            // The model's cut is closed with the caps the picker keeps (not cut for a live
+            // preview or a plot, which draw their own).
+            let caps = (preview.is_none() && self.session.section.is_some() && self.plot.1.is_none()).then(|| self.section_caps(show.mesh));
+            let mut s = match (preview, &self.plot.1) {
                 (Some(s), _) => s,
                 (None, Some(p)) => results::scene(p, style, show, &t, Some(&self.session)),
                 (None, None) => {
                     let mut s = scene::build(&self.display.1, style, show, &t);
-                    if let Some(plane) = &self.session.section {
-                        fieldcraft_engine::view::cut_scene(&mut s, &self.session, &self.display.1, show, plane, None, &t.palette());
+                    if let (Some(plane), Some(caps)) = (&self.session.section, &caps) {
+                        fieldcraft_engine::view::cut_scene_with(&mut s, &self.display.1, show, plane, None, &t.palette(), caps);
                     }
                     s
                 }
@@ -2953,6 +2981,27 @@ impl ModelApp {
         self.pick.index.1.clone()
     }
 
+    /// A section view's caps of the drawn mesh (`mesh`: the mesh is drawn; none when it is not, or
+    /// without a section), as the scene closes the cut with them and the picker hits them: cut
+    /// once per scene key (the model revision with its hidden and wireframe bodies, the section
+    /// plane, the results plot whose shape is drawn) and kept, not on every pick. Each hover over
+    /// a cut model picks, and cutting the whole mesh took 0.4 s at a million unknowns.
+    fn section_caps(&mut self, mesh: bool) -> Arc<Vec<fieldcraft_render::section::CapTri>> {
+        let plot = self.plot();
+        // The plot itself, held with the caps: a plot rebuilt (animated, deformed again) at a
+        // freed plot's address is another plot, so the caps are cut again for its shape.
+        let key = CapsKey { scene: self.scene_key(), mesh, plot: plot.clone() };
+        if self.pick.caps.0.as_ref() != Some(&key) {
+            let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
+            let caps = match (&self.session.section, mesh) {
+                (Some(plane), true) => fieldcraft_engine::view::section_mesh_caps(&self.session, display, plane, plot.is_none()),
+                _ => Vec::new(),
+            };
+            self.pick.caps = (Some(key), Arc::new(caps));
+        }
+        self.pick.caps.1.clone()
+    }
+
     /// Run `f` with the picker of what the viewport draws: a results plot's elements, or the
     /// model's elements and its geometry where no element faces cover it (as [`scene::build`]).
     pub fn with_picker<R>(&mut self, f: impl FnOnce(&selection::Picker) -> R) -> R {
@@ -2978,16 +3027,8 @@ impl ModelApp {
         let mesh_faces = show_mesh && display.covers_geometry();
         // A section view's caps, where the drawn mesh is cut (#1591); a wireframe body's are not
         // drawn outside a results plot, as its faces.
-        let caps = match (&self.session.section, show_mesh) {
-            (Some(plane), true) => {
-                let mut skipped = self.session.hidden_elements();
-                if plot.is_none() {
-                    skipped.extend(self.session.wire_elements());
-                }
-                fieldcraft_render::section::mesh_caps(&self.session.model, &|l| display.node_position(l), &skipped, plane)
-            }
-            _ => Vec::new(),
-        };
+        let caps = self.section_caps(show_mesh);
+        let display = plot.as_ref().map_or(&self.display.1, |p| &p.display);
         let picker = selection::Picker {
             display,
             names: &self.pick.names,
@@ -3340,7 +3381,13 @@ impl ModelApp {
         if self.pick.selected_overlay.0 != Some(selected) {
             self.hex_marks.clear();
             let sel = std::mem::take(&mut self.pick.selection);
-            let mut s = self.with_picker(|p| p.overlay(&sel, None, theme::rgb(t.pick_selected), theme::rgb(t.pick_hover)));
+            // Nothing selected draws nothing: the picker, and under a section view its cut of the
+            // whole mesh (a second on a million nodes), is left for the first pick or hover.
+            let mut s = if sel.is_empty() {
+                Scene::default()
+            } else {
+                self.with_picker(|p| p.overlay(&sel, None, theme::rgb(t.pick_selected), theme::rgb(t.pick_hover)))
+            };
             self.pick.selection = sel;
             if !fill {
                 s.tris.clear();
@@ -7155,6 +7202,62 @@ mod tests {
         app.ui.show_mesh = false;
         let off = app.surface_point(rect.center());
         assert!(off.is_some_and(|p| p.dist(on) < 1e-9), "{on:?} -> {off:?}");
+    }
+
+    /// A section view's caps are cut once per scene, not on every pick: hovering over a cut model
+    /// picks on each pointer move. Moving the plane, or hiding the mesh, cuts them again, and the
+    /// point under the cursor is the one a fresh cut gives.
+    /// With nothing selected, the overlay draws nothing and leaves the picker (and its cut of the
+    /// mesh under a section view) for the first pick or hover.
+    #[test]
+    fn an_empty_selection_draws_its_overlay_without_cutting_the_mesh() {
+        let mut app = solved_app();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        app.pick.selection = selection::Selection::default();
+        let (_, overlay) = app.overlay();
+        assert!(overlay.tris.is_empty() && overlay.lines.is_empty());
+        assert!(app.pick.caps.0.is_none(), "the mesh was not cut for an empty overlay");
+        // The first pick cuts it.
+        let n = app.with_picker(|p| p.caps.len());
+        assert!(n > 0 && app.pick.caps.0.is_some());
+    }
+
+    #[test]
+    fn a_section_view_cuts_its_caps_once_per_scene() {
+        let mut app = solved_app();
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        app.viewport.rect = Some(rect);
+        app.set_view(StandardView::Iso);
+        app.fit_view();
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        let first = app.with_picker(|p| p.caps.as_ptr());
+        let on = app.surface_point(rect.center());
+        assert!(on.is_some() && app.with_picker(|p| p.caps.as_ptr()) == first, "the second pick reuses the caps");
+        let n = app.with_picker(|p| p.caps.len());
+        assert!(n > 0, "the cut has caps");
+        // Moved: cut again, and the same point as a session that never cached.
+        app.run("view.section", json!({"plane": "x", "at": 30})).unwrap();
+        let moved = app.surface_point(rect.center());
+        let mut fresh = solved_app();
+        fresh.viewport.rect = Some(rect);
+        fresh.set_view(StandardView::Iso);
+        fresh.fit_view();
+        fresh.run("view.section", json!({"plane": "x", "at": 30})).unwrap();
+        assert_eq!(moved.map(|p| [p.x, p.y, p.z]), fresh.surface_point(rect.center()).map(|p| [p.x, p.y, p.z]));
+        // The caps the picker holds are the ones a fresh session cuts at the moved plane.
+        let points = |app: &mut ModelApp| app.with_picker(|p| p.caps.iter().map(|c| c.positions().map(|v| [v.x, v.y, v.z])).collect::<Vec<_>>());
+        let (kept, cut) = (points(&mut app), points(&mut fresh));
+        assert!(!kept.is_empty() && kept == cut, "{} cached caps, {} fresh", kept.len(), cut.len());
+        // A results plot is another shape: its caps are cut for it, and a plot built again is
+        // cut again even at a freed plot's address (the plot is held with its caps).
+        app.run("results.contour", json!({"step": "Load", "field": "von_mises"})).unwrap();
+        app.run("results.deformed", json!({"step": "Load", "show": true, "scale": 100})).unwrap();
+        let deformed = points(&mut app);
+        assert!(deformed != kept, "the deformed plot's caps are its own");
+        app.run("results.deformed", json!({"step": "Load", "show": true, "scale": 200})).unwrap();
+        assert!(points(&mut app) != deformed, "cut again for the new shape");
+        app.ui.show_mesh = false;
+        assert_eq!(app.with_picker(|p| p.caps.len()), 0, "no caps without the mesh drawn");
     }
 
     /// Looking into a cut, the point under the cursor is on the cap that closes it, not on the

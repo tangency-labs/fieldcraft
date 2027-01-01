@@ -313,18 +313,38 @@ pub struct CapField<'a> {
 /// surface a grid solve's result is sampled on has no elements: its cut is closed in the colour
 /// of a missing value, as its inside has none.
 pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show, plane: &Plane, field: Option<CapField<'_>>, p: &Palette) {
+    let caps = if show.mesh { section_mesh_caps(s, drawn, plane, field.is_none()) } else { Vec::new() };
+    cut_scene_with(scene, drawn, show, plane, field, p, &caps);
+}
+
+/// The mesh caps [`cut_scene`] slices `drawn` into on `plane`: hidden elements left out, and in the
+/// model's view (`model_view`, no field drawn) the elements of a body drawn as wireframe too.
+pub fn section_mesh_caps(s: &Session, drawn: &DisplayMesh, plane: &Plane, model_view: bool) -> Vec<fieldcraft_render::section::CapTri> {
+    let mut skipped = s.hidden_elements();
+    if model_view {
+        skipped.extend(s.wire_elements());
+    }
+    mesh_caps(&s.model, &|label: u32| drawn.node_position(label), &skipped, plane)
+}
+
+/// [`cut_scene`] with the mesh caps already cut ([`section_mesh_caps`] with the same `drawn`,
+/// `plane` and field), so a window that keeps them for picking slices the mesh once.
+#[allow(clippy::too_many_arguments)]
+pub fn cut_scene_with(
+    scene: &mut Scene,
+    drawn: &DisplayMesh,
+    show: Show,
+    plane: &Plane,
+    field: Option<CapField<'_>>,
+    p: &Palette,
+    caps: &[fieldcraft_render::section::CapTri],
+) {
     clip_scene(scene, plane);
     let mesh_faces = show.mesh && drawn.covers_geometry();
     if show.mesh {
-        let pos = |label: u32| drawn.node_position(label);
-        let mut skipped = s.hidden_elements();
-        if field.is_none() {
-            skipped.extend(s.wire_elements());
-        }
-        let caps = mesh_caps(&s.model, &pos, &skipped, plane);
         match &field {
             Some(f) => {
-                for c in &caps {
+                for c in caps {
                     banded(c.positions(), c.values(&|l| (f.at)(l)), plane.normal, f.bands, &|b| (f.color)(b), &mut scene.tris);
                 }
             }
@@ -489,6 +509,23 @@ pub fn section_plane(s: &Session, section: Option<Section>, display: &DisplayMes
 
 pub(crate) fn section_bounds(display: &DisplayMesh) -> Aabb3 {
     if display.mesh_bounds.is_empty() { Show::DEFAULT.extent(display) } else { display.mesh_bounds }
+}
+
+/// What [`display`] draws, as far as the section bounds go: the model revision (the model, the
+/// design and the imported surfaces), the hidden items and the wireframe bodies.
+pub(crate) type SectionBoundsKey = (u64, std::collections::BTreeSet<fieldcraft_io::Item>, std::collections::BTreeSet<String>);
+
+/// [`section_bounds`] of the session's display, measured once per [`SectionBoundsKey`].
+pub(crate) fn session_section_bounds(s: &mut Session) -> Aabb3 {
+    let key = (s.revision(), s.view.hidden.clone(), s.wireframe.clone());
+    if let Some((k, b)) = &s.section_bounds
+        && *k == key
+    {
+        return *b;
+    }
+    let bounds = section_bounds(&display(s).0);
+    s.section_bounds = Some((key, bounds));
+    bounds
 }
 
 pub(crate) fn axis_section(bounds: Aabb3, axis: Vec3, at: Option<f64>, flip: bool) -> Option<Plane> {
@@ -1996,6 +2033,31 @@ mod tests {
         assert!((capped - 1.0).abs() < 1e-12, "{capped}");
         let mesh_cap: f64 = on_plane(&cut, &plane, 5.0).filter(|t| t.color == Palette::LIGHT.hex).map(area).sum();
         assert!((mesh_cap - 1.0).abs() < 1e-12, "{mesh_cap}");
+    }
+
+    /// Moving a section along an axis measures the model once per model state: the box is kept
+    /// while only the plane moves, measured again after an edit, and always the one the whole
+    /// display gives.
+    #[test]
+    fn a_moved_section_keeps_its_box_until_the_model_changes() {
+        let mut s = Session::default();
+        for (label, xyz) in [(1, [0.0, 0.0, 0.0]), (2, [10.0, 0.0, 0.0]), (3, [0.0, 10.0, 0.0]), (4, [0.0, 0.0, 10.0])] {
+            s.execute("mesh.node.add", &json!({"label": label, "xyz": xyz})).unwrap();
+        }
+        s.execute("mesh.element.add", &json!({"label": 1, "kind": "tet4", "nodes": [1, 2, 3, 4]})).unwrap();
+        let whole = |s: &Session| section_bounds(&display(s).0);
+        s.execute("view.section", &json!({"plane": "x"})).unwrap();
+        let kept = s.section_bounds.as_ref().map(|(k, b)| (k.0, *b));
+        assert_eq!(kept.map(|k| k.1), Some(whole(&s)));
+        s.execute("view.section", &json!({"plane": "x", "at": 2})).unwrap();
+        assert_eq!(s.section_bounds.as_ref().map(|(k, b)| (k.0, *b)), kept, "only the plane moved");
+        // An edit moves the box, and the next section measures it again.
+        s.execute("mesh.node.add", &json!({"label": 5, "xyz": [20.0, 20.0, 20.0]})).unwrap();
+        s.execute("mesh.element.add", &json!({"label": 2, "kind": "tet4", "nodes": [2, 3, 4, 5]})).unwrap();
+        let r = s.execute("view.section", &json!({"plane": "x"})).unwrap();
+        assert_eq!(s.section_bounds.as_ref().map(|(_, b)| *b), Some(whole(&s)));
+        let y = r["origin"][1].as_f64().unwrap();
+        assert!((y - 10.0).abs() < 1e-9, "centred in the new box: {r}");
     }
 
     #[test]
