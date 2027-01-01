@@ -9,7 +9,7 @@
 //! another triangle turned over, or has no area seen from there (the four points coplanar).
 
 use super::{P, normal};
-use crate::predicates::{Point2, Point3, Sign, incircle, orient2d, snap_to_domain, tet_volume_sign};
+use crate::predicates::{Axis, Point2, Point3, Sign, incircle, orient2d, orient2d_projected, snap_to_domain, tet_volume_sign};
 use crate::tet::geometry::AnalyticSurface;
 use crate::vec3::{add, cross, dot, norm, scale, sub};
 
@@ -26,6 +26,26 @@ pub(super) fn facing(x: [P; 3], apex: P) -> Sign {
         (Some(a), Some(b), Some(c), Some(d)) => tet_volume_sign(&a, &b, &c, &d),
         _ => Sign::Zero,
     }
+}
+
+/// Whether segments `a` and `b` lie in one plane, not on one line, and meet (touching counts):
+/// each one's ends not strictly on one side of the other's line, by the exact orientations seen
+/// along a coordinate axis. The plane projects one to one along an axis when some three of the
+/// four points turn there, so the segments meet exactly when their projections do.
+pub(super) fn coplanar_crossing(a: [P; 2], b: [P; 2]) -> bool {
+    let (Some(p), Some(q), Some(r), Some(s)) = (point(a[0]), point(a[1]), point(b[0]), point(b[1])) else { return false };
+    if tet_volume_sign(&p, &q, &r, &s) != Sign::Zero {
+        return false;
+    }
+    for drop in [Axis::X, Axis::Y, Axis::Z] {
+        let turns = [(&p, &q, &r), (&p, &q, &s), (&r, &s, &p), (&r, &s, &q)].map(|(x, y, z)| orient2d_projected(x, y, z, drop));
+        if turns.iter().all(|t| *t == Sign::Zero) {
+            continue;
+        }
+        let apart = |x: Sign, y: Sign| x == y && x != Sign::Zero;
+        return !apart(turns[0], turns[1]) && !apart(turns[2], turns[3]);
+    }
+    false
 }
 
 /// A point off triangle `x` on its normal side (its centroid moved along its unit normal by its

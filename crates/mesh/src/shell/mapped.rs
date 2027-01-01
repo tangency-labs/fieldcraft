@@ -597,6 +597,9 @@ impl Work<'_> {
     pub(super) fn plan_faces(&mut self, corner_angle: f64) -> Result<Plans> {
         let cos_corner = libm::cos(corner_angle.to_radians());
         let mut sided = self.four_sided(cos_corner, None);
+        // A face a size control refines is the free method's, which follows the size field: a
+        // grid's even counts would not (#1593).
+        sided.retain(|s| !self.refined.contains(&s.face));
         let mapped: BTreeSet<u32> = sided.iter().map(|s| s.face).collect();
         // Virtual vertices where the lattice lines meet the boundary, one face at a time. A node
         // held for one face's lattice on a side it shares draws a line across the face beside it
@@ -607,7 +610,7 @@ impl Work<'_> {
         for _ in 0..MAX_SUBPASSES {
             let before = held(self);
             for r in self.rectilinear_faces(cos_corner, None, &mapped) {
-                if failed.contains(&r.face) {
+                if failed.contains(&r.face) || self.refined.contains(&r.face) {
                     continue;
                 }
                 let Some(r) =
@@ -630,7 +633,8 @@ impl Work<'_> {
         // keep one undoes all of that and is made again without it, so a face left to the free
         // method (and the faces beside it) keeps the mesh it had.
         let before = Snapshot::of(self);
-        let mut left_out: BTreeMap<u32, &'static str> = BTreeMap::new();
+        let mut left_out: BTreeMap<u32, &'static str> =
+            self.refined.iter().map(|&f| (f, "a size control refines it, so the free method meshes it by the size field")).collect();
         let faces = self.face.iter().collect::<BTreeSet<_>>().len();
         for _ in 0..=faces {
             let (plans, failed) = self.plan_grids(cos_corner, sided, &mapped, &submapped, &left_out)?;
