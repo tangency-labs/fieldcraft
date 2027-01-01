@@ -25,6 +25,7 @@ mod initial;
 mod instances;
 mod line_mesh;
 mod linearize;
+mod look_at;
 pub(crate) mod mesh;
 mod step;
 
@@ -42,6 +43,7 @@ pub use nodes::merge_preview as node_merge_preview;
 pub use octree::estimate as octree_estimate;
 pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
+pub use section_refs::preview as section_preview;
 pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
@@ -69,6 +71,7 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod section_refs;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -124,6 +127,7 @@ pub static ALL: &[CommandSpec] = &[
     view::SHOW_ALL,
     view::SECTION,
     view::STYLE,
+    look_at::LOOK_AT,
     view::WIREFRAME,
     views::SAVE,
     views::RESTORE,

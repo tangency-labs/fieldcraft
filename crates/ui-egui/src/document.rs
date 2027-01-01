@@ -47,6 +47,7 @@ impl ModelApp {
             panel_extents: _,
             dialog,
             preview,
+            section_preview,
             merge_preview,
             relax_preview,
             fluid_note,
@@ -192,6 +193,7 @@ impl ModelApp {
         *feed = Default::default();
         *study_checks = Default::default();
         *preview = Default::default();
+        *section_preview = Default::default();
         *merge_preview = Default::default();
         *relax_preview = Default::default();
         *fluid_note = Default::default();
@@ -314,6 +316,7 @@ impl Viewport {
             scroll_orbiting,
             marker,
             menu_target,
+            menu_point,
         } = self;
         if let Some(d) = drag {
             d.pivot = None;
@@ -324,6 +327,7 @@ impl Viewport {
         *scroll_orbiting = false;
         *marker = None;
         *menu_target = None;
+        *menu_point = None;
     }
 }
 
@@ -337,6 +341,7 @@ impl PickState {
             filter: _,
             selection,
             hover,
+            clicked,
             feature_hover,
             tool,
             dragging,
@@ -353,6 +358,7 @@ impl PickState {
             hover_key,
             checked: _,
         } = self;
+        *clicked = None;
         if !selection.is_empty() {
             selection.clear();
             *generation = generation.wrapping_add(1);

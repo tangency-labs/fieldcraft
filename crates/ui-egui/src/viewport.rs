@@ -496,6 +496,7 @@ fn context_menu(app: &mut ModelApp, response: &egui::Response) {
     }
     if response.secondary_clicked() {
         app.viewport.menu_target = response.interact_pointer_pos().and_then(|at| menu_target(app, at));
+        app.viewport.menu_point = response.interact_pointer_pos().and_then(|at| app.part_point(at));
     }
     if !kit::Menu::context_active(response) {
         return;

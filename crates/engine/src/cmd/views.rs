@@ -1,5 +1,5 @@
 //! Saved views (`view.save`, `view.restore`, `view.delete`, `view.list`): a named camera and
-//! what the results display shows, kept in the file's view state ([`fieldcraft_io::views`]) and
+//! what the results display shows and how the model is cut and drawn, kept in the file's view state ([`fieldcraft_io::views`]) and
 //! shown again when the model opens. View state: saved with the model and marking it unsaved,
 //! but not a definition, so neither journalled nor undone, and outside the results' definition
 //! hash.
@@ -9,18 +9,20 @@
 //! commands in turn with their numbers read in that system, and asks the hosts to aim their
 //! camera ([`Session::request_camera`]).
 
+use std::collections::BTreeSet;
+
 use fieldcraft_io::views::{Params, ResultsSetup, SavedView};
 use fieldcraft_model::DisplaySystem;
 use fieldcraft_model::units::Quantity;
 use serde_json::{Value, json};
 
 use crate::results::{Field, Kind, ResultsView};
-use crate::view::{Aim, Target};
+use crate::view::{Aim, Style, Target};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const SAVE: CommandSpec = CommandSpec {
     id: "view.save",
     label: "Save View",
-    params: r#"{"name": "Cutaway", "camera"?: {"yaw": -70, "pitch": 18, "distance"?: 300, "target"?: [x, y, z] | {"center_of": "mass" | "bbox", "bodies"?}, "fit"?: true, "box"?: {"min": [x, y, z], "max": [x, y, z]}, "fov"?: 0, "roll"?: 0}, "results"?: true} — keeps the camera (ui.camera's parameters, and `box`: the direction of view fitted to that box in model units, centred on it, in place of `target` and `distance`; by default the one last aimed in this session: the app's viewport, or the last MCP picture's) and what the results display shows (`results: false` the camera only) as a named view, saved with the model and shown when it opens (it becomes the current view; a view of that name is replaced). Each part is stored in the parameter shape of the command that sets it (results.deformed, results.modes, results.frame, results.contour, results.slice, results.surface, results.streamlines), with `units` naming the system its bare numbers are in; view state, outside the definition and its results' hash"#,
+    params: r#"{"name": "Cutaway", "camera"?: {"yaw": -70, "pitch": 18, "distance"?: 300, "target"?: [x, y, z] | {"center_of": "mass" | "bbox", "bodies"?}, "fit"?: true, "box"?: {"min": [x, y, z], "max": [x, y, z]}, "fov"?: 0, "roll"?: 0}, "results"?: true, "display"?: true} — keeps the camera (ui.camera's parameters, and `box`: the direction of view fitted to that box in model units, centred on it, in place of `target` and `distance`; by default the one last aimed in this session: the app's viewport, or the last MCP picture's) and what the results display shows (`results: false` the camera only) and, with `display` (left out: as `results`), the section plane or that there is none (view.section), the drawing style (view.style) and the bodies drawn as wireframe (view.wireframe), as a named view, saved with the model and shown when it opens (it becomes the current view; a view of that name is replaced). Each part is stored in the parameter shape of the command that sets it (results.deformed, results.modes, results.frame, results.contour, results.slice, results.surface, results.streamlines), with `units` naming the system its bare numbers are in; view state, outside the definition and its results' hash"#,
     form: Some(super::forms::VIEW_SAVE),
     kind: CommandKind::Session,
     requires: &[],
@@ -30,7 +32,7 @@ pub const SAVE: CommandSpec = CommandSpec {
 pub const RESTORE: CommandSpec = CommandSpec {
     id: "view.restore",
     label: "Show Saved View",
-    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not) comes back in `warnings`"#,
+    params: r#"{"name": "Cutaway"} — shows a saved view: runs its results commands in turn, cuts and draws the model as it was saved (section plane, style, wireframe bodies; what the view does not keep stays as it is) and aims the camera (the reply's `camera`, in the display units; the app's viewport and MCP pictures follow it); it becomes the current view. A view of a step not solved yet is shown once it is (`pending`); what no longer applies (a field the step has not, a wireframe body the model has not) comes back in `warnings`"#,
     form: Some(super::forms::VIEW_NAME),
     kind: CommandKind::Session,
     requires: &[],
@@ -156,6 +158,45 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
     Some(out)
 }
 
+/// The section plane as `view.section` takes it, in the display units; `off` when the model is
+/// drawn whole, so that showing the view takes away a later section.
+fn capture_section(s: &Session) -> Option<Params> {
+    let section = match &s.section {
+        Some(plane) => {
+            let length = |m: f64| crate::results::shown(Quantity::Length, m, s.units());
+            let (o, n) = (plane.origin, plane.normal);
+            json!({"origin": [length(o.x), length(o.y), length(o.z)], "normal": [n.x, n.y, n.z]})
+        }
+        None => json!({"off": true}),
+    };
+    section.as_object().cloned()
+}
+
+/// Cut and draw the model as `view` keeps it; what it does not keep stays as it is, and what no
+/// longer applies is told in `warnings`.
+fn show_drawing(s: &mut Session, view: &SavedView, warnings: &mut Vec<String>) {
+    let name = &view.name;
+    if let Some(section) = &view.section
+        && let Err(e) = run_in(s, "view.section", &Value::Object(section.clone()), &view.units)
+    {
+        warnings.push(format!("view `{name}`: view.section: {e}"));
+    }
+    if let Some(style) = &view.style
+        && let Err(e) = run_in(s, "view.style", &json!({"style": style}), &view.units)
+    {
+        warnings.push(format!("view `{name}`: view.style: {e}"));
+    }
+    if let Some(bodies) = &view.wireframe {
+        let known: BTreeSet<String> = super::view::names(s, fieldcraft_io::ItemKind::Body).into_iter().collect();
+        let (here, gone): (Vec<&String>, Vec<&String>) = bodies.iter().partition(|b| known.contains(*b));
+        s.wireframe = here.into_iter().cloned().collect();
+        if let Some(first) = gone.first() {
+            let others = if gone.len() > 1 { format!(" and {} more", gone.len() - 1) } else { String::new() };
+            warnings.push(format!("view `{name}`: the model has no body `{first}`{others} to draw as wireframe"));
+        }
+    }
+}
+
 /// The `camera` parameter of a view command, as an [`Aim`] in the display units: the form gives
 /// its lengths (distance, a target point) dimensions, so they reach the command in SI, its frame.
 pub(crate) fn camera_param(s: &Session, p: &Value) -> Result<Option<Aim>> {
@@ -187,7 +228,10 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let with_results = super::opt::<bool>(p, "results")?.unwrap_or(true);
     let external_shown = crate::external_view::visible(s).is_some();
     let results = if with_results && !external_shown { s.results_view.as_ref().and_then(|v| capture_results(s, v)) } else { None };
-    if camera.is_none() && results.is_none() {
+    let with_display = super::opt::<bool>(p, "display")?.unwrap_or(with_results);
+    // A model drawn whole in the default style is not worth a view on its own.
+    let drawn = with_display && (s.section.is_some() || s.style != Style::default() || !s.wireframe.is_empty());
+    if camera.is_none() && results.is_none() && !drawn {
         return Err(EngineError::Params("nothing to keep: give a `camera`, or show a result first".into()));
     }
     let external_camera = camera.is_some() && external_shown;
@@ -197,6 +241,9 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         camera: camera.and_then(|a| a.json().as_object().cloned()),
         external_camera,
         results,
+        section: if with_display { capture_section(s) } else { None },
+        style: with_display.then(|| s.style.id().to_string()),
+        wireframe: with_display.then(|| s.wireframe.iter().cloned().collect()),
     };
     let replaced = match s.view.views.iter_mut().find(|v| v.name == name) {
         Some(v) => {
@@ -220,7 +267,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
 /// camera asked of the hosts. What no longer applies comes back as warnings; `pending` when its
 /// step has no result yet.
 pub(crate) fn show(s: &mut Session, name: &str) -> Result<Value> {
-    apply_saved(s, name, true)
+    apply_saved(s, name, true, true)
 }
 
 /// Rebuild the native display state behind an imported grid when opening a project.
@@ -229,12 +276,14 @@ pub(super) fn show_on_open(s: &mut Session, name: &str) -> Result<Value> {
     let external = s.external_view.take();
     let external_shown = external.as_ref().is_some_and(|v| v.show);
     let restore_camera = s.view.saved(name).is_some_and(|view| view.external_camera == external_shown);
-    let result = apply_saved(s, name, restore_camera);
+    let result = apply_saved(s, name, restore_camera, true);
     s.external_view = external;
     result
 }
 
-fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Value> {
+/// `drawing`: whether the saved section, style and wireframe bodies are put on now. A solve that
+/// shows a waiting view passes `false`, so a change made since the restore is not overwritten.
+fn apply_saved(s: &mut Session, name: &str, restore_camera: bool, drawing: bool) -> Result<Value> {
     let view = s.view.saved(name).cloned().ok_or_else(|| {
         let names: Vec<&str> = s.view.views.iter().map(|v| v.name.as_str()).collect();
         EngineError::Params(format!(
@@ -245,6 +294,8 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     })?;
     let mut warnings = Vec::new();
     let mut pending = false;
+    // A restore replaces any earlier one still waiting for its step.
+    s.pending_view = None;
     if let Some(r) = &view.results {
         if s.latest_result(&r.step).is_some() {
             for (id, params) in setup_commands(r) {
@@ -252,11 +303,13 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
                     warnings.push(format!("view `{name}`: {id}: {e}"));
                 }
             }
-            s.pending_view = None;
         } else {
             pending = true;
             s.pending_view = Some(name.to_string());
         }
+    }
+    if drawing {
+        show_drawing(s, &view, &mut warnings);
     }
     let mut camera = Value::Null;
     if restore_camera && let Some(c) = &view.camera {
@@ -277,7 +330,7 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
 pub(crate) fn show_pending(s: &mut Session, step: &str) {
     let Some(name) = s.pending_view.clone() else { return };
     if s.view.saved(&name).and_then(|v| v.results.as_ref()).is_some_and(|r| r.step == step) {
-        let _ = show(s, &name);
+        let _ = apply_saved(s, &name, true, false);
     }
 }
 
@@ -439,5 +492,123 @@ pub(crate) mod tests {
         }
         let r = s.execute("view.restore", &json!({"name": "V"})).unwrap();
         assert_eq!(r["warnings"].as_array().map(Vec::len), Some(2), "{r}");
+    }
+
+    /// A 12 × 8 × 4 mm block of 3 × 2 × 1 hex8.
+    fn block() -> Session {
+        let mut s = Session::default();
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let corners = [[0, 0, 0], [12, 0, 0], [12, 8, 0], [0, 8, 0], [0, 0, 4], [12, 0, 4], [12, 8, 4], [0, 8, 4]];
+        s.execute("mesh.block", &json!({"body": "Block", "kind": "hex8", "corners": corners, "divisions": [3, 2, 1]})).unwrap();
+        s
+    }
+
+    /// The bytes of a small picture of the session, from one fixed camera.
+    fn picture(s: &mut Session, path: &std::path::Path) -> Vec<u8> {
+        s.execute("view.image.save", &json!({"path": path, "size": [160, 120], "camera": {"yaw": 50, "pitch": 25, "fit": true}})).unwrap();
+        std::fs::read(path).unwrap()
+    }
+
+    /// #1961: a view keeps the section plane and the style, and brings them back in the session
+    /// and in a model opened again; one saved whole takes the section away; it is no edit.
+    #[test]
+    fn a_saved_view_keeps_its_section_and_style() {
+        let d = dir("section");
+        let png = d.join("p.png");
+        let mut s = block();
+        let (journal, revision) = (s.journal.len(), s.revision());
+        let whole = picture(&mut s, &png);
+        s.execute("view.save", &json!({"name": "Whole"})).unwrap_err();
+        s.execute("view.save", &json!({"name": "Whole", "camera": {"yaw": 0, "pitch": 0}})).unwrap();
+        s.execute("view.section", &json!({"origin": [5, 0, 0], "normal": [1, 0, 0]})).unwrap();
+        s.execute("view.style", &json!({"style": "shaded"})).unwrap();
+        let plane = s.section.unwrap();
+        let cut = picture(&mut s, &png);
+        assert_ne!(cut, whole);
+        let r = s.execute("view.save", &json!({"name": "A"})).unwrap();
+        let x = r["view"]["section"]["origin"][0].as_f64().unwrap();
+        assert!((x - 5.0).abs() < 1e-9 && r["view"]["section"]["normal"] == json!([1.0, 0.0, 0.0]), "{r}");
+        assert_eq!((r["view"]["style"].as_str(), &r["view"]["wireframe"]), (Some("shaded"), &json!([])));
+        // The other side taken away: another view.
+        s.execute("view.section", &json!({"origin": [5, 0, 0], "normal": [-1, 0, 0]})).unwrap();
+        s.execute("view.save", &json!({"name": "B"})).unwrap();
+        let reversed = picture(&mut s, &png);
+        assert_ne!(reversed, cut);
+
+        // The plane is a place in the model, whatever units it is shown in.
+        s.execute("view.section", &json!({"off": true})).unwrap();
+        s.execute("view.style", &json!({"style": "wireframe"})).unwrap();
+        s.execute("model.units", &json!({"system": "SI"})).unwrap();
+        let after_units = (s.journal.len(), s.revision());
+        let r = s.execute("view.restore", &json!({"name": "A"})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        let back = s.section.unwrap();
+        assert!(back.origin.dist(plane.origin) < 1e-12 && back.normal == plane.normal, "{back:?}");
+        assert_eq!(picture(&mut s, &png), cut);
+        s.execute("view.restore", &json!({"name": "B"})).unwrap();
+        assert_eq!(picture(&mut s, &png), reversed);
+        // Off is kept too.
+        s.execute("view.restore", &json!({"name": "Whole"})).unwrap();
+        assert!(s.section.is_none());
+        assert_eq!(picture(&mut s, &png), whole);
+        assert_eq!((s.journal.len(), s.revision()), after_units, "showing a view is no edit");
+        assert!(after_units.0 >= journal && after_units.1 >= revision);
+
+        // Opened again: the current view is shown as it was.
+        s.execute("view.restore", &json!({"name": "A"})).unwrap();
+        let file = d.join("block.fieldcraft");
+        s.execute("file.save_as", &json!({"path": file})).unwrap();
+        let mut t = Session::default();
+        let r = t.execute("file.open", &json!({"path": file})).unwrap();
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        assert_eq!(picture(&mut t, &png), cut);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A view that keeps no section, style or bodies (the camera only, or saved by an older
+    /// version) leaves them as they are; one that names a body the model has not says so.
+    #[test]
+    fn a_view_without_a_section_leaves_the_sessions() {
+        let mut s = block();
+        let r = s.execute("view.save", &json!({"name": "Camera", "camera": {"yaw": 0, "pitch": 0}, "results": false})).unwrap();
+        for key in ["section", "style", "wireframe"] {
+            assert!(r["view"].get(key).is_none(), "{key}: {r}");
+        }
+        let r = s.execute("view.save", &json!({"name": "Turned", "camera": {"yaw": 0, "pitch": 0}, "display": false})).unwrap();
+        assert!(r["view"].get("section").is_none(), "{r}");
+        s.execute("view.section", &json!({"plane": "x"})).unwrap();
+        s.execute("view.style", &json!({"style": "shaded"})).unwrap();
+        let kept = (s.section, s.style);
+        for name in ["Camera", "Turned"] {
+            s.execute("view.restore", &json!({"name": name})).unwrap();
+            assert_eq!((s.section, s.style), kept, "{name}");
+        }
+        s.execute("view.save", &json!({"name": "Cut"})).unwrap();
+        let cut = s.view.views.iter_mut().find(|v| v.name == "Cut").unwrap();
+        cut.wireframe = Some(vec!["Gone".into(), "Also gone".into()]);
+        cut.style = Some("glossy".into());
+        cut.section = json!({"origin": [0, 0, 0], "normal": [0, 0, 0]}).as_object().cloned();
+        let r = s.execute("view.restore", &json!({"name": "Cut"})).unwrap();
+        let warnings = r["warnings"].to_string();
+        assert_eq!(r["warnings"].as_array().map(Vec::len), Some(3), "{r}");
+        assert!(warnings.contains("no body `Gone` and 1 more"), "{warnings}");
+        assert_eq!((s.section, s.style), kept, "what does not apply changes nothing");
+        assert!(s.wireframe.is_empty());
+    }
+
+    /// The bodies drawn as wireframe are the view's, every other one shaded.
+    #[test]
+    fn a_saved_view_keeps_its_wireframe_bodies() {
+        let (mut s, d) = crate::cmd::datum::tests::plate();
+        let body = crate::cmd::view::names(&s, fieldcraft_io::ItemKind::Body).remove(0);
+        s.execute("view.wireframe", &json!({"bodies": [body]})).unwrap();
+        s.execute("view.save", &json!({"name": "Wire"})).unwrap();
+        s.execute("view.wireframe", &json!({"bodies": [body], "on": false})).unwrap();
+        s.execute("view.save", &json!({"name": "Shaded", "camera": {"yaw": 0, "pitch": 0}})).unwrap();
+        s.execute("view.restore", &json!({"name": "Wire"})).unwrap();
+        assert!(s.wireframe.contains(&body));
+        s.execute("view.restore", &json!({"name": "Shaded"})).unwrap();
+        assert!(s.wireframe.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

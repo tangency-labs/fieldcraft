@@ -242,7 +242,7 @@ fn datum_point_at(m: &Model, name: &str) -> Result<[f64; 3]> {
 }
 
 /// The point and unit direction of datum axis `name`.
-fn datum_axis_of(m: &Model, name: &str) -> Result<([f64; 3], [f64; 3])> {
+pub(crate) fn datum_axis_of(m: &Model, name: &str) -> Result<([f64; 3], [f64; 3])> {
     let d = m.usable_datum(name)?;
     d.axis().ok_or_else(|| EngineError::Params(format!("datum `{name}` is a datum {}, not an axis", d.kind())))
 }

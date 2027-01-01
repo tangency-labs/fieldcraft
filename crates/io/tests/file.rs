@@ -979,6 +979,9 @@ fn saved_views_round_trip_and_are_checked() {
         camera,
         external_camera: false,
         results: Some(ResultsSetup { step: "Flow".into(), contour, slice, frame: Some(10), ..ResultsSetup::default() }),
+        section: json!({"origin": [5, 0, 0], "normal": [-1, 0, 0]}).as_object().cloned(),
+        style: Some("shaded".into()),
+        wireframe: Some(vec!["Shroud".into()]),
     }];
     f.view.current = Some("Cutaway".into());
     f.view.renders = vec![fieldcraft_io::views::Render {

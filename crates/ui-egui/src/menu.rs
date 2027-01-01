@@ -186,6 +186,8 @@ pub enum Action {
     Transform,
     /// A datum point at the picked entity (`geometry.datum.point`).
     CreateDatumPoint,
+    /// Turn the view to the picked face or edge, or to the section (`view.look_at`).
+    LookAt,
     /// Write the mesh's surface as STL (`mesh.export.stl`).
     ExportStl,
     /// Mesh a part (`mesh.tet.generate`'s form on its body or bodies).
@@ -292,6 +294,13 @@ pub fn tip(target: &Target, action: &Action) -> Option<String> {
         (Action::SeedGeometry, Target::SubGeometry(_)) => format!("Set how many elements this {noun} gets, in its form"),
         (Action::Transform, Target::MeshEntity(..) | Target::MultiSelection { .. }) => format!("Move the nodes of this {noun}, in its form"),
         (Action::CreateDatumPoint, Target::SubGeometry(_) | Target::MeshEntity(..)) => format!("Make a datum point at this {noun}, in its form"),
+        (Action::LookAt, Target::ViewportBackground) => "Turn the view to face the section; again to see it from behind".to_string(),
+        (Action::LookAt, Target::SubGeometry(g)) if matches!(g.entity, Entity::Edge(_)) => {
+            "Turn the view to look along this edge, or along the axis of a round one; again for the other way".to_string()
+        }
+        (Action::LookAt, Target::SubGeometry(_) | Target::MeshEntity(..)) => {
+            format!("Turn the view to face this {noun} where it was clicked; again to see it from behind")
+        }
         (Action::ExportStl, Target::Mesh(_)) => "Write the outer surface of the mesh to an STL file".to_string(),
         _ => return None,
     };
@@ -481,6 +490,16 @@ pub fn items(app: &ModelApp, target: &Target) -> Vec<kit::Item> {
     } else if matches!(target, Target::MultiSelection { bodies, .. } if !bodies.is_empty()) {
         push_entry(&mut items, target, true, "isolate", "Isolate Bodies", Action::Isolate);
     }
+    let faced = match target {
+        Target::SubGeometry(g) => matches!(g.entity, Entity::Face(_) | Entity::Edge(_)),
+        Target::MeshEntity(item, _) => matches!(item, Item::Face(_)),
+        Target::ViewportBackground => app.session.section.is_some(),
+        _ => false,
+    };
+    if faced {
+        let label = if *target == Target::ViewportBackground { "Look At Section" } else { "Look At" };
+        push_entry(&mut items, target, true, "look_at", label, Action::LookAt);
+    }
     push_entry(&mut items, target, true, "fit_view", "Fit View", Action::FitView);
     if !app.session.view.is_empty() {
         push_entry(&mut items, target, true, "show_all", "Show All", Action::ShowAll);
@@ -605,6 +624,7 @@ pub fn picked(item: &kit::Item) -> Option<Action> {
         "seed_geom" => Action::SeedGeometry,
         "transform" => Action::Transform,
         "create_datum_point" => Action::CreateDatumPoint,
+        "look_at" => Action::LookAt,
         "export_stl" => Action::ExportStl,
         "mesh_part" => Action::MeshPart,
         "fit_part" => Action::FitPart,
@@ -886,6 +906,20 @@ pub fn apply(app: &mut ModelApp, target: Target, action: Action) {
             select_target(app, &target);
             open_with_selection(app, "geometry.datum.point");
             Ok(Value::Null)
+        }
+        Action::LookAt => {
+            // On the background, the section.
+            let mut params = match &target {
+                Target::SubGeometry(g) => json!({"on": {"geometry": [g]}}),
+                Target::MeshEntity(Item::Face(f), _) => json!({"on": {"faces": [f]}}),
+                _ => json!({}),
+            };
+            // Where the viewport's menu was opened on it.
+            let clicked = app.viewport.menu_point.filter(|_| params.get("on").is_some() && app.viewport.menu_target.as_ref() == Some(&target));
+            if let Some(near) = clicked.and_then(|p| app.point_param(p)) {
+                params["near"] = near;
+            }
+            app.run("view.look_at", params)
         }
         Action::ExportStl => {
             app.open_form("mesh.export.stl", json!({}));
@@ -1236,6 +1270,7 @@ mod tests {
             Action::SeedGeometry,
             Action::Transform,
             Action::CreateDatumPoint,
+            Action::LookAt,
             Action::ExportStl,
             Action::Suppress(true),
             Action::Suppress(false),
@@ -2397,6 +2432,35 @@ mod tests {
         submit(&mut app);
         apply(&mut app, Target::Mesh("Base".into()), Action::ExportStl);
         assert_eq!(open_form_of(&app).0, "mesh.export.stl");
+    }
+
+    /// Look At in a face's menu faces it where the menu was opened, and again from behind; on the
+    /// background it faces the section, and is there only with one (#1967).
+    #[test]
+    fn look_at_faces_what_was_clicked() {
+        let (mut app, dir) = plate();
+        let body = app.session.design.as_ref().unwrap().bodies[0].clone();
+        let surfaces = body.face_surfaces().unwrap();
+        let top = |f: &Option<fieldcraft_geometry::FaceSurface>| matches!(f, Some(fieldcraft_geometry::FaceSurface::Plane { normal, .. }) if normal[2] > 0.99);
+        let face = body.faces()[surfaces.iter().position(top).unwrap()].name.clone();
+        let target = Target::SubGeometry(GeometryRef::face(body.name.clone(), face).unwrap());
+        let offered = |app: &ModelApp, t: &Target| items(app, t).iter().any(|i| i.id == "look_at");
+        assert!(offered(&app, &target) && !offered(&app, &Target::ViewportBackground));
+        app.viewport.menu_target = Some(target.clone());
+        app.viewport.menu_point = Some(fieldcraft_render::Vec3::new(0.002, 0.003, 0.01));
+        app.session.camera = Some(fieldcraft_engine::view::aim_of(&app.cam, &app.session));
+        for pitch in [90.0, -90.0] {
+            apply(&mut app, target.clone(), Action::LookAt);
+            let aim = app.session.camera.clone().unwrap();
+            assert!((aim.at.pitch - pitch).abs() < 1e-3, "{aim:?}");
+            let Some(fieldcraft_engine::view::Target::Point(p)) = aim.target else { panic!("{aim:?}") };
+            assert!((p.x - 2.0).abs() < 1e-6 && (p.y - 3.0).abs() < 1e-6, "{p:?}");
+        }
+        app.run("view.section", json!({"plane": "x"})).unwrap();
+        assert!(offered(&app, &Target::ViewportBackground));
+        apply(&mut app, Target::ViewportBackground, Action::LookAt);
+        assert!(app.session.camera.as_ref().unwrap().at.pitch.abs() < 1e-3);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A datum point at a node or at a vertex of the design opens `geometry.datum.point` with a

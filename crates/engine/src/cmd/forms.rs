@@ -3726,6 +3726,25 @@ const CAMERA: &[Field] = &[
         .hint("the camera's"),
     num("roll", "Roll", D::Degree).help("The turn of the picture about the line of sight.").hint("0, upright"),
 ];
+const SECTION_THROUGH: &[Field] = &[
+    reference("datum", "Datum plane", C::Datum).help("A datum plane, instead of picks."),
+    rows_up_to(
+        "geometry",
+        "Geometry",
+        &[
+            reference("body", "Body", C::Body).help("A body of the open design.").req(),
+            topology("face", "Face", Side3::Face, "body").help("A planar face: the plane is its own."),
+            topology("edge", "Edge", Side3::Edge, "body").help("A straight edge, with one point off it."),
+            topology("vertex", "Vertex", Side3::Vertex, "body").help("A vertex: one of the points."),
+        ],
+        3,
+    )
+    .help("One planar face, a straight edge and a point off it, or vertices among the three points."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Mesh nodes among the three points; their order gives the side taken away.").hint("none"),
+    sides("faces", "Element faces", Side::Face).help("One flat element face as element:face, such as 25:1.").hint("element:face"),
+    points("points", "Points", D::Length, 3).help("Coordinates among the three points."),
+    num("offset", "Offset", D::Length).help("How far the plane is moved along the picks' own normal; below 0 the other way.").hint("0"),
+];
 pub const VIEW_SECTION: &[Field] = &[
     choice("plane", "Plane", &[("x", "Normal to X"), ("y", "Normal to Y"), ("z", "Normal to Z")])
         .help("The plane normal to an axis; the side the axis points to is taken away (flip for the other)."),
@@ -3733,7 +3752,40 @@ pub const VIEW_SECTION: &[Field] = &[
     flag("flip", "Flip").help("Take away the other side."),
     xyz("origin", "Origin", D::Length).help("A point on a plane of any direction (with Normal, instead of Plane)."),
     vector("normal", "Normal", D::None, &["X", "Y", "Z"]).help("The direction of the side taken away."),
+    group("through", "Through picks", SECTION_THROUGH)
+        .help("Places the plane from what is picked: a planar face, an edge and a point off it, or three points; or a datum plane."),
     flag("off", "Off").help("Draw the model whole again."),
+];
+const LOOK_ON: &[Field] = &[
+    reference("datum", "Datum", C::Datum).help("A datum plane, faced; or a datum axis, looked along."),
+    rows_up_to(
+        "geometry",
+        "Geometry",
+        &[
+            reference("body", "Body", C::Body).help("A body of the open design.").req(),
+            topology("face", "Face", Side3::Face, "body").help("A face, faced from outside the body."),
+            topology("edge", "Edge", Side3::Edge, "body").help("A straight edge, looked along; a round one, along its axis."),
+            topology("vertex", "Vertex", Side3::Vertex, "body").help("A vertex: one of three points."),
+        ],
+        3,
+    )
+    .help("A face, an edge, or vertices among three points."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Mesh nodes among three points; their order gives the side.").hint("none"),
+    sides("faces", "Element faces", Side::Face).help("One element face as element:face, such as 25:1.").hint("element:face"),
+    points("points", "Points", D::Length, 3).help("Coordinates among three points."),
+];
+const LOOK_UP: &[Field] = &[
+    vector("direction", "Direction", D::None, &["X", "Y", "Z"]).help("The direction that points up on screen."),
+    reference("body", "Body", C::Body).help("The body of the edge or face below."),
+    topology("edge", "Edge", Side3::Edge, "body").help("A straight edge, upright on screen."),
+    topology("face", "Face", Side3::Face, "body").help("A planar face whose outward side points up."),
+];
+pub const LOOK_AT: &[Field] = &[
+    group("on", "Look at", LOOK_ON).help("What the view faces.").hint("the section view's cut"),
+    xyz("near", "Point", D::Length).help("The point picked on it, put in the middle; a curved face is faced there.").hint("its middle"),
+    group("up", "Up", LOOK_UP).help("What is upright on screen.").hint("the Z axis"),
+    flag("reverse", "From behind").help("Look from the other side.").hint("yes, when the view faces it already"),
+    flag("fit", "Fit").help("Fit the whole model in the view; otherwise the scale stays."),
 ];
 pub const VIEW_STYLE: &[Field] =
     &[choice("style", "Style", &[("shaded_edges", "Shaded with edges"), ("shaded", "Shaded"), ("wireframe", "Wireframe")])
@@ -3743,6 +3795,9 @@ pub const VIEW_SAVE: &[Field] = &[
     text("name", "Name").help("The view's name; a view of that name is replaced.").req(),
     group("camera", "Camera", CAMERA).help("The camera kept: where it looks from and at.").hint("the camera last aimed"),
     flag("results", "Results display").help("Keep what the results display shows with the camera.").def("true"),
+    flag("display", "Section and style")
+        .follows("results")
+        .help("Keep the section plane, the drawing style and the wireframe bodies with the camera. Unset, it follows Results display."),
 ];
 pub const SOLVE_SETTINGS: &[Field] = &[
     reference("step", "Step", C::Step).help("The fluid step the preference is for; other steps choose no backend.").hint("list every step's"),
@@ -5097,6 +5152,7 @@ mod tests {
         "no saved view",
         "cannot be subtracted",
         "no render",
+        "or set a section view first",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).

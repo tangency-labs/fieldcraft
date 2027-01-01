@@ -1257,6 +1257,11 @@ pub enum Target {
     /// `target` once it has one), an edge as an extrusion's `direction` or a revolution's
     /// `axis`, all on one `body`; picked bodies alone as `bodies`.
     HexMethod,
+    /// What a section plane goes `through`: a face, an edge and a point, or three points
+    /// ([`with_plane`]).
+    Plane,
+    /// What the view turns to face, as `on` ([`with_look`]).
+    Look,
 }
 
 /// Where command `id`'s form takes the selection, if it does. `params` (the form's current
@@ -1268,6 +1273,8 @@ pub fn target(id: &str, params: &Value) -> Option<Target> {
         "model.reference_point.create" | "model.reference_point.edit" => Some(Target::Position),
         "geometry.datum.point" | "geometry.datum.point.edit" => Some(Target::DatumPoint),
         "mesh.cells" => Some(Target::Bodies),
+        "view.section" => Some(Target::Plane),
+        "view.look_at" => Some(Target::Look),
         "geometry.midsurface" => Some(Target::Body),
         "mesh.surface.check" if params.get("surface").is_none_or(Value::is_null) => Some(Target::Body),
         "geometry.faces.merge" => Some(Target::Faces),
@@ -1376,6 +1383,12 @@ pub fn form_filter(id: &str, params: &Value, slot: Option<Slot>) -> Option<Filte
 /// faces or bodies they name. Empty for a set target (a set is not a pick) and for anything that
 /// does not read as geometry.
 pub fn form_picks(target: Target, params: &Value) -> Vec<Item> {
+    if let Target::Plane | Target::Look = target {
+        // Its picks are of the design and of the mesh, in a selection's own keys.
+        let group = if target == Target::Plane { "through" } else { "on" };
+        let held = |key: &str| Some((key.to_string(), params.get(group)?.get(key)?.clone()));
+        return items_from_params(&Value::Object(PLANE_PICKS.into_iter().filter_map(held).collect())).unwrap_or_default();
+    }
     let geometry = match target {
         Target::Edges => params.get("edges").cloned(),
         Target::Faces => params.get("faces").cloned(),
@@ -1705,7 +1718,88 @@ pub fn with_set(params: &Value, target: Target, set: &str) -> Value {
         | Target::Face
         | Target::ExtrudeFaces
         | Target::Faces
-        | Target::HexMethod => {}
+        | Target::HexMethod
+        | Target::Plane
+        | Target::Look => {}
+    }
+    Value::Object(out)
+}
+
+/// The keys of a section's `through`, and of Look At's `on`, the picks fill.
+pub const PLANE_PICKS: [&str; 3] = ["geometry", "nodes", "faces"];
+
+/// Most picks a section form takes: more than a plane needs, so that one too many is explained in
+/// the form, and far fewer than a box selection holds.
+const MAX_PLANE_PICKS: usize = 8;
+
+/// `params` with the section plane `through` the selection, in place of an axis, a point and
+/// normal or a datum. The picks the form holds keep their order and new ones go after them, so
+/// three nodes picked one by one are in the order they were picked, which says what side is taken
+/// away. `None` when something selected cannot place a plane (a body, an element) or too much is.
+pub fn with_plane(params: &Value, selection: &Selection) -> Option<Value> {
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    let through = with_picks(out.get("through"), selection)?;
+    for key in ["plane", "at", "origin", "normal", "off"] {
+        out.remove(key);
+    }
+    out.insert("through".into(), Value::Object(through));
+    Some(Value::Object(out))
+}
+
+/// `params` with the view turned to the selection (`on`), as [`with_plane`] fills a section's; a
+/// point picked on something else goes, and `near`, where the selected face was clicked, goes in.
+pub fn with_look(params: &Value, selection: &Selection, near: Option<Value>) -> Option<Value> {
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    let on = with_picks(out.get("on"), selection)?;
+    out.remove("near");
+    out.extend(near.map(|near| ("near".to_string(), near)));
+    out.insert("on".into(), Value::Object(on));
+    Some(Value::Object(out))
+}
+
+/// The references `held` with the selection in place of its picks, a datum or coordinates
+/// ([`with_plane`]).
+fn with_picks(held: Option<&Value>, selection: &Selection) -> Option<serde_json::Map<String, Value>> {
+    let items = selection.items();
+    let places = |i: &Item| match i {
+        Item::Geometry(g) => !matches!(g.entity, Entity::Body),
+        Item::Node(_) | Item::Face(_) => true,
+        Item::Element(_) | Item::Edge(_) => false,
+    };
+    if items.is_empty() || items.len() > MAX_PLANE_PICKS || !items.iter().all(places) {
+        return None;
+    }
+    let mut through = held.and_then(Value::as_object).cloned().unwrap_or_default();
+    through.remove("datum");
+    through.remove("points");
+    let picked = selection.params();
+    for key in PLANE_PICKS {
+        let now = picked.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let held = through.remove(key).and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        let mut list: Vec<Value> = held.into_iter().filter(|v| now.contains(v)).collect();
+        for v in now {
+            if !list.contains(&v) {
+                list.push(v);
+            }
+        }
+        if !list.is_empty() {
+            through.insert(key.into(), Value::Array(list));
+        }
+    }
+    Some(through)
+}
+
+/// `params` without the picks a section goes through; one placed by a datum or by coordinates
+/// stays.
+pub fn without_plane(params: &Value) -> Value {
+    let mut out = params.as_object().cloned().unwrap_or_default();
+    if let Some(through) = out.get_mut("through").and_then(Value::as_object_mut) {
+        for key in PLANE_PICKS {
+            through.remove(key);
+        }
+        if !through.contains_key("datum") && !through.contains_key("points") {
+            out.remove("through");
+        }
     }
     Value::Object(out)
 }

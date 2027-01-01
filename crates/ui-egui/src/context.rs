@@ -480,6 +480,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         )
     });
     let words = if hex || mid || named { app.face_words() } else { std::sync::Arc::default() };
+    // Why the picks of a Section View place no plane.
+    let section_says = app.section_refusal();
     // A datum point's pick in words, as the hover label says it (by its name before it is drawn).
     let at_words = app
         .dialog
@@ -551,6 +553,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         .or_else(|| hex_card.as_ref().and_then(|c| c.waits))
         .or_else(|| mid_card.as_ref().filter(|_| proposed.is_some()).and_then(|c| c.waits))
         .map(str::to_string)
+        .or(section_says)
         .or_else(|| spec.form.and_then(|fields| crate::form::one_of_waits(ui, form_id, fields, given)));
     let others =
         problems.iter().filter(|(path, _)| !crate::pick_form::said_by_card(path, &hidden)).map(|(_, m)| m.as_str()).collect::<Vec<_>>().join("\n");
@@ -598,6 +601,14 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                 } else {
                     "Click a vertex, an edge (its midpoint), a face (its centre) or a hole's rim."
                 };
+                kit::status_line(ui, hint, kit::StatusTone::Dim);
+            }
+            if target == Some(selection::Target::Look) {
+                let hint = "Click a face, an edge or three points; with nothing picked the view faces the section.";
+                kit::status_line(ui, hint, kit::StatusTone::Dim);
+            }
+            if target == Some(selection::Target::Plane) {
+                let hint = "Click a planar face, an edge and a point off it, or three points (their order gives the side); or set the numbers.";
                 kit::status_line(ui, hint, kit::StatusTone::Dim);
             }
             // The typed fields edit the parameters' object (every command has a form, and the form
