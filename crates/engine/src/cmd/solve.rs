@@ -402,7 +402,8 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
     let limits = limits(s, p)?;
     let step = opt::<String>(p, "step")?;
     let model = &s.model;
-    let r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
+    let mut r = with_threads(threads(s, p)?, || solve_static(model, step.as_deref(), &limits))?;
+    r.warnings.extend(twisted_on_one_node(model, &r));
 
     let summary = json!({
         "step": r.step,
@@ -506,6 +507,41 @@ fn run_nonlinear(s: &mut Session, p: &Value) -> Result<Value> {
         s.results_view = Some(view);
     }
     Ok(summary)
+}
+
+/// A beam that stands on shells by one node and is twisted there: nothing holds the twist but the shells' drilling
+/// penalty, which falls with the size of their elements, so its foot turns far too easily. Said when the torque
+/// at the foot is over a twentieth of the beam's largest bending moment (a choice: a column on a slab is common, and
+/// its twist seldom matters), and not where it is rounding beside the forces.
+fn twisted_on_one_node(model: &fieldcraft_model::Model, r: &StaticResult) -> Option<String> {
+    if r.beams.is_empty() || r.shells.is_empty() {
+        return None;
+    }
+    let feet = model.beams_standing_on_one_shell_node();
+    let mut most: Option<(u32, f64)> = None;
+    for b in &r.beams {
+        let Some(e) = model.element(b.label) else { continue };
+        let size = |v: &[f64]| v.iter().fold(0.0, |m, x| libm::hypot(m, *x));
+        let bending = b.forces.ends.iter().map(|[.., my, mz]| libm::hypot(*my, *mz)).fold(0.0, f64::max);
+        let ends = [0, 1].map(|k| e.nodes.get(k).and_then(|n| model.node(*n)).map_or([0.0; 3], |n| n.xyz));
+        let length = size(&[0, 1, 2].map(|k| ends[1][k] - ends[0][k]));
+        for ((n, [axial, vy, vz, torque, ..]), axes) in e.nodes.iter().zip(&b.forces.ends).zip(&b.forces.axes) {
+            let rounding = 1e-6 * length * size(&[*axial, *vy, *vz]); // unit-factors: relative round-off
+            if feet.binary_search(n).is_err() || torque.abs() <= (0.05 * bending).max(rounding) {
+                continue;
+            }
+            let Some(turn) = r.nodes.binary_search(n).ok().and_then(|i| r.rotation.get(i)) else { continue };
+            let turn = turn.iter().zip(&axes[0]).map(|(a, b)| a * b).sum::<f64>().abs();
+            if most.is_none_or(|(_, t)| turn > t) {
+                most = Some((*n, turn));
+            }
+        }
+    }
+    most.map(|(n, turn)| {
+        format!(
+            "the beam that stands on the shells at node {n} is twisted, and only that one node holds it: its foot turns by {turn:.2e} rad, far too much, and more on a finer mesh. Join the beam to a patch of the shells' nodes with a kinematic coupling, rotations too"
+        )
+    })
 }
 
 fn run_heat(s: &mut Session, p: &Value) -> Result<Value> {
@@ -4860,6 +4896,54 @@ pub(crate) mod tests {
         let contour = s.execute("results.contour", &json!({"step": "Wave", "field": "von_mises"})).unwrap();
         assert_eq!(contour["contour"]["field"], "von_mises", "{contour}");
         assert!(contour["contour"]["range"]["max"]["value"].as_f64().unwrap() > 0.0, "{contour}");
+    }
+
+    /// A post on the middle node of a clamped plate. Twisted, its foot turns by 600 times what it would if it held a disc
+    /// as wide as the post, T/(4πGt) (1/a² − 1/R²) (Timoshenko & Goodier, a hole's edge under a torque), and four times that on the
+    /// next mesh: the solve says so. Held with a patch of the plate by a coupling, only bent, or hardly twisted, it is silent.
+    #[test]
+    fn a_post_twisted_on_one_shell_node_is_said() {
+        let solved = |n: u32, moment: [f64; 3], coupled: bool| {
+            let middle = (n / 2) * (n + 1) + n / 2 + 1;
+            let edges: Vec<Value> = (1..5).map(|i| json!({"corners": [i, i % 4 + 1], "name": format!("e{i}")})).collect();
+            let rim: Vec<Value> = (1..5).map(|i| json!({"body": "Plate", "edge": format!("e{i}")})).collect();
+            let mut s = Session::default();
+            let mut script = vec![
+                json!({"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}}),
+                json!({"command": "mesh.block", "params": {"body": "Plate", "kind": "quad4", "corners": [[0, 0, 0], [200, 0, 0], [200, 200, 0], [0, 200, 0]], "divisions": [n, n], "edges": edges}}),
+                json!({"command": "mesh.node.add", "params": {"label": 9999, "xyz": [100, 100, 300]}}),
+                json!({"command": "mesh.element.add", "params": {"label": 9000, "kind": "beam2", "nodes": [middle, 9999]}}),
+                json!({"command": "model.set.create", "params": {"name": "plate", "geometry": [{"body": "Plate", "face": "area"}]}}),
+                json!({"command": "model.set.create", "params": {"name": "rim", "geometry": rim}}),
+                json!({"command": "model.set.create", "params": {"name": "post", "elements": [9000]}}),
+                json!({"command": "model.set.create", "params": {"name": "top", "nodes": [9999]}}),
+                json!({"command": "model.set.create", "params": {"name": "patch", "nodes": [middle, middle + 1, middle - 1, middle + n + 1, middle - n - 1]}}),
+                json!({"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}}),
+                json!({"command": "model.section.create", "params": {"name": "plate", "set": "plate", "material": "Steel", "kind": {"type": "shell", "thickness": 5}}}),
+                json!({"command": "model.section.create", "params": {"name": "post", "set": "post", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "circle", "radius": 10}, "orientation": [1, 0, 0]}}}),
+                json!({"command": "model.boundary_condition.create", "params": {"name": "rim", "type": "fixed", "target": {"set": "rim"}}}),
+                json!({"command": "model.load.create", "params": {"name": "twist", "type": "moment", "target": {"set": "top"}, "vector": moment}}),
+                json!({"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["rim"], "loads": ["twist"]}}),
+            ];
+            if coupled {
+                script.push(json!({"command": "model.reference_point.create", "params": {"name": "foot", "xyz": [100, 100, 0]}}));
+                script.push(json!({"command": "model.coupling.create", "params": {"name": "foot", "reference_point": "foot", "set": "patch", "kind": "kinematic"}}));
+            }
+            s.run_script(&Value::Array(script)).unwrap();
+            let r = s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+            let said = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).find(|w| w.contains("only that one node holds it"));
+            let turn = s.execute("solve.probe", &json!({"step": "Load", "nodes": [middle]})).unwrap()["nodes"][0]["rotation"][2].as_f64().unwrap();
+            assert!(said.is_none_or(|w| w.contains(&format!("at node {middle} ")) && w.contains(&format!("{turn:.2e} rad"))), "{said:?}");
+            (turn, said.is_some())
+        };
+        let twist = [0.0, 0.0, 1e5];
+        let right = 1e5 / (4.0 * std::f64::consts::PI * 210000.0 / 2.6 * 5.0) * (1.0 / 100.0 - 1.0 / 10000.0);
+        let ((coarse, a), (fine, b)) = (solved(8, twist, false), solved(16, twist, false));
+        assert!(a && b && coarse > 500.0 * right && (fine / coarse - 4.0).abs() < 0.05, "{coarse} {fine} for {right}");
+        let (held, said) = solved(8, twist, true);
+        assert!(!said && held < 2.0 * right, "{held} for {right}");
+        assert!(!solved(8, [1e5, 0.0, 0.0], false).1);
+        assert!(!solved(8, [1e5, 0.0, 4e3], false).1);
     }
 
     /// An explicit beam cantilever driven by a smooth tip load and moment through commands: checks

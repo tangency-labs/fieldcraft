@@ -123,7 +123,8 @@ library](elements.md)) falls with the size of the elements there. Bending in the
 the twist of a beam standing on them, then turns the joint far too easily, and refining the mesh
 makes it worse. The model check warns where a beam goes on from the shells in this way, nearer to
 their plane than to their normal. It does not warn of a beam that stands on them, as only its twist
-is affected, nor where shells meet at an angle and hold each other. Couple the beam's end to the
+is affected: a static step does, when it twists the beam there by more than a twentieth of its bending
+moment. Where shells meet at an angle they hold each other. Couple the beam's end to the
 shells' edge, or to a patch of their nodes, instead: kinematically, rotations too.
 
 In geometrically nonlinear steps (`nonlinear_geometry: true`), kinematic couplings enforce the

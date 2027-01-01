@@ -338,13 +338,13 @@ impl Model {
     /// node's rotations with others (`nodes_of` a set). Shell theory has no stiffness for the rotation about the normal, only a
     /// drilling penalty over the elements at the node, whose size falls with theirs. Where shells
     /// meet at an angle the bending of one holds that rotation of the other. A beam that stands on
-    /// the shells needs the rotation only for its twist, and is left out. Elements for which
+    /// the shells needs the rotation only for its twist, and is given apart, second. Elements for which
     /// `planar` holds are not shells.
-    fn single_node_joints<'a>(&'a self, planar: impl Fn(u32) -> bool, nodes_of: impl Fn(&str) -> &'a [u32]) -> Vec<u32> {
+    fn single_node_joints<'a>(&self, planar: impl Fn(u32) -> bool, nodes_of: impl Fn(&str) -> &'a [u32]) -> [Vec<u32>; 2] {
         let beams: Vec<&crate::Element> =
             self.elements.iter().filter(|(l, e)| matches!(e.kind, ElementKind::Beam2 | ElementKind::Beam3) && !planar(**l)).map(|(_, e)| e).collect();
         if beams.is_empty() {
-            return Vec::new();
+            return Default::default();
         }
         let of_beams: BTreeSet<u32> = beams.iter().flat_map(|e| e.nodes.iter().copied()).collect();
         let shared: BTreeSet<u32> = self
@@ -379,7 +379,7 @@ impl Model {
         }
         let alone: BTreeSet<u32> = shared.difference(&held).copied().collect();
         if alone.is_empty() {
-            return Vec::new();
+            return Default::default();
         }
         let minus = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
         let (mut normals, mut directions): (BTreeMap<u32, Vec<[f64; 3]>>, BTreeMap<u32, Vec<[f64; 3]>>) = Default::default();
@@ -411,26 +411,42 @@ impl Model {
             }
         }
         let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(&b).map(|(x, y)| x * y).sum::<f64>().abs() > std::f64::consts::FRAC_1_SQRT_2;
-        let goes_on = |n: &u32| {
-            let (Some(shells), Some(beams)) = (normals.get(n), directions.get(n)) else { return false };
+        let (mut goes_on, mut stands) = (Vec::new(), Vec::new());
+        for n in alone {
+            let (Some(shells), Some(beams)) = (normals.get(&n), directions.get(&n)) else { continue };
             // Every pair, and every shell for the beam, so that the order of the labels decides nothing.
             let flat = shells.iter().enumerate().all(|(i, a)| shells.iter().skip(i + 1).all(|b| near(*a, *b)));
-            !shells.is_empty() && flat && beams.iter().any(|d| shells.iter().all(|m| !near(*m, *d)))
-        };
-        alone.into_iter().filter(goes_on).collect()
+            if shells.is_empty() || beams.is_empty() || !flat {
+                continue;
+            }
+            let to = if beams.iter().any(|d| shells.iter().all(|m| !near(*m, *d))) { &mut goes_on } else { &mut stands };
+            to.push(n);
+        }
+        [goes_on, stands]
+    }
+
+    /// The nodes where a beam stands on shells by that node alone: nothing but a drilling penalty holds its twist there,
+    /// so a solve that twists it turns the joint far too easily. Empty while a set does not resolve.
+    pub fn beams_standing_on_one_shell_node(&self) -> Vec<u32> {
+        let planar = self.planar_by_section();
+        let tied = self.couplings.values().map(|c| c.set.as_str());
+        let joined = self.connectors.values().flat_map(|c| std::iter::once(&c.first).chain(&c.second)).filter_map(Target::set);
+        let sets: BTreeMap<&str, Vec<u32>> = tied.chain(joined).filter_map(|name| Some((name, self.resolve_set_partial(name)?.nodes))).collect();
+        let [_, stands] = self.single_node_joints(|l| planar.contains(&l), |set| sets.get(set).map_or(&[], Vec::as_slice));
+        stands
+    }
+
+    /// The elements that a section makes plane stress, plane strain or axisymmetric.
+    fn planar_by_section(&self) -> BTreeSet<u32> {
+        let sections = self.sections.values().filter(|s| s.kind.extent().is_some());
+        sections.filter_map(|s| self.resolve_set_partial(&s.set)).flat_map(|r| r.elements).collect()
     }
 
     /// The mesh nodes with rotational degrees of freedom under the model's own sections: those of
     /// shells and beams (`beam2`, and so axisymmetric shells), not of plane stress, plane strain or
     /// axisymmetric elements.
     pub fn rotating_nodes(&self) -> BTreeSet<u32> {
-        let planar: BTreeSet<u32> = self
-            .sections
-            .values()
-            .filter(|s| s.kind.extent().is_some())
-            .filter_map(|s| self.resolve_set_partial(&s.set))
-            .flat_map(|r| r.elements)
-            .collect();
+        let planar = self.planar_by_section();
         self.rotational_nodes(|l| planar.contains(&l))
     }
 
@@ -839,7 +855,7 @@ impl Model {
                 || rotational.get_or_init(|| self.rotational_nodes(|l| resolved.planar.contains_key(&l))).contains(&n)
         };
 
-        let joints = self.single_node_joints(|l| resolved.planar.contains_key(&l), |set| set_of(set).nodes.as_slice());
+        let [joints, _] = self.single_node_joints(|l| resolved.planar.contains_key(&l), |set| set_of(set).nodes.as_slice());
         if let Some(first) = joints.first() {
             let count = joints.len();
             d.warning(
