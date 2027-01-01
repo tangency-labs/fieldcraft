@@ -51,6 +51,7 @@ mod fluid_load;
 mod fluid_measure;
 mod fluid_region;
 mod library;
+mod life_data;
 mod mass;
 mod midsurface;
 mod mirror;
@@ -226,6 +227,7 @@ pub static ALL: &[CommandSpec] = &[
     define::MATERIAL_SPECIFIC_VOLUME,
     define::MATERIAL_PHASE_CHANGE,
     define::MATERIAL_FATIGUE,
+    life_data::LIFE_DATA,
     define::SECTION_CREATE,
     define::SECTION_EDIT,
     define::SECTION_DELETE,

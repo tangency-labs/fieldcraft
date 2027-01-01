@@ -11,7 +11,7 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 | | |
 |---|---|
-| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
+| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.material.life_data` ([specimen life data](#specimen-life-data)), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
 | **Step procedure** | `static` (linear) |
 | **Solver** | post-processing in `crates/fem/src/fatigue.rs` (the method) and `crates/engine/src/fatigue.rs` (the fields), from the step's stored nodal stresses |
 | **Method** | Basquin's S-N relation (Basquin 1910; Dowling 2013, ch. 9); Goodman (1899), Gerber (1874), Soderberg (1930) and Smith–Watson–Topper (1970) mean stress corrections (Dowling 2013, ch. 9; Shigley); rainflow counting (Matsuishi & Endo 1968; ASTM E1049-85; Downing & Socie 1982); Palmgren–Miner damage (Miner 1945) |
@@ -341,9 +341,51 @@ them: they assess the load as the assessment gives it, not the illustrative defo
   read at their top surface (the other surface is not assessed, with a warning); beams and
   trusses are not assessed.
 - **One curve per material**, at one temperature, environment and surface; no statistical
-  scatter or survival probability: the curve's own basis (median, design curve) carries over.
+  scatter or survival probability: the curve's own basis (median, design curve) carries over. The
+  scatter of [specimen tests](#specimen-life-data) is a separate analysis that no assessment reads.
 - **The data is the user's.** FieldCraft ships no fatigue constants; the results are as good as
   the curve, its endurance limit and the stress factor entered.
+
+## Specimen life data
+
+`model.material.life_data` analyses independent specimens tested at one stress or strain level
+under the same conditions. It is separate from the S-N data above: it changes nothing in the model
+and no assessment reads it.
+
+```json
+{"command": "model.material.life_data", "params": {
+  "specimens": [{"id": "A1", "cycles": 100, "outcome": "failure"}, {"id": "A2", "cycles": 200, "outcome": "runout"}],
+  "shape": 2, "cycles": 150, "failure_probability": 0.1, "confidence": 0.95,
+  "test": {"level": "300 MPa amplitude, R = -1", "failure": "separation"}}}
+```
+
+The fraction that survives n cycles is taken as S(n) = exp(−(n/η)^β) (Weibull 1951), with the
+shape β and the scale η, the life by which 63.2 % have failed. A failure at n contributes its density
+to the likelihood; a **runout**, a specimen still whole when its test stopped, contributes S(n): its
+life is longer than n. Counting it as a failure would make the lives too short, and dropping it
+loses what it says. This holds when the tests stopped for a reason that says nothing of how near the
+specimens were to failing.
+
+β and η are those of greatest likelihood, unless given: with `shape` alone, η^β = Σ n^β / r over all
+specimens, for r failures; with both, nothing is estimated. The reply gives each value with its
+`basis` (`given` or `estimated`), the `life` at a failure probability (B10 by default), the
+`survival` at a life (given only when `cycles` is supplied) and the counts of failures and runouts.
+
+A life at a failure probability and the confidence in it are two things. `life.value` is the best
+estimate of the life by which the fraction `failure_probability` (B10 by default) fails; `life.lower` and `life.upper` are the ends of its two-sided
+likelihood ratio interval at `confidence` (Meeker & Escobar 1998, section 8.3), and each end alone is
+a one-sided bound at (1 + confidence)/2. The intervals are approximate, more so with few failures. With both `shape` and `scale` given nothing is
+estimated, and `life.lower` and `life.upper` are null: the command calculates no interval for a given model.
+
+Where a parameter has to be estimated, the reply can give no life. With `shape` not given, no shape can be
+estimated when every failure is at the longest life of the set; with `shape` given, no scale can be estimated
+from runouts alone. Then `estimated` is false, `reason` says why, and no life is given. With both parameters
+given, a life is given whatever the specimens.
+
+Checked by hand (β = 2, η = 100 000: S(50 000) = 0.7788007831 and B10 = 32 459.285; one failure at 100
+and a runout at 200 with β = 2: η = √50 000 = 223.606798) and against the published fit of the shock
+absorber data of Meeker & Escobar, 11 failures among 38 (β = 3.16047, η = 27 718.7 km), with the
+intervals' ends confirmed by a direct search of the likelihood (`crates/fem/src/life_data.rs`).
 
 ## Implementation
 
@@ -356,6 +398,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
 | `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
 | `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |
+| `crates/fem/src/life_data.rs`, `crates/engine/src/cmd/life_data.rs` | the Weibull model of specimens, `model.material.life_data` |
 
 ## References
 
@@ -369,6 +412,9 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 - S. D. Downing, D. F. Socie. *Simple rainflow counting algorithms.* Int. J. Fatigue 4(1):31–40, 1982.
 - ASTM E1049-85 (reapproved 2017). *Standard Practices for Cycle Counting in Fatigue Analysis.* ASTM International.
 - N. E. Dowling. *Mechanical Behavior of Materials*, 4th ed. Pearson, 2013 (chapter 9).
+- W. Weibull. *A statistical distribution function of wide applicability.* J. Appl. Mech. 18:293–297, 1951.
+- W. Q. Meeker, L. A. Escobar. *Statistical Methods for Reliability Data.* Wiley, 1998.
+- J. F. Lawless. *Statistical Models and Methods for Lifetime Data*, 2nd ed. Wiley, 2003.
 - R. I. Stephens, A. Fatemi, R. R. Stephens, H. O. Fuchs. *Metal Fatigue in Engineering*, 2nd ed. Wiley, 2001.
 - J. A. Bannantine, J. J. Comer, J. L. Handrock. *Fundamentals of Metal Fatigue Analysis.* Prentice Hall, 1990 (chapters 2 and 5).
 - R. G. Budynas, J. K. Nisbett. *Shigley's Mechanical Engineering Design*, 10th ed. McGraw-Hill, 2015 (the chapter on fatigue failure resulting from variable loading; section numbers not checked).
