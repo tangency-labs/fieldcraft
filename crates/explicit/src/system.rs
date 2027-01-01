@@ -1218,6 +1218,15 @@ impl System {
     /// Refuse what hyperelastic elements cannot take yet: small-displacement steps (the
     /// material is a finite-strain law) and thermal strain.
     fn check_hyperelastic(&self) -> Result<()> {
+        // A rod takes only its material's Young's modulus, so a fibre law there would be left out.
+        for r in &self.rods {
+            if let Some(m) = self.materials.get(r.material).filter(|m| matches!(m.hyperelastic, Some(MaterialModel::Holzapfel { .. }))) {
+                return Err(Error::NotSupported(format!(
+                    "fibre-reinforced material `{}` (rod {}): rods take only Young's modulus; solve it in a nonlinear static step, with solid elements",
+                    m.name, r.label
+                )));
+            }
+        }
         let continuum = self
             .hexes
             .iter()
@@ -1230,6 +1239,12 @@ impl System {
             if !self.nonlinear {
                 return Err(Error::NotSupported(format!(
                     "hyperelastic material `{}` (element {label}) without nonlinear geometry; hyperelastic laws are finite-strain, set the step's nonlinear_geometry to true",
+                    m.name
+                )));
+            }
+            if matches!(m.hyperelastic, Some(MaterialModel::Holzapfel { .. })) {
+                return Err(Error::NotSupported(format!(
+                    "fibre-reinforced material `{}` (element {label}) in explicit dynamics, whose time step does not follow the fibres' stiffness yet; use a nonlinear static step",
                     m.name
                 )));
             }

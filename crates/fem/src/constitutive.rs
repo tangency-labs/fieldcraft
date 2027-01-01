@@ -39,6 +39,23 @@
 //! - **Mooney–Rivlin and Yeoh**: decoupled polynomials
 //!   W̄ = C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² + C₃₀ (Ī₁ − 3)³ with the neo-Hookean volume; their fictitious stress and
 //!   elasticity from Holzapfel 2000, eqs. 6.193 and 6.168 ([`MaterialModel::Polynomial`]).
+//! - **Gent and Arruda–Boyce**: rubber whose molecular chains have a limited extension, functions of
+//!   Ī₁ alone. Gent: W̄ = −(μ J_m/2) ln(1 − (Ī₁ − 3)/J_m) (A. N. Gent, Rubber Chem. Technol.
+//!   69(1):59–61, 1996); an Ī₁ − 3 at or past J_m has no energy and is an error, which a nonlinear
+//!   step answers with a smaller increment. Arruda–Boyce: W̄ = Σ Cᵢ (Ī₁ⁱ − 3ⁱ), five terms (E. M.
+//!   Arruda, M. C. Boyce, J. Mech. Phys. Solids 41(2):389–412, 1993). Stress and elasticity from
+//!   Ψ₁ = ∂W̄/∂Ī₁ and Ψ₁₁ as for the polynomials.
+//! - **Holzapfel–Gasser–Ogden**: soft tissue, a neo-Hookean matrix with one or two families of
+//!   fibres that carry tension only ([`Fibres`]; G. A. Holzapfel, T. C. Gasser, R. W. Ogden,
+//!   J. Elasticity 61:1–48, 2000; T. C. Gasser, R. W. Ogden, G. A. Holzapfel, J. R. Soc. Interface
+//!   3(6):15–35, 2006). With m̄ = J^(−2/3) F a ⊗ F a of a family's direction a and
+//!   n̄ = κ_d b̄ + (1 − 3κ_d) m̄, its fibre strain is E = tr n̄ − 1 and, for g(E) = k₁/(2k₂)
+//!   (exp(k₂E²) − 1), it adds 2 g′ n̄ to the fictitious stress and 4 g″ n̄ ⊗ n̄ to the fictitious
+//!   elasticity while E > 0. (The 2006 paper leaves a family out when Ī₄ ≤ 1, which is E ≤ 0
+//!   without dispersion; with it, E ≤ 0 is the condition that keeps the stress continuous.)
+//!   Muscle along a direction adds T = λ̄ ∂W/∂λ̄ = σ f(λ̄/λ₀) λ̄/λ₀ with λ̄² = tr m̄ (S. S. Blemker, P. M.
+//!   Pinsky, S. L. Delp, J. Biomech. 38:657–665, 2005): T/λ̄² m̄ to the fictitious stress and, for
+//!   T as a function of λ̄, (T′/λ̄³ − 2T/λ̄⁴) m̄ ⊗ m̄ to the fictitious elasticity.
 //! - **J2 plasticity** ([`crate::elastoplastic`]): Simo's multiplicative plasticity with the
 //!   exponential return map in the principal logarithmic strains (isotropic hardening),
 //!   Lagrangian logarithmic-strain return (finite kinematic hardening), or the
@@ -47,7 +64,7 @@
 
 use std::sync::Arc;
 
-use fieldcraft_model::{Elastic, Hyperelastic};
+use fieldcraft_model::{Elastic, Hyperelastic, muscle_force};
 
 use crate::dense::det3;
 use crate::elastoplastic;
@@ -85,8 +102,40 @@ pub enum MaterialModel {
         c: [f64; 4],
         bulk: f64,
     },
+    /// Gent's limited chain extension: `limit` is J_m, the largest Ī₁ − 3.
+    Gent {
+        shear: f64,
+        limit: f64,
+        bulk: f64,
+    },
+    /// The five-term Arruda–Boyce series, `c` = (C₁, …, C₅) of W̄ = Σ Cᵢ (Ī₁ⁱ − 3ⁱ).
+    ArrudaBoyce {
+        c: [f64; 5],
+        bulk: f64,
+    },
+    /// Holzapfel–Gasser–Ogden tissue: a neo-Hookean matrix and its fibres.
+    Holzapfel {
+        shear: f64,
+        fibres: Fibres,
+        bulk: f64,
+    },
     /// Von Mises plasticity (shared: one per material, whatever the element count).
     Plastic(Arc<J2>),
+}
+
+/// The fibre families of a Holzapfel–Gasser–Ogden material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fibres {
+    pub k1: f64,
+    pub k2: f64,
+    /// κ_d, from 0 to 1/3.
+    pub dispersion: f64,
+    /// Unit directions before loading.
+    pub directions: [Option<[f64; 3]>; 2],
+    /// The stress that muscle along the directions pulls with at its optimal stretch, as far as it is
+    /// activated, and that stretch.
+    pub active: f64,
+    pub optimal: f64,
 }
 
 /// The 6 × 6 matrix of the symmetric fourth-order identity 𝕀 (engineering-shear columns).
@@ -153,7 +202,18 @@ impl MaterialModel {
     fn hyperelastic(h: &Hyperelastic, shear: f64, bulk: f64) -> MaterialModel {
         match h {
             Hyperelastic::NeoHookean {} => MaterialModel::NeoHookean { shear, bulk },
-            _ => MaterialModel::Polynomial { name: h.name(), c: h.constants(shear), bulk },
+            Hyperelastic::Gent { limit } => MaterialModel::Gent { shear, limit: *limit, bulk },
+            Hyperelastic::ArrudaBoyce { locking_stretch } => {
+                MaterialModel::ArrudaBoyce { c: Hyperelastic::arruda_boyce(shear, *locking_stretch), bulk }
+            }
+            Hyperelastic::Holzapfel { k1, k2, dispersion, active_stress, optimal_stretch, .. } => {
+                let fibres =
+                    Fibres { k1: *k1, k2: *k2, dispersion: *dispersion, directions: h.fibres(), active: *active_stress, optimal: *optimal_stretch };
+                MaterialModel::Holzapfel { shear, fibres, bulk }
+            }
+            Hyperelastic::MooneyRivlin { .. } | Hyperelastic::Yeoh { .. } => {
+                MaterialModel::Polynomial { name: h.name(), c: h.constants(shear), bulk }
+            }
         }
     }
 
@@ -172,6 +232,9 @@ impl MaterialModel {
             MaterialModel::StVenantKirchhoff(_) => "St Venant–Kirchhoff",
             MaterialModel::NeoHookean { .. } => "neo-Hookean",
             MaterialModel::Polynomial { name, .. } => name,
+            MaterialModel::Gent { .. } => "Gent",
+            MaterialModel::ArrudaBoyce { .. } => "Arruda–Boyce",
+            MaterialModel::Holzapfel { .. } => "Holzapfel–Gasser–Ogden",
             MaterialModel::Plastic(_) => "J2 plastic",
         }
     }
@@ -198,6 +261,16 @@ impl MaterialModel {
         }
     }
 
+    /// The material with its muscle activated to `share` of its stress; `None` when it has none.
+    pub fn activated(&self, share: f64) -> Option<MaterialModel> {
+        match self {
+            MaterialModel::Holzapfel { shear, fibres, bulk } if fibres.active != 0.0 => {
+                Some(MaterialModel::Holzapfel { shear: *shear, fibres: Fibres { active: share * fibres.active, ..*fibres }, bulk: *bulk })
+            }
+            _ => None,
+        }
+    }
+
     /// Whether the strain energy splits into isochoric and volumetric parts (what mixed
     /// elements need).
     pub fn is_decoupled(&self) -> bool {
@@ -218,7 +291,12 @@ impl MaterialModel {
                 let t = push_forward(f);
                 Ok(Response { stress: std::array::from_fn(|a| (0..6).map(|b| t[a][b] * s[b]).sum()), tangent: sandwich(&t, d) })
             }
-            MaterialModel::NeoHookean { .. } | MaterialModel::Polynomial { .. } | MaterialModel::Plastic(_) => {
+            MaterialModel::NeoHookean { .. }
+            | MaterialModel::Polynomial { .. }
+            | MaterialModel::Gent { .. }
+            | MaterialModel::ArrudaBoyce { .. }
+            | MaterialModel::Holzapfel { .. }
+            | MaterialModel::Plastic(_) => {
                 let iso = self.isochoric(f, temperature, committed, updated)?;
                 let (p, dp) = self.volumetric(j, false).ok_or_else(|| Error::Invalid("volumetric response".into()))?;
                 Ok(add_pressure(&iso, j, p, j * dp))
@@ -233,7 +311,42 @@ impl MaterialModel {
         let mu = match self {
             MaterialModel::NeoHookean { shear, .. } => *shear,
             MaterialModel::Plastic(j2) => return elastoplastic::finite_isochoric(j2, f, temperature, committed, updated),
-            MaterialModel::Polynomial { c, .. } => return polynomial_isochoric(c, f),
+            MaterialModel::Polynomial { c: [c10, c01, c20, c30], .. } => {
+                return invariant_isochoric(f, |i1, _| {
+                    let x = i1 - 3.0;
+                    Ok([c10 + 2.0 * c20 * x + 3.0 * c30 * x * x, *c01, 2.0 * c20 + 6.0 * c30 * x])
+                });
+            }
+            MaterialModel::Gent { shear, limit, .. } => {
+                return invariant_isochoric(f, |_, past| {
+                    let left = 1.0 - past / limit;
+                    if !(left > 0.0) {
+                        return Err(Error::Degenerate(format!(
+                            "the Gent material is stretched past the limit of its chains (Ī₁ − 3 = {past:.4e}, the limit is {limit:.4e})"
+                        )));
+                    }
+                    let psi1 = 0.5 * shear / left;
+                    let psi11 = psi1 / (left * limit);
+                    if !psi11.is_finite() {
+                        return Err(Error::Degenerate(format!(
+                            "the Gent limit {limit:.4e} is too small to follow: the stiffness is beyond the range of a number"
+                        )));
+                    }
+                    Ok([psi1, 0.0, psi11])
+                });
+            }
+            MaterialModel::ArrudaBoyce { c, .. } => {
+                return invariant_isochoric(f, |i1, _| {
+                    // Horner's rule on Σ i Cᵢ Ī₁^(i−1) and its derivative.
+                    let (mut psi1, mut psi11) = (0.0, 0.0);
+                    for (i, ci) in c.iter().enumerate().rev() {
+                        psi11 = psi11 * i1 + psi1;
+                        psi1 = psi1 * i1 + (i + 1) as f64 * ci;
+                    }
+                    Ok([psi1, 0.0, psi11])
+                });
+            }
+            MaterialModel::Holzapfel { shear, fibres, .. } => return fibre_isochoric(f, *shear, fibres),
             MaterialModel::StVenantKirchhoff(_) => {
                 return Err(Error::NotSupported(format!("the isochoric–volumetric split of a {} material", self.name())));
             }
@@ -263,7 +376,11 @@ impl MaterialModel {
     /// `small`, J = 1 + tr ε of small strain, where every material's is K/2 (J − 1)²).
     pub fn volumetric(&self, j: f64, small: bool) -> Option<(f64, f64)> {
         match self {
-            MaterialModel::NeoHookean { bulk, .. } | MaterialModel::Polynomial { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
+            MaterialModel::NeoHookean { bulk, .. }
+            | MaterialModel::Polynomial { bulk, .. }
+            | MaterialModel::Gent { bulk, .. }
+            | MaterialModel::ArrudaBoyce { bulk, .. }
+            | MaterialModel::Holzapfel { bulk, .. } => Some((bulk * (j - 1.0), *bulk)),
             MaterialModel::Plastic(j2) => elastoplastic::volumetric(j2, j, small),
             MaterialModel::StVenantKirchhoff(_) => None,
         }
@@ -284,33 +401,111 @@ impl MaterialModel {
     }
 }
 
-/// The isochoric response of the polynomial energy W̄(Ī₁, Ī₂) with `c` = (C₁₀, C₀₁, C₂₀, C₃₀)
+/// The isochoric response of an energy W̄(Ī₁) + C₀₁ (Ī₂ − 3), whose derivatives
+/// (Ψ₁, Ψ₂, Ψ₁₁) = (∂W̄/∂Ī₁, C₀₁, ∂²W̄/∂Ī₁²) at Ī₁ `psi` gives
 /// (Holzapfel 2000, §6.5–6.6, in Kirchhoff form): the fictitious stress
 /// τ̄ = 2 (Ψ₁ + Ī₁ Ψ₂) b̄ − 2 Ψ₂ b̄², τ_iso = dev τ̄, and with the fictitious elasticity
 /// c̄ = 4 (Ψ₁₁ + Ψ₂) b̄ ⊗ b̄ − 4 Ψ₂ b̄ ⊙ b̄ (eq. 6.193 pushed forward, Ψ₁₂ = Ψ₂₂ = 0 here),
-/// c_iso = ℙ : c̄ : ℙ + ⅔ tr τ̄ ℙ − ⅔ (τ_iso ⊗ I + I ⊗ τ_iso) (eq. 6.168). With C₁₀ alone it is
-/// the neo-Hookean response.
-fn polynomial_isochoric(c: &[f64; 4], f: &Mat3) -> Result<Response> {
-    let [c10, c01, c20, c30] = *c;
+/// c_iso = ℙ : c̄ : ℙ + ⅔ tr τ̄ ℙ − ⅔ (τ_iso ⊗ I + I ⊗ τ_iso) (eq. 6.168). With Ψ₁ = μ/2 alone it
+/// is the neo-Hookean response. The part of Ψ₁₁ is projected by hand, ℙ : b̄ = dev b̄: it is large
+/// near the limit of a chain, and would leave its rounding where dev b̄ is nought. `psi` also takes
+/// Ī₁ − 3 ([`past_three`]).
+fn invariant_isochoric(f: &Mat3, psi: impl Fn(f64, f64) -> Result<[f64; 3]>) -> Result<Response> {
     let j = jacobian(f)?;
     let scale = libm::pow(j, -2.0 / 3.0);
     let b = mul(f, &transpose(f)).map(|row| row.map(|v| scale * v));
     let b2 = mul(&b, &b);
     let i1 = b[0][0] + b[1][1] + b[2][2];
-    let x = i1 - 3.0;
-    let (psi1, psi2, psi11) = (c10 + 2.0 * c20 * x + 3.0 * c30 * x * x, c01, 2.0 * c20 + 6.0 * c30 * x);
+    let [psi1, psi2, psi11] = psi(i1, past_three(f, i1))?;
     let (bv, b2v) = (voigt(&b), voigt(&b2));
     let fict: [f64; 6] = std::array::from_fn(|a| 2.0 * (psi1 + i1 * psi2) * bv[a] - 2.0 * psi2 * b2v[a]);
-    let tr = fict[0] + fict[1] + fict[2];
-    let mut tau = fict;
-    for v in tau.iter_mut().take(3) {
-        *v -= tr / 3.0;
-    }
     let mut cbar = [[0.0; 6]; 6];
     for (a, &(i, jj)) in PAIRS.iter().enumerate() {
         for (bb, &(k, l)) in PAIRS.iter().enumerate() {
-            cbar[a][bb] = 4.0 * (psi11 + psi2) * bv[a] * bv[bb] - 2.0 * psi2 * (b[i][k] * b[jj][l] + b[i][l] * b[jj][k]);
+            cbar[a][bb] = 4.0 * psi2 * bv[a] * bv[bb] - 2.0 * psi2 * (b[i][k] * b[jj][l] + b[i][l] * b[jj][k]);
         }
+    }
+    let mut out = decoupled(&fict, &cbar);
+    let [x, y, z] = past_mean([bv[0], bv[1], bv[2]]);
+    let dev = [x, y, z, bv[3], bv[4], bv[5]];
+    for (row, da) in out.tangent.iter_mut().zip(dev) {
+        for (v, db) in row.iter_mut().zip(dev) {
+            // The strain first: it is nought where Ψ₁₁ alone may be near the largest number.
+            *v += psi11 * (da * db) * 4.0;
+        }
+    }
+    finite(out, "the material")
+}
+
+/// The isochoric response of the Holzapfel–Gasser–Ogden energy (the module docs): the matrix's
+/// τ̄ = μ b̄ and, per stretched fibre family, 2 g′ n̄ with the elasticity 4 g″ n̄ ⊗ n̄, where
+/// g′ = k₁ E exp(k₂E²) and g″ = k₁ (1 + 2k₂E²) exp(k₂E²).
+fn fibre_isochoric(f: &Mat3, shear: f64, fibres: &Fibres) -> Result<Response> {
+    let j = jacobian(f)?;
+    let scale = libm::pow(j, -2.0 / 3.0);
+    let b = voigt(&mul(f, &transpose(f))).map(|v| scale * v);
+    let mut fict = b.map(|v| shear * v);
+    let mut cbar = [[0.0; 6]; 6];
+    let along = 1.0 - 3.0 * fibres.dispersion;
+    for a in fibres.directions.iter().flatten() {
+        let v: [f64; 3] = std::array::from_fn(|i| f[i][0] * a[0] + f[i][1] * a[1] + f[i][2] * a[2]);
+        if fibres.active != 0.0 {
+            let m: [f64; 6] = std::array::from_fn(|k| {
+                let (r, c) = PAIRS[k];
+                scale * v[r] * v[c]
+            });
+            let square = m[0] + m[1] + m[2];
+            let stretch = square.sqrt();
+            let x = stretch / fibres.optimal;
+            let [force, slope] = muscle_force(x);
+            // Out of its reach a muscle does not pull, however far out (x may be infinite).
+            if force != 0.0 || slope != 0.0 {
+                let pull = fibres.active * force * x;
+                let rise = fibres.active * (slope * x + force) / fibres.optimal;
+                let (first, second) = (pull / square, (rise * stretch - 2.0 * pull) / (square * square));
+                for k in 0..6 {
+                    fict[k] += first * m[k];
+                    for l in 0..6 {
+                        cbar[k][l] += second * m[k] * m[l];
+                    }
+                }
+            }
+        }
+        let n: [f64; 6] = std::array::from_fn(|k| {
+            let (r, c) = PAIRS[k];
+            fibres.dispersion * b[k] + along * scale * v[r] * v[c]
+        });
+        let e = n[0] + n[1] + n[2] - 1.0;
+        if !(e > 0.0) {
+            continue;
+        }
+        let q = fibres.k2 * e * e;
+        let stiffness = fibres.k1 * libm::exp(q);
+        let (first, second) = (stiffness * e, stiffness * (1.0 + 2.0 * q));
+        if !second.is_finite() {
+            return Err(Error::Degenerate(format!("the fibres are stretched past any stress a number holds (fibre strain {e:.4e})")));
+        }
+        for k in 0..6 {
+            fict[k] += 2.0 * first * n[k];
+            for l in 0..6 {
+                cbar[k][l] += 4.0 * second * n[k] * n[l];
+            }
+        }
+    }
+    if !fict.iter().chain(cbar.iter().flatten()).all(|x| x.is_finite()) {
+        return Err(Error::Degenerate("the fibres are stiffer than any number a matrix holds at this stretch".into()));
+    }
+    finite(decoupled(&fict, &cbar), "the fibre-reinforced tissue")
+}
+
+/// The isochoric stress and tangent of the fictitious stress τ̄ and elasticity c̄:
+/// τ_iso = dev τ̄ and c_iso = ℙ : c̄ : ℙ + ⅔ tr τ̄ ℙ − ⅔ (τ_iso ⊗ I + I ⊗ τ_iso) (Holzapfel 2000, eq.
+/// 6.168, in Kirchhoff form).
+fn decoupled(fict: &[f64; 6], cbar: &Tangent) -> Response {
+    let tr = fict[0] + fict[1] + fict[2];
+    let mut tau = *fict;
+    for v in tau.iter_mut().take(3) {
+        *v -= tr / 3.0;
     }
     // ℙ : c̄ : ℙ = c̄ − ⅓ I ⊗ (I : c̄) − ⅓ (c̄ : I) ⊗ I + ⅑ (I : c̄ : I) I ⊗ I.
     let row: [f64; 6] = std::array::from_fn(|a| (0..3).map(|bb| cbar[a][bb]).sum());
@@ -326,7 +521,55 @@ fn polynomial_isochoric(c: &[f64; 4], f: &Mat3) -> Result<Response> {
             out[a][bb] = projected + 2.0 / 3.0 * tr * projector - 2.0 / 3.0 * (tau[a] * ib + ia * tau[bb]);
         }
     }
-    Ok(Response { stress: tau, tangent: out })
+    Response { stress: tau, tangent: out }
+}
+
+/// Ī₁ − 3, where `i1` = Ī₁ = J^(−2/3) tr(F Fᵀ). Near the undeformed shape the difference would be lost in the 3: with
+/// H = F − I it is 3 (J^(−2/3) − 1) + J^(−2/3) (2 tr H + H : H), J − 1 being the sum of H's principal minors. A change of
+/// volume alone does not change it, so H is taken without one: F = (1 + tr H/3) (I + D) with a D of no trace. A turned
+/// shape far from I takes it from F Fᵀ ([`past_three_turned`]).
+fn past_three(f: &Mat3, i1: f64) -> f64 {
+    let h: Mat3 = std::array::from_fn(|i| std::array::from_fn(|k| f[i][k] - IDENTITY[i][k]));
+    if h.iter().flatten().any(|v| v.abs() > 0.1) {
+        return past_three_turned(f, i1);
+    }
+    let grown = 1.0 + (h[0][0] + h[1][1] + h[2][2]) / 3.0;
+    let diagonal = past_mean([h[0][0], h[1][1], h[2][2]]);
+    let d: Mat3 = std::array::from_fn(|i| std::array::from_fn(|k| if i == k { diagonal[i] } else { h[i][k] } / grown));
+    let pairs = [(0, 1), (1, 2), (0, 2)].map(|(i, k)| d[i][i] * d[k][k] - d[i][k] * d[k][i]);
+    let less = libm::expm1(-2.0 / 3.0 * libm::log1p(pairs.iter().sum::<f64>() + det3(&d)));
+    let square: f64 = d.iter().flatten().map(|v| v * v).sum();
+    3.0 * less + (1.0 + less) * square
+}
+
+/// Each of three numbers less their mean, by differences: exactly 0 where they are equal, as for a change of volume
+/// alone.
+fn past_mean(v: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| ((v[i] - v[(i + 1) % 3]) + (v[i] - v[(i + 2) % 3])) / 3.0)
+}
+
+/// [`past_three`] whatever F turns: F Fᵀ = g (I + D) with a D of no trace has Ī₁ = 3 det(I + D)^(−1/3), and the
+/// determinant is 1 less D : D/2 and det D more. D is small where the shape has hardly changed, and its rounding
+/// counts by its square.
+fn past_three_turned(f: &Mat3, i1: f64) -> f64 {
+    let b = mul(f, &transpose(f));
+    let g = (b[0][0] + b[1][1] + b[2][2]) / 3.0;
+    let diagonal = past_mean([b[0][0], b[1][1], b[2][2]]);
+    let d: Mat3 = std::array::from_fn(|i| std::array::from_fn(|k| if i == k { diagonal[i] } else { b[i][k] } / g));
+    if !d.iter().flatten().all(|v| v.abs() <= 0.1) {
+        return i1 - 3.0;
+    }
+    let square: f64 = d.iter().flatten().map(|v| v * v).sum();
+    3.0 * libm::expm1(-libm::log1p(det3(&d) - 0.5 * square) / 3.0)
+}
+
+/// `r`, if its stress and tangent are finite: what they are made of can overflow in the projection.
+fn finite(r: Response, what: &str) -> Result<Response> {
+    if r.stress.iter().chain(r.tangent.iter().flatten()).all(|v| v.is_finite()) {
+        Ok(r)
+    } else {
+        Err(Error::Degenerate(format!("{what} is strained past any stress a number holds")))
+    }
 }
 
 /// An isochoric response with a pressure p acting on dilatation J: τ + J p I, and the tangent
@@ -415,6 +658,63 @@ mod tests {
         }
     }
 
+    /// Unstretched, a chain's limit does not matter however small it is; one whose stiffness is beyond a
+    /// number is refused.
+    #[test]
+    fn a_tiny_gent_limit_leaves_the_unstretched_tangent() {
+        let at_rest = |m: MaterialModel| m.isochoric(&IDENTITY, None, &[], &mut []);
+        let plain = at_rest(MaterialModel::NeoHookean { shear: 300.0, bulk: 5000.0 }).unwrap();
+        let gent = at_rest(MaterialModel::Gent { shear: 300.0, limit: 1e-200, bulk: 5000.0 }).unwrap();
+        for (a, b) in gent.tangent.as_flattened().iter().zip(plain.tangent.as_flattened()) {
+            assert!((a - b).abs() < 1e-9, "{a} against {b}");
+        }
+        assert!(matches!(at_rest(MaterialModel::Gent { shear: 300.0, limit: 1e-320, bulk: 5000.0 }), Err(Error::Degenerate(_))));
+    }
+
+    /// Simple shear γ has Ī₁ − 3 = γ², however small; a little stretch agrees with the plain difference.
+    #[test]
+    fn a_shear_past_a_tiny_gent_limit_is_refused() {
+        let sheared = |gamma: f64| [[1.0, gamma, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let gent = MaterialModel::Gent { shear: 300.0, limit: 1e-20, bulk: 5000.0 };
+        assert!(matches!(gent.isochoric(&sheared(1e-9), None, &[], &mut []), Err(Error::Degenerate(_))));
+        assert!(gent.isochoric(&sheared(0.0), None, &[], &mut []).is_ok());
+        assert!(gent.isochoric(&sheared(1e-11), None, &[], &mut []).is_ok());
+        let grown = [[1.0001, 0.0, 0.0], [0.0, 1.0001, 0.0], [0.0, 0.0, 1.0001]];
+        assert!(gent.isochoric(&grown, None, &[], &mut []).is_ok(), "a change of volume alone");
+        for f in [[[1.05, 0.02, 0.0], [-0.01, 0.97, 0.03], [0.04, 0.0, 1.01]], [[0.95, 0.0, 0.0], [0.0, 0.95, 0.0], [0.0, 0.0, 0.95]]] {
+            let b = mul(&f, &transpose(&f));
+            let i1 = libm::pow(det3(&f), -2.0 / 3.0) * (b[0][0] + b[1][1] + b[2][2]);
+            assert!((past_three(&f, i1) - (i1 - 3.0)).abs() < 1e-14, "{f:?}");
+            assert!((past_three_turned(&f, i1) - (i1 - 3.0)).abs() < 1e-14, "{f:?}");
+        }
+        let (grown, tiny) = ([[1.2, 0.0, 0.0], [0.0, 1.2, 0.0], [0.0, 0.0, 1.2]], MaterialModel::Gent { shear: 300.0, limit: 1e-40, bulk: 5000.0 });
+        assert_eq!(past_three(&grown, 3.0), 0.0);
+        let (r, shear) = (tiny.isochoric(&grown, None, &[], &mut []).unwrap(), 300.0);
+        assert!((r.tangent[3][3] / shear - 1.0).abs() < 1e-12, "{r:?}");
+        // Turned by a right angle the shear is the same one.
+        let turned = |gamma: f64| [[0.0, -1.0, 0.0], [1.0, gamma, 0.0], [0.0, 0.0, 1.0]];
+        assert!(matches!(gent.isochoric(&turned(1e-9), None, &[], &mut []), Err(Error::Degenerate(_))));
+        assert!((past_three(&turned(1e-9), 3.0) / 1e-18 - 1.0).abs() < 1e-6);
+        assert!(gent.isochoric(&turned(0.0), None, &[], &mut []).is_ok() && gent.isochoric(&turned(1e-11), None, &[], &mut []).is_ok());
+    }
+
+    /// Four times its second derivative overflows, but the strain it multiplies is nought.
+    #[test]
+    fn a_stiff_gent_chain_has_its_unstretched_tangent() {
+        let stiff = MaterialModel::Gent { shear: 5e307, limit: 0.5, bulk: 5000.0 };
+        let r = stiff.isochoric(&IDENTITY, None, &[], &mut []).unwrap();
+        assert!(r.stress.iter().all(|s| s.abs() < 1e290) && (r.tangent[3][3] / 5e307 - 1.0).abs() < 1e-12, "{r:?}");
+    }
+
+    /// Ī₁ = 10⁸⁰ overflows Arruda–Boyce's fifth power of it: an error, not a stress that is no number.
+    #[test]
+    fn a_chain_past_any_number_is_an_error() {
+        let chains = MaterialModel::ArrudaBoyce { c: [150.0, 7.5, 0.6, 0.06, 0.006], bulk: 5000.0 };
+        let stretched = |x: f64, y: f64| [[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, y]];
+        assert!(matches!(chains.isochoric(&stretched(1e40, 1e-20), None, &[], &mut []), Err(Error::Degenerate(_))));
+        assert!(chains.isochoric(&stretched(1.21, 1.0 / 1.1), None, &[], &mut []).is_ok());
+    }
+
     #[test]
     fn tangents_are_consistent_with_the_stress() {
         let d = isotropic(1000.0, 0.3).unwrap();
@@ -433,6 +733,10 @@ mod tests {
         for m in [
             MaterialModel::Polynomial { name: "Mooney–Rivlin", c: [120.0, 30.0, 0.0, 0.0], bulk: 5000.0 },
             MaterialModel::Polynomial { name: "Yeoh", c: [150.0, 0.0, -12.0, 1.5], bulk: 5000.0 },
+            // Ī₁ − 3 is 0.08 here: near the Gent limit, where the tangent grows fastest.
+            MaterialModel::Gent { shear: 300.0, limit: 0.2, bulk: 5000.0 },
+            MaterialModel::Gent { shear: 300.0, limit: 40.0, bulk: 5000.0 },
+            MaterialModel::ArrudaBoyce { c: Hyperelastic::arruda_boyce(300.0, 1.2), bulk: 5000.0 },
         ] {
             check_tangent(&m, &deformation());
             check_tangent(&m, &IDENTITY);
@@ -448,12 +752,122 @@ mod tests {
         check_tangent(&MaterialModel::StVenantKirchhoff(Box::new(ortho)), &deformation());
     }
 
+    fn tissue(k2: f64, dispersion: f64, directions: [Option<[f64; 3]>; 2]) -> MaterialModel {
+        MaterialModel::Holzapfel { shear: 300.0, fibres: Fibres { k1: 800.0, k2, dispersion, directions, active: 0.0, optimal: 1.0 }, bulk: 5000.0 }
+    }
+
+    /// Two families whose stiffnesses are numbers and their sum in the projection is not: an error, not a tangent that is no number.
+    #[test]
+    fn fibres_past_any_number_are_an_error() {
+        let stretched = [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 0.25]];
+        let sheet = |k1: f64| {
+            let fibres =
+                Fibres { k1, k2: 0.0, dispersion: 0.0, directions: [Some([1.0, 0.0, 0.0]), Some([0.0, 1.0, 0.0])], active: 0.0, optimal: 1.0 };
+            MaterialModel::Holzapfel { shear: 1.0, fibres, bulk: 1.0 }.isochoric(&stretched, None, &[], &mut [])
+        };
+        assert!(sheet(1e300).is_ok());
+        assert!(matches!(sheet(2e306), Err(Error::Degenerate(_))));
+    }
+
+    /// Fibres in tension: the tangent is consistent and symmetric, for one family and two, with
+    /// and without dispersion. Shortened fibres leave the neo-Hookean matrix.
+    #[test]
+    fn fibres_stiffen_in_tension_only() {
+        let oblique = [0.5f64.sqrt(), 0.5f64.sqrt(), 0.0];
+        for (k2, dispersion, second) in [(0.8, 0.0, None), (0.0, 0.0, Some(oblique)), (3.0, 0.2, Some(oblique)), (2.0, 1.0 / 3.0, None)] {
+            let m = tissue(k2, dispersion, [Some([1.0, 0.0, 0.0]), second]);
+            check_tangent(&m, &deformation());
+            let c = m.response(&deformation(), None, &[], &mut []).unwrap().tangent;
+            assert!((0..36).all(|k| (c[k / 6][k % 6] - c[k % 6][k / 6]).abs() < 1e-9 * 5000.0), "symmetric");
+        }
+        let neo = MaterialModel::NeoHookean { shear: 300.0, bulk: 5000.0 }.response(&deformation(), None, &[], &mut []).unwrap();
+        let short = tissue(0.8, 0.0, [Some([0.0, 1.0, 0.0]), None]).response(&deformation(), None, &[], &mut []).unwrap();
+        assert!(neo.stress.iter().zip(&short.stress).all(|(a, b)| (a - b).abs() < 1e-10 * 300.0), "{neo:?} {short:?}");
+    }
+
+    /// Muscle pulls along its fibres by the force–length curve, at a constant volume by all of T = σ f x between the
+    /// axial and the lateral stress, and its tangent is consistent on every piece of the curve.
+    #[test]
+    fn muscle_pulls_along_its_fibres() {
+        let l = 1.2f64;
+        let f = [[l, 0.0, 0.0], [0.0, 1.0 / l.sqrt(), 0.0], [0.0, 0.0, 1.0 / l.sqrt()]];
+        let of = |optimal: f64| {
+            let MaterialModel::Holzapfel { shear, fibres, bulk } = tissue(0.8, 0.1, [Some([1.0, 0.0, 0.0]), None]) else { panic!("tissue") };
+            MaterialModel::Holzapfel { shear, fibres: Fibres { active: 900.0, optimal, ..fibres }, bulk }
+        };
+        let apart = |m: &MaterialModel| {
+            let s = m.response(&f, None, &[], &mut []).unwrap().stress;
+            s[0] - s[1]
+        };
+        let rest = apart(&of(1.0).activated(0.0).unwrap());
+        assert!(tissue(0.8, 0.1, [Some([1.0, 0.0, 0.0]), None]).activated(1.0).is_none());
+        for (optimal, force) in [(1.0, 1.0 - 4.0 * 0.04), (1.2 / 0.5, 9.0 * 0.01), (1.2 / 1.5, 9.0 * 0.01), (4.0, 0.0)] {
+            let x = l / optimal;
+            for share in [1.0, 0.3] {
+                let got = apart(&of(optimal).activated(share).unwrap()) - rest;
+                assert!((got - share * 900.0 * force * x).abs() < 1e-9 * 900.0, "{optimal} {share}: {got}");
+            }
+            check_tangent(&of(optimal), &f);
+            check_tangent(&of(optimal), &deformation());
+        }
+        // So far out of reach that the stretch over the optimal one is infinite.
+        assert!((apart(&of(1e-309)) - rest).abs() < 1e-9 * 900.0);
+    }
+
+    /// A stretch λ along the fibres at constant volume: σ_axial − σ_lateral =
+    /// μ (λ² − 1/λ) + 2 g′(E) (κ_d (λ² − 1/λ) + (1 − 3κ_d) λ²), from W(λ) by hand.
+    #[test]
+    fn a_stretch_along_the_fibres_has_its_stress() {
+        let l = 1.3f64;
+        let f = [[l, 0.0, 0.0], [0.0, 1.0 / l.sqrt(), 0.0], [0.0, 0.0, 1.0 / l.sqrt()]];
+        for (k2, kd) in [(0.8, 0.0), (5.0, 0.1), (0.0, 0.2)] {
+            let r = tissue(k2, kd, [Some([1.0, 0.0, 0.0]), None]).response(&f, None, &[], &mut []).unwrap();
+            let e = kd * (l * l + 2.0 / l - 3.0) + (1.0 - 3.0 * kd) * (l * l - 1.0);
+            let g = 800.0 * e * (k2 * e * e).exp();
+            let want = 300.0 * (l * l - 1.0 / l) + 2.0 * g * (kd * (l * l - 1.0 / l) + (1.0 - 3.0 * kd) * l * l);
+            assert!(((r.stress[0] - r.stress[1]) / want - 1.0).abs() < 1e-12, "{k2} {kd}: {:?}", r.stress);
+        }
+        let e = tissue(1e6, 0.0, [Some([1.0, 0.0, 0.0]), None]).response(&f, None, &[], &mut []).unwrap_err();
+        assert!(matches!(&e, Error::Degenerate(m) if m.contains("fibres")), "{e}");
+    }
+
+    /// Gent's stress in uniaxial stretch grows as 1/(1 − (Ī₁ − 3)/J_m), and past the limit there is
+    /// none: an error a nonlinear step cuts its increment for. Far from the limit both chain models
+    /// are the neo-Hookean one.
+    #[test]
+    fn chains_lock_at_their_limit() {
+        let (mu, bulk) = (300.0, 5000.0);
+        // At constant volume Ī₁ = λ² + 2/λ: Ī₁ − 3 = 2 at λ = 2.
+        let f = |l: f64| [[l, 0.0, 0.0], [0.0, 1.0 / l.sqrt(), 0.0], [0.0, 0.0, 1.0 / l.sqrt()]];
+        let axial = |m: &MaterialModel, l: f64| m.response(&f(l), None, &[], &mut []).map(|r| r.stress[0] - r.stress[1]);
+        for limit in [2.5, 10.0] {
+            let want = mu * (4.0 - 0.5) / (1.0 - 2.0 / limit);
+            assert!((axial(&MaterialModel::Gent { shear: mu, limit, bulk }, 2.0).unwrap() / want - 1.0).abs() < 1e-12);
+        }
+        for limit in [1.9, 1e-9] {
+            let e = axial(&MaterialModel::Gent { shear: mu, limit, bulk }, 2.0).unwrap_err();
+            assert!(matches!(&e, Error::Degenerate(m) if m.contains("chains")), "{e}");
+        }
+        let c = Hyperelastic::arruda_boyce(mu, 2.0);
+        let slope: f64 = (0..5).map(|i| f64::from(i + 1) * c[i as usize] * 5f64.powi(i)).sum();
+        assert!((axial(&MaterialModel::ArrudaBoyce { c, bulk }, 2.0).unwrap() / (2.0 * slope * 3.5) - 1.0).abs() < 1e-12);
+        let neo = axial(&MaterialModel::NeoHookean { shear: mu, bulk }, 2.0).unwrap();
+        for m in [MaterialModel::Gent { shear: mu, limit: 1e12, bulk }, MaterialModel::ArrudaBoyce { c: Hyperelastic::arruda_boyce(mu, 1e8), bulk }] {
+            assert!((axial(&m, 2.0).unwrap() / neo - 1.0).abs() < 1e-10, "{}", m.name());
+        }
+    }
+
     #[test]
     fn small_strain_limit_is_linear_elasticity_and_rotations_do_not_stress() {
         let (e, nu) = (1000.0, 0.3);
         let d = isotropic(e, nu).unwrap();
-        let neo = MaterialModel::from_model(&Elastic::Isotropic { young: e, poisson: nu }, Some(&Hyperelastic::NeoHookean {})).unwrap();
-        for m in [MaterialModel::StVenantKirchhoff(Box::new(d)), neo] {
+        let rubber = |h: Hyperelastic| MaterialModel::from_model(&Elastic::Isotropic { young: e, poisson: nu }, Some(&h)).unwrap();
+        for m in [
+            MaterialModel::StVenantKirchhoff(Box::new(d)),
+            rubber(Hyperelastic::NeoHookean {}),
+            rubber(Hyperelastic::Gent { limit: 5.0 }),
+            rubber(Hyperelastic::ArrudaBoyce { locking_stretch: 1.5 }),
+        ] {
             let c = m.response(&IDENTITY, None, &[], &mut []).unwrap().tangent;
             for a in 0..6 {
                 for b in 0..6 {

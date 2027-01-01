@@ -88,6 +88,7 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         element_dofs,
         element_kinds: kinds,
         materials,
+        activation: 0.0,
         prev_temps: None,
         field: None,
         graph,
