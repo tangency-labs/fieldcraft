@@ -14,4 +14,7 @@ The command-line tool is included at
 
     /Applications/FieldCraft.app/Contents/MacOS/fieldcraft-cli
 
+To use it as fieldcraft-cli in the terminal, open FieldCraft and choose
+Help > Install fieldcraft-cli command.
+
 It is also available separately (fieldcraft-cli-*-macos-*.zip).

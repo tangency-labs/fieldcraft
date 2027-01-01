@@ -117,6 +117,7 @@ impl ModelApp {
             quit_requested: _,
             services: _,
             picker: _,
+            cli_link: _,
             recent: _,
             start_page: _,
             prefs: _,
