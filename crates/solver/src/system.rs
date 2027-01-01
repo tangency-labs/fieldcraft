@@ -58,8 +58,8 @@ pub struct Elem {
     /// The expansion coefficients along X, Y, Z and the reference temperature, when the
     /// material expands.
     pub expansion: Option<([f64; 3], f64)>,
-    /// The large-strain option of the element's material (nonlinear steps).
-    pub hyperelastic: Option<Hyperelastic>,
+    /// The large-strain option of the element's material (nonlinear steps), shared by the elements of a section.
+    pub hyperelastic: Option<Arc<Hyperelastic>>,
     /// The element's material's plasticity (nonlinear steps), shared by the elements of a
     /// section.
     pub plastic: Option<Arc<J2>>,
@@ -389,7 +389,7 @@ struct SolidEntry {
     reference: Option<String>,
     dofs: ElementDofs,
     expansion: Option<([f64; 3], f64)>,
-    hyperelastic: Option<Hyperelastic>,
+    hyperelastic: Option<Arc<Hyperelastic>>,
     plastic: Option<Arc<J2>>,
 }
 
@@ -788,6 +788,7 @@ impl Mesh {
                 )),
                 None => None,
             };
+            let hyperelastic = material.hyperelastic.clone().map(Arc::new);
             for &label in &set.elements {
                 let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                 let (formulation, dofs) = match theory {
@@ -809,7 +810,7 @@ impl Mesh {
                     reference: section.reference_point.clone(),
                     dofs,
                     expansion,
-                    hyperelastic: material.hyperelastic,
+                    hyperelastic: hyperelastic.clone(),
                     plastic: plastic.clone(),
                 });
             }

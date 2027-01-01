@@ -1314,11 +1314,11 @@ fn a_prism_in_generalized_plane_strain_stretches_as_the_closed_form() {
         (Hyperelastic::MooneyRivlin { c01: 0.5 }, mu / 2.0 - 0.5, 0.5, "Mooney–Rivlin"),
     ];
     for (kind, f, _name) in kinds {
-        for (option, c10, c01, law) in laws {
+        for (option, c10, c01, law) in &laws {
             for lambda in [1.1, 1.25, 1.5, 2.0] {
-                let g = stretched_prism(kind, f, Some(option), lambda, t, Procedure::NonlinearStatic(NonlinearStatic::default()));
+                let g = stretched_prism(kind, f, Some(option.clone()), lambda, t, Procedure::NonlinearStatic(NonlinearStatic::default()));
                 let r = solve_nonlinear_grid(&g);
-                let (l, sz) = uniaxial(c10, c01, kappa, lambda);
+                let (l, sz) = uniaxial(*c10, *c01, kappa, lambda);
                 let n_axial = sz * l * l * area;
                 let what = format!("{law} {kind:?} λ {lambda}");
                 let rp = r.reference_points.iter().find(|p| p.name == "RP").unwrap();

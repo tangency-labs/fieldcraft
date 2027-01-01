@@ -558,7 +558,8 @@ fn hyperelastic_neo_hookean_plane_stress_and_strain() {
 
     for (kind, plane_stress) in [(ElementKind::Quad4, false), (ElementKind::Quad4, true), (ElementKind::Tri3, false), (ElementKind::Tri3, true)] {
         let mut m = build_rect(2, 2, 1.0, 1.0, kind);
-        m.add_material("Rubber", Material { elastic: Some(elastic), density: Some(1.0), hyperelastic: Some(hyper), ..Material::default() }).unwrap();
+        m.add_material("Rubber", Material { elastic: Some(elastic), density: Some(1.0), hyperelastic: Some(hyper.clone()), ..Material::default() })
+            .unwrap();
         m.add_section("sec", make_section(plane_stress, 0.5, kind, "all", "Rubber")).unwrap();
 
         let stretch = 1.25;

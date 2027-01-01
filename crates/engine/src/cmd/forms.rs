@@ -256,6 +256,35 @@ const HYPERELASTIC: Field = variants(
                 num("c30", "C30", D::Stress).help("Yeoh third-order constant.").req(),
             ],
         ),
+        variant(
+            "gent",
+            "Gent",
+            &[above_zero("limit", "Limit Jm", D::None)
+                .help("The value of I1 − 3 at which the chains are fully stretched; the stress grows without bound towards it.")
+                .req()],
+        ),
+        variant(
+            "arruda_boyce",
+            "Arruda–Boyce",
+            &[num("locking_stretch", "Locking stretch λm", D::None)
+                .help("The stretch, above 1, at which a molecular chain is fully extended.")
+                .req()],
+        ),
+        variant(
+            "marlow",
+            "Marlow (tension test)",
+            &[rows_up_to(
+                "points",
+                "Tension test",
+                &[
+                    num("strain", "Nominal strain", D::None).help("The change of length over the first length, from 0.0001 to 100.").req(),
+                    above_zero("stress", "Nominal stress", D::Stress).help("The force over the undeformed section at that strain.").req(),
+                ],
+                fieldcraft_model::Hyperelastic::MAX_POINTS,
+            )
+            .help("1 to 64 points of a pulled bar, strain rising and stress not falling. Leave out the point at zero; Young's modulus is the curve's first slope.")
+            .req()],
+        ),
     ],
 )
 .help("A large-strain rubber model (nonlinear steps), built on the isotropic constants.")
@@ -5485,5 +5514,84 @@ mod tests {
     fn image_form_types_its_size() {
         assert!(matches!(field_of("view.image.save", "size").kind, Kind::Tuple { min_len: 2, whole: true, .. }));
         assert!(matches!(field_of("view.image.save", "path").kind, Kind::Path { save: true }));
+    }
+
+    /// The rubbers of chains with a limit are made and edited by commands, keep their numbers, which have
+    /// no units, when the display changes, and one out of range makes no material.
+    #[test]
+    fn rubbers_with_a_chain_limit_are_made_and_edited_by_commands() {
+        use fieldcraft_model::Hyperelastic;
+        let mut s = Session::default();
+        let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.49});
+        let give = |s: &mut Session, command: &str, name: &str, hyper: Value| {
+            s.execute(command, &json!({"name": name, "elastic": elastic, "hyperelastic": hyper}))
+        };
+        give(&mut s, "model.material.create", "Rubber", json!({"type": "gent", "limit": 50})).unwrap();
+        give(&mut s, "model.material.create", "Chain", json!({"type": "arruda_boyce", "locking_stretch": 2.5})).unwrap();
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        assert_eq!(s.model.material("Rubber").unwrap().hyperelastic, Some(Hyperelastic::Gent { limit: 50.0 }));
+        assert_eq!(s.model.material("Chain").unwrap().hyperelastic, Some(Hyperelastic::ArrudaBoyce { locking_stretch: 2.5 }));
+        give(&mut s, "model.material.edit", "Rubber", json!({"type": "gent", "limit": 60})).unwrap();
+        assert_eq!(s.model.material("Rubber").unwrap().hyperelastic, Some(Hyperelastic::Gent { limit: 60.0 }));
+        for hyper in [
+            json!({"type": "gent", "limit": 0}),
+            json!({"type": "gent", "limit": -1}),
+            json!({"type": "gent", "limit": 1e300}),
+            json!({"type": "gent"}),
+            json!({"type": "arruda_boyce", "locking_stretch": 1}),
+            json!({"type": "arruda_boyce", "locking_stretch": "2.5 mm"}),
+        ] {
+            assert!(give(&mut s, "model.material.create", "Refused", hyper.clone()).is_err(), "{hyper}");
+            assert!(s.model.material("Refused").is_none(), "{hyper}");
+        }
+    }
+    /// A Marlow rubber takes the rows of a tension test in the display units, by create and by edit, and
+    /// rows that are no such test leave the material as it was.
+    #[test]
+    fn a_marlow_rubber_is_made_and_edited_by_the_rows_of_a_test() {
+        use fieldcraft_model::{Hyperelastic, Material};
+        let mut s = Session::default();
+        let params = |name: &str, points: Value| {
+            let elastic = json!({"type": "isotropic", "young": "1 MPa", "poisson": 0.49});
+            json!({"name": name, "elastic": elastic, "hyperelastic": {"type": "marlow", "points": points}})
+        };
+        let rows = |m: &Material| -> Vec<(f64, f64)> {
+            let Some(Hyperelastic::Marlow { points }) = &m.hyperelastic else { panic!("{m:?}") };
+            points.iter().map(|p| (p.strain, p.stress)).collect()
+        };
+        let close = |got: &[(f64, f64)], want: &[(f64, f64)]| {
+            got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g.0 - w.0).abs() < 1e-12 && (g.1 - w.1).abs() < 1e-9 * w.1)
+        };
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let first = json!([{"strain": 0.5, "stress": 0.4}, {"strain": 2, "stress": "1100 kPa"}]);
+        s.execute("model.material.create", &params("Rubber", first)).unwrap();
+        let got = rows(s.model.material("Rubber").unwrap());
+        assert!(close(&got, &[(0.5, 0.4e6), (2.0, 1.1e6)]), "{got:?}");
+
+        s.execute("model.units", &json!({"system": "m-kg-s-N-Pa"})).unwrap();
+        s.execute("model.material.edit", &params("Rubber", json!([{"strain": 1, "stress": 6e5}]))).unwrap();
+        let got = rows(s.model.material("Rubber").unwrap());
+        assert!(close(&got, &[(1.0, 6e5)]), "{got:?}");
+
+        let kept = s.model.material("Rubber").unwrap().clone();
+        for bad in [
+            json!(null),
+            json!([]),
+            json!("0.5, 4e5"),
+            json!([{"strain": 0.5}]),
+            json!([{"strain": 0, "stress": 4e5}]),
+            json!([{"strain": -0.5, "stress": 4e5}]),
+            json!([{"strain": 0.5, "stress": -4e5}]),
+            json!([{"strain": 0.5, "stress": "4 mm"}]),
+            json!([{"strain": 1, "stress": 4e5}, {"strain": 0.5, "stress": 5e5}]),
+            json!([{"strain": 0.5, "stress": 4e5}, {"strain": 1, "stress": 3e5}]),
+            json!([{"strain": 1e-4, "stress": 1e305}]),
+            json!(vec![json!({"strain": 0.5, "stress": 4e5}); 65]),
+        ] {
+            assert!(s.execute("model.material.create", &params("Refused", bad.clone())).is_err(), "{bad}");
+            assert!(s.model.material("Refused").is_none(), "{bad}");
+            assert!(s.execute("model.material.edit", &params("Rubber", bad.clone())).is_err(), "{bad}");
+            assert_eq!(s.model.material("Rubber"), Some(&kept), "{bad}");
+        }
     }
 }

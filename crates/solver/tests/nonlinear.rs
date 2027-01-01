@@ -526,17 +526,16 @@ fn nonlinear_results_are_deterministic() {
     }
 }
 
-/// The principal Cauchy stresses of a decoupled polynomial energy at principal stretches `l`:
-/// σᵢ = (λᵢ/J) ∂W/∂λᵢ by central differences of W itself (independent of the solver's
-/// stress and tangent), W = C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² + C₃₀ (Ī₁ − 3)³ + κ/2 (J − 1)².
-fn polynomial_stress(c: [f64; 4], kappa: f64, l: [f64; 3]) -> [f64; 3] {
+/// The principal Cauchy stresses of a decoupled energy at principal stretches `l`:
+/// σᵢ = (λᵢ/J) ∂W/∂λᵢ by central differences of W = W̄(Ī₁, Ī₂) + κ/2 (J − 1)² itself (independent of
+/// the solver's stress and tangent).
+fn principal_stress(energy: &dyn Fn(f64, f64) -> f64, kappa: f64, l: [f64; 3]) -> [f64; 3] {
     let w = |l: [f64; 3]| {
         let j = l[0] * l[1] * l[2];
         let b: Vec<f64> = l.iter().map(|x| x * x * j.powf(-2.0 / 3.0)).collect();
         let i1 = b[0] + b[1] + b[2];
         let i2 = b[0] * b[1] + b[1] * b[2] + b[2] * b[0];
-        let x = i1 - 3.0;
-        c[0] * x + c[1] * (i2 - 3.0) + c[2] * x * x + c[3] * x * x * x + 0.5 * kappa * (j - 1.0) * (j - 1.0)
+        energy(i1, i2) + 0.5 * kappa * (j - 1.0) * (j - 1.0)
     };
     let j = l[0] * l[1] * l[2];
     std::array::from_fn(|i| {
@@ -548,18 +547,72 @@ fn polynomial_stress(c: [f64; 4], kappa: f64, l: [f64; 3]) -> [f64; 3] {
     })
 }
 
-/// Mooney–Rivlin and Yeoh blocks in the homogeneous modes of rubber testing (L. R. G. Treloar,
+/// The isochoric energies as their authors write them: C₁₀ (Ī₁ − 3) + C₀₁ (Ī₂ − 3) + C₂₀ (Ī₁ − 3)² +
+/// C₃₀ (Ī₁ − 3)³ (Mooney–Rivlin, Yeoh), −(μ J_m/2) ln(1 − (Ī₁ − 3)/J_m) (Gent 1996), and
+/// μ₀ (½ (Ī₁ − 3) + (Ī₁² − 9)/(20λ_m²) + 11 (Ī₁³ − 27)/(1050λ_m⁴) + 19 (Ī₁⁴ − 81)/(7000λ_m⁶) +
+/// 519 (Ī₁⁵ − 243)/(673750λ_m⁸)) (Arruda & Boyce 1993), μ₀ from the elastic μ. Marlow's is the area under the straight pieces of
+/// ∂W̄/∂Ī₁ = P/(2(λ − λ⁻²)) between the points of a tension test (μ/2 at no strain), and its last value from there on.
+fn isochoric_energy(option: &Hyperelastic, mu: f64) -> Box<dyn Fn(f64, f64) -> f64> {
+    match *option {
+        Hyperelastic::Marlow { ref points } => {
+            let mut table = vec![(0.0, 0.5 * mu)];
+            table.extend(points.iter().map(|p| {
+                let l = 1.0 + p.strain;
+                (l * l + 2.0 / l - 3.0, p.stress / (2.0 * (l - l.powi(-2))))
+            }));
+            Box::new(move |i1, _| {
+                let x = i1 - 3.0;
+                let mut w = 0.0;
+                for ends in table.windows(2) {
+                    let ((x0, d0), (x1, d1)) = (ends[0], ends[1]);
+                    let to = x.min(x1);
+                    if to > x0 {
+                        w += (to - x0) * (d0 + 0.5 * (d1 - d0) * (to - x0) / (x1 - x0));
+                    }
+                }
+                let (last, d) = table[table.len() - 1];
+                w + d * (x - last).max(0.0)
+            })
+        }
+        Hyperelastic::Gent { limit } => Box::new(move |i1, _| -0.5 * mu * limit * (1.0 - (i1 - 3.0) / limit).ln()),
+        Hyperelastic::ArrudaBoyce { locking_stretch } => {
+            let s = locking_stretch.powi(-2);
+            let mu0 = mu / (1.0 + 3.0 / 5.0 * s + 99.0 / 175.0 * s * s + 513.0 / 875.0 * s.powi(3) + 42039.0 / 67375.0 * s.powi(4));
+            Box::new(move |i1, _| {
+                mu0 * (0.5 * (i1 - 3.0)
+                    + s / 20.0 * (i1.powi(2) - 9.0)
+                    + 11.0 * s.powi(2) / 1050.0 * (i1.powi(3) - 27.0)
+                    + 19.0 * s.powi(3) / 7000.0 * (i1.powi(4) - 81.0)
+                    + 519.0 * s.powi(4) / 673_750.0 * (i1.powi(5) - 243.0))
+            })
+        }
+        _ => {
+            let c = option.constants(mu);
+            Box::new(move |i1, i2| {
+                let x = i1 - 3.0;
+                c[0] * x + c[1] * (i2 - 3.0) + c[2] * x * x + c[3] * x * x * x
+            })
+        }
+    }
+}
+
+/// Mooney–Rivlin, Yeoh, Gent, Arruda–Boyce and Marlow blocks in the homogeneous modes of rubber testing (L. R. G. Treloar,
 /// *The Physics of Rubber Elasticity*, 3rd ed., Oxford 1975, ch. 10): uniaxial and equibiaxial
 /// tension and pure shear, against the closed form of the compressible decoupled energy (the
 /// free stretches found by bisection so the free faces carry no stress).
 #[test]
-fn mooney_rivlin_and_yeoh_in_the_homogeneous_modes() {
+fn hyperelastic_models_in_the_homogeneous_modes() {
     let (e, nu) = (3.0, 0.49);
     let (mu, kappa) = (e / (2.0 * (1.0 + nu)), e / (3.0 * (1.0 - 2.0 * nu)));
     let hybrid = Formulation { hybrid: true, ..Formulation::default() };
     let (c01, c20, c30) = (0.2, -0.02, 0.004);
-    for option in [Hyperelastic::MooneyRivlin { c01 }, Hyperelastic::Yeoh { c20, c30 }] {
-        let c = option.constants(mu);
+    let (gent, eight_chain) = (Hyperelastic::Gent { limit: 4.0 }, Hyperelastic::ArrudaBoyce { locking_stretch: 1.8 });
+    // One curve ends short of the stretches, where its last ratio holds; one goes past them.
+    let curve =
+        |points: &[(f64, f64)]| Hyperelastic::Marlow { points: points.iter().map(|&(strain, stress)| TensionPoint { strain, stress }).collect() };
+    let (short, long) = (curve(&[(0.2, 0.4), (0.5, 0.8)]), curve(&[(0.2, 0.4), (0.7, 0.9), (2.0, 3.5)]));
+    for option in [Hyperelastic::MooneyRivlin { c01 }, Hyperelastic::Yeoh { c20, c30 }, gent, eight_chain, short, long] {
+        let energy = isochoric_energy(&option, mu);
         for (mode, lam) in [("uniaxial", 2.0), ("equibiaxial", 1.5), ("pure shear", 2.0)] {
             // The stretches with the free one(s) l from σ_free(l) = 0.
             let stretches = |l: f64| match mode {
@@ -570,12 +623,14 @@ fn mooney_rivlin_and_yeoh_in_the_homogeneous_modes() {
             let (mut lo, mut hi) = (0.05, 1.5);
             for _ in 0..200 {
                 let mid = 0.5 * (lo + hi);
-                if polynomial_stress(c, kappa, stretches(mid))[2] > 0.0 { hi = mid } else { lo = mid }
+                if principal_stress(&energy, kappa, stretches(mid))[2] > 0.0 { hi = mid } else { lo = mid }
             }
-            let want = polynomial_stress(c, kappa, stretches(0.5 * (lo + hi)));
+            let want = principal_stress(&energy, kappa, stretches(0.5 * (lo + hi)));
             let mut g = grid([1, 1, 1], ElementKind::Hex20, |x| x);
             g.define(iso(e, nu), None, hybrid, nonlinear());
-            g.model.replace_material("Mat", Material { elastic: Some(iso(e, nu)), hyperelastic: Some(option), ..Material::default() }).unwrap();
+            g.model
+                .replace_material("Mat", Material { elastic: Some(iso(e, nu)), hyperelastic: Some(option.clone()), ..Material::default() })
+                .unwrap();
             g.symmetry("x0", Symmetry::X, |x| near(x[0], 0.0));
             g.symmetry("y0", Symmetry::Y, |x| near(x[1], 0.0));
             g.symmetry("z0", Symmetry::Z, |x| near(x[2], 0.0));

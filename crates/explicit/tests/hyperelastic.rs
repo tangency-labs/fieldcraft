@@ -114,11 +114,18 @@ fn hyperelastic_uniaxial_strain_matches_the_material_point() {
     let stretch = 1.5;
     // Dilatational wave speed √((κ + 4μ/3)/ρ) ≈ 2.0: a pull over 400 transits of the cube.
     let end = 200.0;
-    let materials = [Hyperelastic::NeoHookean {}, Hyperelastic::MooneyRivlin { c01: 0.08 }, Hyperelastic::Yeoh { c20: -0.01, c30: 0.002 }];
+    let materials = [
+        Hyperelastic::NeoHookean {},
+        Hyperelastic::MooneyRivlin { c01: 0.08 },
+        Hyperelastic::Yeoh { c20: -0.01, c30: 0.002 },
+        Hyperelastic::Gent { limit: 2.0 },
+        Hyperelastic::ArrudaBoyce { locking_stretch: 1.5 },
+        Hyperelastic::Marlow { points: [(0.2, 0.2), (0.6, 0.35), (2.0, 1.1)].map(|(strain, stress)| TensionPoint { strain, stress }).to_vec() },
+    ];
     for hyper in materials {
-        let reference = closed_form(hyper, stretch);
+        let reference = closed_form(hyper.clone(), stretch);
         for tet in [false, true] {
-            let r = solve_explicit(&block(tet, hyper, stretch, end, true), None, &Limits::default()).unwrap();
+            let r = solve_explicit(&block(tet, hyper.clone(), stretch, end, true), None, &Limits::default()).unwrap();
             assert!(r.completed);
             let s = mean_stress(&r);
             let spread = r.frames.last().unwrap().stress.iter().map(|e| (e[0] - s[0]).abs()).fold(0.0, f64::max);
@@ -140,6 +147,15 @@ fn hyperelastic_uniaxial_strain_matches_the_material_point() {
             assert!(r.energy.relative_error(r.initial_kinetic) < 0.01, "{:?}", r.energy);
         }
     }
+}
+
+/// Uniaxial strain λ = 1.5 has Ī₁ − 3 = (λ² + 2)/λ^(2/3) − 3 = 0.24: past a Gent limit of 0.1, which
+/// the run names instead of an inside-out element.
+#[test]
+fn a_gent_material_pulled_past_its_limit_says_so() {
+    let gent = Hyperelastic::Gent { limit: 0.1 };
+    let e = solve_explicit(&block(false, gent, 1.5, 20.0, true), None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("limit of its chains") && e.contains("element"), "{e}");
 }
 
 #[test]

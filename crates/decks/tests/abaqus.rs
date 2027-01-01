@@ -1141,6 +1141,13 @@ fn nonlinear_steps_and_hyperelastic_materials_are_written() {
     let line = deck.split("*HYPERELASTIC, YEOH\n").nth(1).and_then(|s| s.lines().next()).unwrap();
     let values: Vec<f64> = line.split(", ").map(|v| v.parse().unwrap()).collect();
     assert!((values[0] - c10).abs() < 1e-9 * c10 && values[1..3] == [-50.0, 2.0] && (values[3] - d1).abs() < 1e-9 * d1, "{line}");
+    // The chain models have no equal in the format.
+    let test = vec![fieldcraft_model::TensionPoint { strain: 0.5, stress: 0.4 }];
+    for h in [Hyperelastic::Gent { limit: 50.0 }, Hyperelastic::ArrudaBoyce { locking_stretch: 4.0 }, Hyperelastic::Marlow { points: test }] {
+        let name = h.name();
+        m.replace_material("Steel", Material { hyperelastic: Some(h), ..steel() }).unwrap();
+        assert!(unsupported(&m).contains(name));
+    }
     m.replace_material("Steel", Material { hyperelastic: Some(Hyperelastic::NeoHookean {}), ..steel() }).unwrap();
 
     m.add_step(step("Linear", Procedure::Static {}, &["clamp"], &["end"]), None).unwrap();
