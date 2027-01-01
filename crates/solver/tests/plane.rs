@@ -291,6 +291,23 @@ fn cantilever_tip(kind: ElementKind, formulation: Formulation, n: [usize; 2]) ->
 }
 
 #[test]
+fn first_order_quadrilaterals_that_lose_deflection_say_so() {
+    let warned = |kind, formulation, n: [usize; 2]| {
+        let mut g = grid(n, kind, |q| [10.0 * q[0], q[1]]);
+        g.define(SectionKind::PlaneStress { thickness: 1.0 }, 1000.0, 0.0, None, formulation, Procedure::Static {});
+        g.fixed("root", |q| near(q[0], 0.0));
+        g.edge_set("end", |q| near(q[0], 1.0));
+        g.load("shear", Load::Traction { set: "end".into(), vector: [0.0, -1.0, 0.0] });
+        g.solve().warnings.iter().any(|w| w.contains("make the model too stiff"))
+    };
+    assert!(warned(ElementKind::Quad4, full(), [10, 2]));
+    assert!(!warned(ElementKind::Quad4, incompatible(), [10, 2]));
+    assert!(!warned(ElementKind::Quad8, full(), [10, 2]));
+    // Fine enough for the bending: 2 % is lost.
+    assert!(!warned(ElementKind::Quad4, full(), [80, 8]));
+}
+
+#[test]
 fn cantilever_in_plane_stress() {
     let (l, h, young, p) = (10.0f64, 1.0f64, 1000.0, 1.0);
     let exact = p * l.powi(3) / (3.0 * young * h.powi(3) / 12.0) + p * l / (5.0 / 6.0 * young / 2.0 * h);

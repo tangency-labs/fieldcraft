@@ -1363,3 +1363,62 @@ fn structural_models_that_cannot_be_solved_are_errors() {
     let err = solve_static(&b.model, None, &Limits::default()).unwrap_err();
     assert!(err.to_string().contains("rotations"), "{err}");
 }
+
+/// A strip 10 long, 1 high and 3 thick in quad4 shells, clamped at one end: what the warning names, if it speaks.
+fn strip(n: [usize; 2], procedure: Procedure, push: [f64; 3]) -> Build {
+    let mut b = Build::new(Elastic::Isotropic { young: 1000.0, poisson: 0.0 }, 1.0, procedure);
+    let web = b.surface(n, ElementKind::Quad4, 1, |r, s| [10.0 * r, s, 0.0]);
+    b.section("web", web, SectionKind::Shell { thickness: 3.0, offset: 0.0, points: 5 });
+    b.hold("root", [Some(0.0); 6], |x| x[0] == 0.0);
+    let end = b.nodes_where(|x| x[0] == 10.0);
+    b.force("push", end, push);
+    b
+}
+
+fn shells_named(warnings: &[String]) -> Option<f64> {
+    let named = warnings.iter().find(|w| w.starts_with("the quad4 shell elements make the model too stiff"))?;
+    Some(named.split("at least ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap())
+}
+
+/// A web bent in its own plane by quad4 shells longer than high: the bilinear membrane shears where it should
+/// bend. The warning bounds what is lost against beam theory (ν = 0: P L³ / 3 E I + P L / κ G A), and is silent
+/// where nothing is lost: pulled, bent across, or finely meshed.
+#[test]
+fn quad4_shells_that_cannot_bend_in_their_plane_say_how_much() {
+    let (e, l, area, inertia) = (1000.0, 10.0, 3.0, 3.0 / 12.0);
+    let right = l * l * l / (3.0 * e * inertia) + l / (5.0 / 6.0 * 500.0 * area);
+    for n in [[5, 1], [10, 2], [10, 4]] {
+        let b = strip(n, Procedure::Static {}, [0.0, 1.0, 0.0]);
+        let r = b.solve();
+        let end = b.nodes_where(|x| x[0] == 10.0);
+        let moved = end.iter().map(|k| r.displacement[at(&r, *k)][1]).sum::<f64>() / end.len() as f64;
+        let (named, lost) = (shells_named(&r.warnings).unwrap(), 100.0 * (right / moved - 1.0));
+        eprintln!("quad4 shells {n:?}: at least {named} % named, {lost:.1} % lost");
+        assert!(named < 1.01 * lost + 0.5 && named > 0.75 * lost, "{n:?}: {named} against {lost}");
+    }
+    for (n, push) in [([5, 1], [1.0, 0.0, 0.0]), ([5, 1], [0.0, 0.0, 1.0]), ([80, 8], [0.0, 1.0, 0.0])] {
+        assert_eq!(shells_named(&strip(n, Procedure::Static {}, push).solve().warnings), None, "{n:?} {push:?}");
+    }
+}
+
+/// The same web in its lowest frequency and its lowest buckling load, against a mesh fine enough for both.
+#[test]
+fn quad4_shells_that_raise_a_frequency_or_a_buckling_load_say_how_much() {
+    let frequency = |n| {
+        let b = strip(n, Procedure::Frequency { modes: 1, min_hz: None, max_hz: None }, [0.0, 1.0, 0.0]);
+        let r = solve_frequency(&b.model, None, &FrequencyOptions { mass: MassKind::Consistent, ..FrequencyOptions::default() }, &Limits::default())
+            .unwrap();
+        (r.modes[0].frequency, shells_named(&r.warnings))
+    };
+    let load = |n| {
+        let b = strip(n, Procedure::Buckle { modes: 1, shift: None }, [-1.0, 0.0, 0.0]);
+        let r = solve_buckle(&b.model, None, &Limits::default()).unwrap();
+        (r.modes[0].eigenvalue, shells_named(&r.warnings))
+    };
+    for (what, coarse, fine) in [("frequency", frequency([10, 2]), frequency([80, 8])), ("load factor", load([10, 2]), load([80, 8]))] {
+        let (named, really) = (coarse.1.unwrap(), 100.0 * (coarse.0 / fine.0 - 1.0));
+        eprintln!("quad4 shells, {what}: at least {named} % named, {really:.1} % too high");
+        assert!(named < really + 0.5 && named > 0.75 * really, "{what}: {named} against {really}");
+        assert_eq!(fine.1, None, "{what}");
+    }
+}
