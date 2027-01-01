@@ -513,6 +513,60 @@ impl Shell {
         Ok(rotate_matrix(&k, &self.axes))
     }
 
+    /// Twice the strain energy a quadrilateral would give up at the displacements `u` (global, six to a node)
+    /// if its membrane could also bend in its own plane: the four modes u, v = 1 − r², 1 − s² of E. L. Wilson,
+    /// R. L. Taylor, W. P. Doherty, J. Ghaboussi, *Incompatible displacement models*, 1973, with the element's
+    /// centre Jacobian for their gradients (R. L. Taylor, P. J. Beresford, E. L. Wilson, *A non-conforming element
+    /// for stress analysis*, Int. J. Numer. Meth. Eng. 10:1211–1219, 1976). With the force N of the element and the
+    /// modes' gradients G it is (∫ Gᵀ N)ᵀ (∫ Gᵀ A G)⁻¹ (∫ Gᵀ N). The bilinear membrane pays for such bending with
+    /// shear. Zero for a triangle.
+    pub fn released_membrane_energy(&self, u: &[f64]) -> Result<f64> {
+        if self.kind == ElementKind::Tri3 {
+            return Ok(0.0);
+        }
+        if u.len() != self.size() {
+            return Err(Error::Invalid(format!("{} values for a shell element with {} degrees of freedom", u.len(), self.size())));
+        }
+        let local = rotate_to_local(u, &self.axes);
+        let abd = self.section.abd();
+        let (tying, centre) = (self.tying()?, self.map(0.0, 0.0)?);
+        // ∫ Gᵀ A G beside ∫ Gᵀ N.
+        let mut system = [[0.0; 5]; 4];
+        for p in self.rule().points() {
+            let (r, s) = (p.xi[0], p.xi[1]);
+            let (b, m) = self.operator(&tying, r, s)?;
+            let strain: [f64; 6] = std::array::from_fn(|a| b[a].iter().zip(&local).map(|(x, y)| x * y).sum());
+            let force: [f64; 3] = std::array::from_fn(|a| (0..6).map(|c| abd[a][c] * strain[c]).sum());
+            let [gr, gs] = [[-2.0 * r, 0.0], [0.0, -2.0 * s]].map(|d| {
+                let scale = centre.det / m.det;
+                [0, 1].map(|a| scale * (centre.inv[a][0] * d[0] + centre.inv[a][1] * d[1]))
+            });
+            let modes = [[gr[0], 0.0, gr[1]], [0.0, gr[1], gr[0]], [gs[0], 0.0, gs[1]], [0.0, gs[1], gs[0]]];
+            let w = m.det * p.weight;
+            for (row, g) in system.iter_mut().zip(&modes) {
+                let ag: [f64; 3] = std::array::from_fn(|c| (0..3).map(|a| g[a] * abd[a][c]).sum());
+                for (k, h) in row.iter_mut().zip(&modes) {
+                    *k += w * ag.iter().zip(h).map(|(a, b)| a * b).sum::<f64>();
+                }
+                row[4] += w * g.iter().zip(&force).map(|(a, b)| a * b).sum::<f64>();
+            }
+        }
+        // Symmetric and positive definite: eliminated without exchanges, each pivot giving its share.
+        let mut released = 0.0;
+        for i in 0..4 {
+            let pivot = system[i];
+            if !(pivot[i] > 0.0 && pivot[i].is_finite()) {
+                return Ok(0.0);
+            }
+            released += pivot[4] * pivot[4] / pivot[i];
+            for row in system.iter_mut().skip(i + 1) {
+                let f = row[i] / pivot[i];
+                row.iter_mut().zip(&pivot).for_each(|(a, b)| *a -= f * b);
+            }
+        }
+        Ok(released)
+    }
+
     /// The initial-stress (geometric) stiffness in global axes, 6n × 6n, for the membrane
     /// forces of a preload given per node as [`ShellStress::forces`] reports them (N_x, N_y,
     /// N_xy first, in the element's axes):

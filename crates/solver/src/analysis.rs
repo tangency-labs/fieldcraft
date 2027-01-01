@@ -11,7 +11,8 @@
 //! - prescribed motion, no loads: u is itself a trial displacement, so the reactions do at most
 //!   (U − R) / U of the work.
 //!
-//! With both at once only the sign is known.
+//! With both at once only the sign is known. The additional freedom is that of incompatible modes: in solids and
+//! 2D elements those the user can turn on, in quad4 shells the same four in the plane of the membrane.
 //!
 //! The lowest natural mode φ that is not rigid bounds its own frequency the same way: by Rayleigh's
 //! principle (Bathe, §2.6) the additional freedom gives at most ω² (U − R) / U, U and R now those
@@ -527,55 +528,132 @@ pub(crate) fn strain_work(k: &Csr, u: &[f64]) -> Option<f64> {
     (work > ROUND_OFF * terms).then_some(work)
 }
 
-/// The warning about fully integrated hex8 and quad4 elements that make the model too stiff in
-/// bending or near incompressibility: the bound of the module documentation with the incompatible
-/// modes as the additional freedom, whose energy at u is lower by R = ½ Σ uᵀ Kᵤₐ Kₐₐ⁻¹ Kₐᵤ u.
-fn parasitic_stiffness(mesh: &Mesh, k: &Csr, u: &[f64], driven: Driven) -> Result<Option<String>> {
-    let Some(energy) = strain_work(k, u) else { return Ok(None) };
-    let released = released_energy(mesh, u)?;
-    let extra = released / (energy - released);
-    if !(released < energy && extra > TOO_STIFF) {
-        return Ok(None);
-    }
-    Ok(Some(parasitic_warning(&driven.consequence("incompatible modes", extra))))
+/// The first-order elements that parasitic shear makes too stiff, each with what would free them.
+#[derive(Debug, Clone, Copy)]
+enum Suspects {
+    /// Fully integrated hex8 and quad4, which have incompatible modes.
+    Solids,
+    /// quad4 shells, whose membrane has none: nothing to turn on.
+    Shells,
 }
 
-/// The same warning of a frequency step, from its lowest mode that is not rigid: `omega2` is its
+impl Suspects {
+    const ALL: [Suspects; 2] = [Suspects::Solids, Suspects::Shells];
+
+    /// How the warning begins, for whoever says it of a later analysis on the same step.
+    fn opening(self) -> &'static str {
+        match self {
+            Suspects::Solids => "the first-order elements (hex8 or quad4) with full integration",
+            Suspects::Shells => "the quad4 shell elements",
+        }
+    }
+
+    fn better(self) -> &'static str {
+        match self {
+            Suspects::Solids => "incompatible modes",
+            Suspects::Shells => "shells free to bend in their own plane",
+        }
+    }
+
+    fn warning(self, consequence: &str) -> String {
+        match self {
+            Suspects::Solids => format!(
+                "{} make the model too stiff, mostly where it bends or the material is nearly incompressible: {consequence}. Turn on incompatible modes in the section's formulation, or mesh with second-order elements; for rubber and the like turn on hybrid",
+                self.opening()
+            ),
+            Suspects::Shells => format!(
+                "{} make the model too stiff where they bend in their own plane, as the wall of a pipe or the web of a beam does: {consequence}. Use more and squarer ones there: about as long as they are wide, and several across what bends",
+                self.opening()
+            ),
+        }
+    }
+
+    /// 2 R: twice the energy they would give up at `u`.
+    fn released(self, mesh: &Mesh, u: &[f64]) -> Result<f64> {
+        match self {
+            Suspects::Solids => released_energy(mesh, u),
+            Suspects::Shells => released_by_shells(mesh, u),
+        }
+    }
+}
+
+/// The warnings about first-order elements that make the model too stiff in bending or near incompressibility:
+/// the bound of the module documentation with the incompatible modes as the additional freedom, whose energy at
+/// u is lower by R = ½ Σ uᵀ Kᵤₐ Kₐₐ⁻¹ Kₐᵤ u, for each kind of suspect by itself.
+fn parasitic_stiffness(mesh: &Mesh, k: &Csr, u: &[f64], driven: Driven) -> Result<Vec<String>> {
+    let Some(energy) = strain_work(k, u) else { return Ok(Vec::new()) };
+    let mut said = Vec::new();
+    for suspects in Suspects::ALL {
+        let released = suspects.released(mesh, u)?;
+        let extra = released / (energy - released);
+        if released < energy && extra > TOO_STIFF {
+            said.push(suspects.warning(&driven.consequence(suspects.better(), extra)));
+        }
+    }
+    Ok(said)
+}
+
+/// The same warnings of a frequency step, from its lowest mode that is not rigid: `omega2` is its
 /// eigenvalue and `phi` its shape, normalised to φᵀ M φ = 1.
-fn parasitic_frequency(mesh: &Mesh, mode: usize, omega2: f64, phi: &[f64]) -> Result<Option<String>> {
-    let released = released_energy(mesh, phi)?;
-    let extra = (omega2 / (omega2 - released)).sqrt() - 1.0;
-    if !(released < omega2 && extra > TOO_STIFF) {
-        return Ok(None);
+fn parasitic_frequency(mesh: &Mesh, mode: usize, omega2: f64, phi: &[f64]) -> Result<Vec<String>> {
+    let mut said = Vec::new();
+    for suspects in Suspects::ALL {
+        let released = suspects.released(mesh, phi)?;
+        let extra = (omega2 / (omega2 - released)).sqrt() - 1.0;
+        if released < omega2 && extra > TOO_STIFF {
+            said.push(suspects.warning(&format!(
+                "the frequency of mode {mode} is at least {:.0} % higher than with {} on the same mesh, and those of other modes that bend these elements can be too high as well",
+                100.0 * extra,
+                suspects.better()
+            )));
+        }
     }
-    Ok(Some(parasitic_warning(&format!(
-        "the frequency of mode {mode} is at least {:.0} % higher than with incompatible modes on the same mesh, and those of other modes that bend these elements can be too high as well",
-        100.0 * extra
-    ))))
+    Ok(said)
 }
 
-/// The same warning of a buckling step, from its lowest load factor's shape `phi`: `reduced` holds it on
-/// the free unknowns, whose stiffness is `k`.
-pub(crate) fn parasitic_buckling(mesh: &Mesh, k: &Csr, reduced: &[f64], phi: &[f64]) -> Result<Option<String>> {
-    let Some(energy) = strain_work(k, reduced) else { return Ok(None) };
-    let released = released_energy(mesh, phi)?;
-    let extra = released / (energy - released);
-    if !(released < energy && extra > TOO_STIFF) {
-        return Ok(None);
+/// The same warnings of a buckling step, from its lowest load factor's shape `phi`: `reduced` holds it on
+/// the free unknowns, whose stiffness is `k`. They join `warnings`, in the place of the preload's with the same
+/// advice, which is given once.
+pub(crate) fn parasitic_buckling(mesh: &Mesh, k: &Csr, reduced: &[f64], phi: &[f64], warnings: &mut Vec<String>) -> Result<()> {
+    let Some(energy) = strain_work(k, reduced) else { return Ok(()) };
+    for suspects in Suspects::ALL {
+        let released = suspects.released(mesh, phi)?;
+        let extra = released / (energy - released);
+        if released < energy && extra > TOO_STIFF {
+            warnings.retain(|w| !w.starts_with(suspects.opening()));
+            warnings.push(suspects.warning(&format!(
+                "the lowest buckling load factor is at least {:.0} % higher than {} would give on the same mesh under the same stress, which is not on the safe side",
+                100.0 * extra,
+                suspects.better()
+            )));
+        }
     }
-    Ok(Some(parasitic_warning(&format!(
-        "the lowest buckling load factor is at least {:.0} % higher than incompatible modes would give on the same mesh under the same stress, which is not on the safe side",
-        100.0 * extra
-    ))))
+    Ok(())
 }
 
-/// How the warning begins, for whoever says it of a later analysis on the same step.
-pub(crate) const PARASITIC: &str = "the first-order elements (hex8 or quad4)";
-
-fn parasitic_warning(consequence: &str) -> String {
-    format!(
-        "{PARASITIC} with full integration make the model too stiff, mostly where it bends or the material is nearly incompressible: {consequence}. Turn on incompatible modes in the section's formulation, or mesh with second-order elements; for rubber and the like turn on hybrid"
-    )
+/// [`Suspects::released`] of the quad4 shells.
+fn released_by_shells(mesh: &Mesh, u: &[f64]) -> Result<f64> {
+    let kinds = mesh.structural_kinds();
+    let mut released = 0.0;
+    for round in parallel::blocks(mesh.structural.len(), ROUND) {
+        fieldcraft_model::progress::check()?;
+        let round = mesh.structural.get(round).unwrap_or_default();
+        let parts = parallel::map_grained(round.len(), GRAIN, |i| -> Result<f64> {
+            let Some(e) = round.get(i) else { return Err(Error::Internal("element index".into())) };
+            if e.kind != ElementKind::Quad4 {
+                return Ok(0.0);
+            }
+            let StructuralKernel::Shell(shell) = e.kernel()? else { return Ok(0.0) };
+            let dofs = mesh.layout.element_dofs(&e.nodes, kinds).ok_or_else(|| Error::Internal(format!("element {} degrees of freedom", e.label)))?;
+            let own: Vec<f64> = dofs.iter().map(|d| u.get(*d).copied().unwrap_or(0.0)).collect();
+            let ue = kind_spread(&own, e.nodes.len(), DofSet::STRUCTURAL, kinds);
+            shell.released_membrane_energy(&ue).map_err(|err| Error::element(e.label, err))
+        });
+        for part in parts {
+            released += part?;
+        }
+    }
+    Ok(released)
 }
 
 /// 2 R: twice the energy the fully integrated hex8 and quad4 elements would give up at `u` with

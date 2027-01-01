@@ -85,6 +85,11 @@ long and four through it, a cantilever keeps about 70 % of its deflection. Turn 
 `incompatible_modes`, or use `hex20` or `quad8`. In a nearly incompressible material (rubber,
 seals) they are too stiff in every deformation that would change their volume: turn on `hybrid`.
 
+`quad4` shells have the same fault in their own plane only, as the wall of a pipe, the web of a beam
+or a thin panel on edge bends: a pipe meshed with pieces about as long as its diameter
+moves some 14 % too little, and with pieces twice as long 40 %. Shells have no incompatible modes to turn on, so use
+more and squarer elements there. Bending out of their plane is right at any length.
+
 A linear static step warns when a lower bound on the error, found from the solution's own energy, is
 over 5 %. The bound is on the lost deflection under loads (their average, each by its size) and on the excess
 reactions under prescribed motion; with both, the warning gives no number. A frequency step warns when a lower bound on the error
