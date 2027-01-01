@@ -29,6 +29,9 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 
 Before a solve, `model.mass` gives the mass, centre and inertia of the model from its mesh, sections
 and densities: [Mass properties](structural/mass.md).
+
+`solve.guided_waves` takes a layup and no step: the dispersion curves of the waves a plate, a pipe or a rod guides,
+by semi-analytical finite elements ([Guided waves](structural/guided-waves.md)).
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),

@@ -712,6 +712,23 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ),
     ("results.far_field", &[("/points/*/frequency", Dim::Hertz), ("/points/*/power", Dim::Power), ("/points/*/pattern/*/cross_section", Dim::Area)]),
     (
+        "solve.guided_waves",
+        &[
+            ("/thickness", Dim::Length),
+            ("/max_wavenumber", Dim::InverseLength),
+            ("/branches/*/cutoff", Dim::Hertz),
+            ("/branches/*/points/*/wavenumber", Dim::InverseLength),
+            ("/branches/*/points/*/frequency", Dim::Hertz),
+            ("/branches/*/points/*/phase_velocity", Dim::Velocity),
+            ("/branches/*/points/*/group_velocity", Dim::Velocity),
+            ("/at_frequency/*/wavenumber", Dim::InverseLength),
+            ("/at_frequency/*/wavelength", Dim::Length),
+            ("/at_frequency/*/frequency", Dim::Hertz),
+            ("/at_frequency/*/phase_velocity", Dim::Velocity),
+            ("/at_frequency/*/group_velocity", Dim::Velocity),
+        ],
+    ),
+    (
         "solve.magnetostatic",
         &[
             ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),
