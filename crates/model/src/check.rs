@@ -425,6 +425,46 @@ impl Model {
         [goes_on, stands]
     }
 
+    /// The beam elements that run along shells on both sides of them, lowest label first: ribs whose axis the shared
+    /// nodes put into the shells' middle surface. Along a shell's edge, or where shells meet at an angle, a beam is
+    /// as likely drawn where it is meant. Elements for which `planar` holds are not shells.
+    fn ribs_in_the_middle_surface(&self, planar: impl Fn(u32) -> bool) -> Vec<u32> {
+        let pair = |a: u32, b: u32| (a.min(b), a.max(b));
+        let mut ribs: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
+        for (l, e) in self.elements.iter().filter(|(l, e)| matches!(e.kind, ElementKind::Beam2 | ElementKind::Beam3) && !planar(**l)) {
+            if let [a, b, ..] = e.nodes[..] {
+                ribs.entry(pair(a, b)).or_default().push(*l);
+            }
+        }
+        if ribs.is_empty() {
+            return Vec::new();
+        }
+        let minus = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let mut beside: BTreeMap<(u32, u32), Vec<[f64; 3]>> = BTreeMap::new();
+        for (_, e) in self.elements.iter().filter(|(l, e)| e.kind.dimension() == 2 && !planar(**l)) {
+            let corners = e.nodes.get(..e.kind.corner_count()).unwrap_or_default();
+            let edges = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| pair(*a, *b));
+            let edges: Vec<(u32, u32)> = edges.filter(|edge| ribs.contains_key(edge)).collect();
+            if edges.is_empty() {
+                continue;
+            }
+            let xyz: Option<Vec<[f64; 3]>> = corners.iter().map(|n| Some(self.node(*n)?.xyz)).collect();
+            let normal = match xyz.as_deref() {
+                Some([a, b, c]) => unit(cross(minus(*b, *a), minus(*c, *a))),
+                Some([a, b, c, d]) => unit(cross(minus(*c, *a), minus(*d, *b))),
+                _ => None,
+            };
+            for edge in edges {
+                beside.entry(edge).or_default().extend(normal);
+            }
+        }
+        let near = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>().abs() > std::f64::consts::FRAC_1_SQRT_2;
+        let smooth = |n: &Vec<[f64; 3]>| matches!(&n[..], [a, b] if near(a, b));
+        let mut out: Vec<u32> = ribs.into_iter().filter(|(edge, _)| beside.get(edge).is_some_and(smooth)).flat_map(|(_, l)| l).collect();
+        out.sort_unstable();
+        out
+    }
+
     /// The nodes where a beam stands on shells by that node alone: nothing but a drilling penalty holds its twist there,
     /// so a solve that twists it turns the joint far too easily. Empty while a set does not resolve.
     pub fn beams_standing_on_one_shell_node(&self) -> Vec<u32> {
@@ -862,6 +902,18 @@ impl Model {
                 "mesh",
                 format!(
                     "beams meet the shells at a single node in {count} place(s) (node {first}{}): a shell node holds almost no moment about the shell's normal, so there the joint turns far too easily when the beam bends in the shell's plane, and more so on a finer mesh; join the beam to the shell's edge or to a patch of its nodes with a coupling",
+                    if count > 1 { " first" } else { "" }
+                ),
+            );
+        }
+
+        let ribs = self.ribs_in_the_middle_surface(|l| resolved.planar.contains_key(&l));
+        if let Some(first) = ribs.first() {
+            let count = ribs.len();
+            d.warning(
+                "mesh",
+                format!(
+                    "{count} beam element(s) (element {first}{}) run along shells on both sides of them, and share their nodes: their axis lies in the shells' middle surface. That is right for a rib that stands out equally on both sides. A rib on one side stands off it and stiffens the plate several times more than is computed here: draw it in shells",
                     if count > 1 { " first" } else { "" }
                 ),
             );

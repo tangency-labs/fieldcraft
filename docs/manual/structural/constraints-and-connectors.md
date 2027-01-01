@@ -127,6 +127,12 @@ is affected: a static step does, when it twists the beam there by more than a tw
 moment. Where shells meet at an angle they hold each other. Couple the beam's end to the
 shells' edge, or to a patch of their nodes, instead: kinematically, rotations too.
 
+A beam that runs along shells and shares their nodes has its axis in the shells' middle surface. That is
+right for a rib that stands out equally on both sides. A rib on one side stands off the plate, and its
+distance often carries most of the stiffness: without it the plate bends several times too far. The model
+check says where beams run along shells on both sides of them; along a shell's edge, or where shells
+meet at an angle, it does not. Draw such a rib in shells.
+
 In geometrically nonlinear steps (`nonlinear_geometry: true`), kinematic couplings enforce the
 finite-rotation rigid link on SO(3) (Simo & Vu-Quoc 1986; Crisfield 1997, ch. 16; Belytschko et al.
 2014, §6):

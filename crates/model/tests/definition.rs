@@ -1279,6 +1279,44 @@ fn a_beam_on_one_shell_node_is_warned_about() {
     }
 }
 
+/// A beam on the line two flat shells share is a rib in their middle surface, and said once for the model. On their
+/// outer edge, in a corner of shells, on nodes of its own or across a shell it is not.
+#[test]
+fn a_rib_without_its_offset_is_warned_about() {
+    let build = |kind: ElementKind, beams: &[&[u32]], corner: bool| {
+        let mut m = Model::default();
+        // Three rows of nodes, the middle one shared, and the middles of their edges.
+        for (row, y) in [0.0, 1.0, 2.0].into_iter().enumerate() {
+            for (k, x) in [0.0, 1.0, 0.5].into_iter().enumerate() {
+                let z = if corner && row == 2 { 1.0 } else { 0.0 };
+                m.set_node((3 * row + k + 1) as u32, [x, if z > 0.0 { 1.0 } else { y }, z]).unwrap();
+            }
+        }
+        for (label, x, y) in [(10, 0.0, 0.5), (11, 1.0, 0.5), (12, 0.0, 1.5), (13, 1.0, 1.5)] {
+            m.set_node(label, [x, y, 0.0]).unwrap();
+        }
+        let (lower, upper) = match kind {
+            ElementKind::Quad8 => (vec![1, 2, 5, 4, 3, 11, 6, 10], vec![4, 5, 8, 7, 6, 13, 9, 12]),
+            _ => (vec![1, 2, 5, 4], vec![4, 5, 8, 7]),
+        };
+        m.set_element(1, kind, lower).unwrap();
+        m.set_element(2, kind, upper).unwrap();
+        for (i, n) in beams.iter().enumerate() {
+            m.set_element(20 + i as u32, if n.len() == 3 { ElementKind::Beam3 } else { ElementKind::Beam2 }, n.to_vec()).unwrap();
+        }
+        m
+    };
+    let warned = |m: &Model| m.check().iter().map(ToString::to_string).find(|t| t.contains("in the shells' middle surface"));
+    let text = warned(&build(ElementKind::Quad4, &[&[4, 5]], false)).unwrap();
+    assert!(text.contains("1 beam element(s) (element 20) run along shells"), "{text}");
+    let text = warned(&build(ElementKind::Quad8, &[&[5, 4, 6], &[4, 5, 6]], false)).unwrap();
+    assert!(text.contains("2 beam element(s) (element 20 first)"), "{text}");
+    for beam in [[1, 2], [7, 8], [1, 5], [3, 6]] {
+        assert_eq!(warned(&build(ElementKind::Quad4, &[&beam], false)), None, "{beam:?}");
+    }
+    assert_eq!(warned(&build(ElementKind::Quad4, &[&[4, 5]], true)), None);
+}
+
 /// A set of mesh labels whose mesh a remesh replaced is stale: the check refuses it while a
 /// definition uses it (its labels may name other elements now), warns otherwise, and defining it
 /// again clears it (#1599).
