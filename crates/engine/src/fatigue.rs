@@ -58,12 +58,15 @@ pub struct Evaluation {
     pub constant: bool,
     /// Whether some material in use has an endurance limit (the safety factor is defined).
     pub endurance: bool,
-    /// The history is counted once: its damage is of one pass, and there is no life (a block
-    /// that repeats is what a life counts).
+    /// The loading happens once (a history counted once, or a table of counted cycles that does
+    /// not repeat): its damage is of one pass, and there is no life (a block that repeats is what
+    /// a life counts).
     pub once: bool,
     /// Every material in use has an ultimate strength, so the peak stress was checked against it
     /// everywhere; otherwise (some or none) the warnings say where no static check was made.
     pub static_check: bool,
+    /// Where the assessment states a rule below the knee: each material in use and its knee.
+    pub knees: Vec<(String, method::Knee)>,
     /// What the user should know about where the method may not apply.
     pub warnings: Vec<String>,
 }
@@ -106,6 +109,10 @@ pub fn cycles(loading: &Loading) -> Vec<Cycle> {
     match loading {
         Loading::History { factors, counting: Counting::Repeated } => method::rainflow_repeated(factors),
         Loading::History { factors, counting: Counting::Once } => method::rainflow(factors),
+        // Counted already: rows alike are added up, and nothing is counted again.
+        Loading::Counted { cycles, .. } => {
+            method::combine(cycles.iter().map(|c| Cycle { range: c.max - c.min, mean: 0.5 * (c.max + c.min), count: c.count }).collect())
+        }
         _ => {
             let (max, min) = loading.constant().unwrap_or((0.0, 0.0));
             method::combine(vec![Cycle { range: max - min, mean: 0.5 * (max + min), count: 1.0 }])
@@ -165,10 +172,15 @@ pub fn evaluate(model: &Model, r: &StepResult, only: Option<&[usize]>) -> Result
     evaluate_within(model, r, only, MAX_WORK)
 }
 
+/// [`evaluate`] with the assessment `a` in place of the step's own (which stays as it is).
+pub fn evaluate_as(model: &Model, a: &FatigueAssessment, r: &StepResult, only: Option<&[usize]>) -> Result<Evaluation> {
+    evaluate_of(model, a, r, only, MAX_WORK)
+}
+
 /// What decides which fatigue fields a result offers ([`availability`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Availability {
-    /// The history is counted once: there is no life field.
+    /// The loading happens once ([`Evaluation::once`]): there is no life field.
     pub once: bool,
     /// Some material in use has an endurance limit: there is a safety factor field.
     pub endurance: bool,
@@ -193,18 +205,23 @@ fn section_materials(model: &Model) -> Result<BTreeSet<&str>> {
     Ok(used)
 }
 
-/// Each material in `used` with its S-N data and strengths, refused where `mean_stress` needs a
-/// strength it lacks.
-fn material_data<'a>(model: &'a Model, used: &BTreeSet<&'a str>, mean_stress: fieldcraft_model::MeanStress) -> Result<BTreeMap<&'a str, Properties>> {
+/// Each material in `used` with its S-N data (read below the knee as `a` says) and strengths,
+/// refused where the mean stress correction needs a strength it lacks or the rule does not fit it.
+fn material_data<'a>(model: &'a Model, used: &BTreeSet<&'a str>, a: &FatigueAssessment) -> Result<BTreeMap<&'a str, Properties>> {
     let data: BTreeMap<&str, Properties> = used
         .iter()
         .filter_map(|name| {
             let m = model.material(name)?;
-            Some((*name, Properties { fatigue: m.fatigue.clone()?, strength: m.strength }))
+            let fatigue = m.fatigue.as_ref()?;
+            let read = match &a.below_knee {
+                Some(rule) => Properties::with_rule(fatigue, m.strength, rule).map_err(|e| EngineError::Params(format!("material `{name}`: {e}"))),
+                None => Ok(Properties { fatigue: fatigue.clone(), strength: m.strength, knee: None }),
+            };
+            Some(read.map(|p| (*name, p)))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     for (name, f) in &data {
-        method::check(f, mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e}: give it with model.material.strength")))?;
+        method::check(f, a.mean_stress).map_err(|e| EngineError::Params(format!("material `{name}`: {e}: give it with model.material.strength")))?;
     }
     Ok(data)
 }
@@ -222,16 +239,19 @@ pub fn availability(model: &Model, r: &StepResult) -> Result<Availability> {
     if used.is_empty() {
         return Err(EngineError::Params(NO_DATA.into()));
     }
-    let data = material_data(model, &used, a.mean_stress)?;
+    let data = material_data(model, &used, a)?;
     let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
-    Ok(Availability { once: matches!(a.loading, Loading::History { counting: Counting::Once, .. }), endurance })
+    Ok(Availability { once: !a.loading.repeats(), endurance })
 }
 
 const NO_DATA: &str = "no section's material has fatigue data: give the material an S-N curve with model.material.fatigue";
 
 /// [`evaluate`] with its work limit given (the tests lower it).
 pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usize]>, limit: usize) -> Result<Evaluation> {
-    let a = assessment(model, r.step())?;
+    evaluate_of(model, assessment(model, r.step())?, r, only, limit)
+}
+
+fn evaluate_of(model: &Model, a: &FatigueAssessment, r: &StepResult, only: Option<&[usize]>, limit: usize) -> Result<Evaluation> {
     let s = linear_static(r)?;
     if s.stress.len() != s.nodes.len() {
         return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", s.step)));
@@ -242,7 +262,11 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
         return Err(EngineError::Params(NO_DATA.into()));
     }
     // Each material's S-N data with its own strengths (`strength`).
-    let data = material_data(model, &used, a.mean_stress)?;
+    let data = material_data(model, &used, a)?;
+    let knees: Vec<(String, method::Knee)> = data.iter().filter_map(|(name, f)| Some((name.to_string(), f.knee?))).collect();
+    if knees.iter().any(|(_, k)| k.below.is_some()) {
+        warnings.push("the assessment has damage below the knee of the S-N curve, so there is no safety factor against an endurance limit".into());
+    }
     for (name, f) in &data {
         if f.ultimate().is_none() {
             warnings.push(format!(
@@ -264,7 +288,7 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
     let work = wanted.iter().fold(0usize, |w, i| w.saturating_add(per_node(*i)));
     if work > limit {
         return Err(EngineError::Params(format!(
-            "{} nodes with {} distinct cycles at each of their materials is {work} evaluations, more than {limit}: shorten the history or assess fewer nodes",
+            "{} nodes with {} distinct cycles at each of their materials is {work} evaluations, more than {limit}: shorten the history or the table of cycles, or assess fewer nodes",
             wanted.len(),
             cycles.len()
         )));
@@ -324,12 +348,12 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
         *slot = worst;
     }
     let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
-    let once = matches!(a.loading, Loading::History { counting: Counting::Once, .. });
-    Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, warnings })
+    let once = !a.loading.repeats();
+    Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, knees, warnings })
 }
 
-/// Why a history counted once has no life field.
-pub const ONCE_HAS_NO_LIFE: &str = "a history counted once has damage (fatigue_damage) but no life: its ranges left at the end are counted as half cycles, so 1/damage is not a number of repeats of the history; use counting `repeated` for a life in blocks";
+/// Why a loading that happens once has no life field.
+pub const ONCE_HAS_NO_LIFE: &str = "a history counted once has damage (fatigue_damage) but no life: its ranges left at the end are counted as half cycles, so 1/damage is not a number of repeats of the history; use counting `repeated` for a life in blocks (a table of counted cycles: `repeats` true, when it is a block that repeats)";
 
 /// Which fatigue field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,7 +394,7 @@ impl Fields {
         match quantity {
             Quantity::LogLife if self.once => Err(EngineError::Params(ONCE_HAS_NO_LIFE.into())),
             Quantity::SafetyFactor if !self.endurance => {
-                Err(EngineError::Params("the safety factor needs an endurance limit: no material in use gives one (model.material.fatigue)".into()))
+                Err(EngineError::Params("the safety factor needs an endurance limit: no material in use gives one (model.material.fatigue), or the assessment has damage below it (`below_knee`)".into()))
             }
             Quantity::LogLife => Ok(&self.log_life),
             Quantity::Damage => Ok(&self.damage),
@@ -438,6 +462,7 @@ impl Session {
         let (Ok(a), Ok(s)) = (assessment(&self.model, step), linear_static(r)) else { return false };
         let points = match &a.loading {
             Loading::History { factors, .. } => factors.len().max(1),
+            Loading::Counted { cycles, .. } => cycles.len().max(1),
             _ => 1,
         };
         s.nodes.len().saturating_mul(points) > LONG_WORK && self.kept_fatigue(r).is_none()

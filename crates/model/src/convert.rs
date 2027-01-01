@@ -861,8 +861,7 @@ impl Model {
             defeatures: _,
             midsurfaces,
             instances,
-            // Load factors and choices only: dimensionless.
-            fatigue: _,
+            fatigue,
         } = self;
         for n in nodes.values_mut() {
             each(&mut n.xyz, Q::Length, f);
@@ -896,6 +895,10 @@ impl Model {
             if let Some(t) = &mut c.tolerance {
                 f(Q::Length, t);
             }
+        }
+        // The rest of an assessment is load factors and choices: dimensionless.
+        for v in fatigue.values_mut().filter_map(|a| a.below_knee.as_mut()).flat_map(|b| b.stresses_mut()) {
+            f(Q::Pressure, v);
         }
         masses.values_mut().for_each(|x| x.quantities(f));
         springs.values_mut().for_each(|x| x.quantities(f));
@@ -1021,6 +1024,7 @@ impl Model {
         keep_map(&self.fluid_regions, &c.fluid_regions, &b.fluid_regions, &mut out.fluid_regions);
         keep_list(&self.steps, &c.steps, &b.steps, &mut out.steps);
         keep_map(&self.datums, &c.datums, &b.datums, &mut out.datums);
+        keep_map(&self.fatigue, &c.fatigue, &b.fatigue, &mut out.fatigue);
         keep_list(&self.seeds, &c.seeds, &b.seeds, &mut out.seeds);
         keep_map(&self.size_controls, &c.size_controls, &b.size_controls, &mut out.size_controls);
         keep_map(&self.relaxations, &c.relaxations, &b.relaxations, &mut out.relaxations);
