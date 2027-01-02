@@ -40,6 +40,9 @@ pub enum Error {
     /// Invalid or unsupported input data, at its original one-based physical line.
     #[error("Abaqus input line {line}: {message}")]
     Parse { line: usize, message: String },
+    /// [`Error::Parse`] of another format, named.
+    #[error("{format} input line {line}: {message}")]
+    Line { format: &'static str, line: usize, message: String },
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -51,6 +54,8 @@ pub struct Format {
     /// The usual file extension, without the dot.
     pub extension: &'static str,
     writer: fn(&Model, &Resolved, Preset) -> Result<String>,
+    /// The model sets its decks hold under their names.
+    sets: fn(&Model, &Resolved) -> Result<BTreeSet<String>>,
 }
 
 /// A written deck: its text and the model check's warnings.
@@ -58,6 +63,8 @@ pub struct Format {
 pub struct Deck {
     pub text: String,
     pub warnings: Vec<Diagnostic>,
+    /// The model sets written under their names.
+    pub sets: BTreeSet<String>,
 }
 
 impl Format {
@@ -69,7 +76,7 @@ impl Format {
         let expressed = express(model, units)?;
         let resolved = expressed.resolve()?;
         let text = (self.writer)(&expressed, &resolved, units)?;
-        Ok(Deck { text, warnings })
+        Ok(Deck { text, warnings, sets: (self.sets)(&expressed, &resolved)? })
     }
 
     /// Write only the named steps (in the model's order), or every step when `steps` is `None`;
@@ -134,9 +141,9 @@ pub(crate) fn refuse_fluid(format: &'static str, model: &Model) -> Result<()> {
 
 /// Every deck format, one row per writer.
 pub const FORMATS: &[Format] = &[
-    Format { name: "abaqus", extension: "inp", writer: abaqus::write_resolved },
-    Format { name: "nastran", extension: "bdf", writer: nastran::write_resolved },
-    Format { name: "lsdyna", extension: "k", writer: lsdyna::write_resolved },
+    Format { name: "abaqus", extension: "inp", writer: abaqus::write_resolved, sets: abaqus::written_sets },
+    Format { name: "nastran", extension: "bdf", writer: nastran::write_resolved, sets: nastran::written_sets },
+    Format { name: "lsdyna", extension: "k", writer: lsdyna::write_resolved, sets: lsdyna::written_sets },
 ];
 
 /// The format called `name`.

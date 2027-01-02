@@ -32,11 +32,48 @@ model. Save it as a new `.fc` project. The command reply reports the counts of n
 elements by kind, sets, materials, sections, steps, boundary conditions and loads alongside the
 unit preset, unread keywords and warnings.
 
-In the desktop app, open **Read Abaqus Deck** from the command search or File commands,
+In the desktop app, open **Read Solver Deck** from the command search or File commands,
 choose the path and consistent units, then confirm. The reader runs as a cancellable background
 job. Replacing unsaved work asks Save / Don't Save / Cancel; an untouched imported model also
 needs saving even though its old command history has been cleared. The reply panel lists the
 unread keywords and their lines. A programmatic command never opens a dialog.
+
+## Check a deck before reading it
+
+`deck.check` shows what a deck becomes. It changes nothing in the session and writes no file:
+
+```json
+{"command":"deck.check","params":{"format":"abaqus","path":"part.inp","units":"mm-t-s-N-MPa",
+                                  "to":"nastran","to_units":"m-kg-s-N-Pa","steps":["Bend"]}}
+```
+
+It uses the reader of `deck.read` and the model check. With `to` it also runs the checks and the
+writer of `deck.write`, in memory. `to_units` defaults to the input's units, and `steps` names
+steps of the deck. The reply gives:
+
+- `source`: the units and who chose them (`units_from`: the `units` parameter, the display system,
+  or the deck itself when an LS-DYNA deck has `*CONTROL_UNITS`).
+- `data`: each kind of data with its count and a status. `retained` is as in the deck, `converted`
+  has new numbers in other units, `derived` has names the reader made, `unsupported` was not read or
+  is not written, and `unverified` cannot be confirmed from the deck, such as units it does not state.
+  With `to`, `sets left out` counts the sets that the converted deck does not name: a Nastran deck
+  names none, and an LS-DYNA deck only those that its supports, loads, couplings and contacts use.
+- `names`: the names the reader made, and where each comes from.
+- `steps` and `unread`: each step and unread keyword with its line. Every unread keyword has a
+  `kind`, so a lost `output_request` is told from a lost `support`, `constraint` or `load`.
+  `only_output_lost` is true when nothing else was left out. An LS-DYNA deck is one step, at the line
+  of its title (without one, of its end time), and its `*DATABASE_` cards are output requests.
+- `quantities`: the mesh's extents, moduli, densities and forces in both unit systems, with their
+  units. This is where a factor of 1000 shows.
+- `findings`: the model check's errors and warnings, such as a step without supports or a modulus
+  that is implausible in the chosen units.
+- `conversion`: whether the writer takes the model, and if not, why.
+
+A report holds for one deck, choice of units, target and steps: `fingerprint` changes with any of
+them. Give its `source.fingerprint` to `deck.read` as `checked`, and the read is refused if the
+file or the units are no longer the ones checked.
+
+The report is about FieldCraft's reader and writer. No other solver reads either deck.
 
 ## Reproduce an original import and solve
 
@@ -56,7 +93,7 @@ fieldcraft-cli run /absolute/path/to/Fieldcraft/tools/abaqus-import/beam.json
 Outputs `abaqus-beam.inp` and `abaqus-imported.fc` are relative to that work directory;
 change their `path` fields to choose other locations. Neither generated output is source data.
 The same command list can be replayed through the app's normal command interface. For an
-interactive demonstration, pause before `deck.read`, submit its path/units in Read Abaqus Deck,
+interactive demonstration, pause before `deck.read`, submit its path/units in Read Solver Deck,
 review the unread-history report, then continue the remaining commands. The recipe replaces
 the current document; save existing work before running it in a session you are using.
 

@@ -54,6 +54,88 @@ pub struct Unknown {
     pub line: usize,
 }
 
+/// What an unread option would have given the analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UnreadKind {
+    /// What the solver writes out: the solution does not depend on it.
+    Output,
+    /// Prescribed motion (`*BOUNDARY`).
+    Support,
+    /// A relation between degrees of freedom: equations, ties, couplings, rigid bodies.
+    Constraint,
+    /// A load, a prescribed field or the amplitude of one.
+    Load,
+    /// A step that is not imported, or its procedure.
+    Step,
+    /// A material property.
+    Material,
+    Contact,
+    Other,
+}
+
+impl UnreadKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            UnreadKind::Output => "output_request",
+            UnreadKind::Support => "support",
+            UnreadKind::Constraint => "constraint",
+            UnreadKind::Load => "load",
+            UnreadKind::Step => "step",
+            UnreadKind::Material => "material",
+            UnreadKind::Contact => "contact",
+            UnreadKind::Other => "other",
+        }
+    }
+}
+
+impl Unknown {
+    /// What the option is for, by the public keyword reference's description of it. An option not
+    /// listed here is [`UnreadKind::Other`], never taken as harmless.
+    pub fn kind(&self) -> UnreadKind {
+        match self.keyword.as_str() {
+            "OUTPUT" | "NODEOUTPUT" | "ELEMENTOUTPUT" | "CONTACTOUTPUT" | "ENERGYOUTPUT" | "MODALOUTPUT" | "NODEPRINT" | "ELPRINT"
+            | "CONTACTPRINT" | "ENERGYPRINT" | "MODALPRINT" | "NODEFILE" | "ELFILE" | "CONTACTFILE" | "ENERGYFILE" | "MODALFILE" | "FILEFORMAT"
+            | "MONITOR" | "PRINT" | "PREPRINT" | "RESTART" => UnreadKind::Output,
+            // LS-DYNA's, whose reader refuses what it does not read and is not one of these.
+            "DATABASE_BINARY_D3PLOT" | "DATABASE_SPCFORC" | "DATABASE_EXTENT_BINARY" => UnreadKind::Output,
+            "BOUNDARY" => UnreadKind::Support,
+            "EQUATION" | "MPC" | "TIE" | "COUPLING" | "KINEMATIC" | "DISTRIBUTING" | "RIGIDBODY" | "EMBEDDEDELEMENT" | "INERTIARELIEF" => {
+                UnreadKind::Constraint
+            }
+            "CLOAD" | "DLOAD" | "DSLOAD" | "CFLUX" | "DFLUX" | "DSFLUX" | "FILM" | "SFILM" | "RADIATE" | "SRADIATE" | "TEMPERATURE" | "FIELD"
+            | "AMPLITUDE" | "INITIALCONDITIONS" => UnreadKind::Load,
+            "STEP"
+            | "ENDSTEP"
+            | "STATIC"
+            | "FREQUENCY"
+            | "BUCKLE"
+            | "DYNAMIC"
+            | "MODALDYNAMIC"
+            | "STEADYSTATEDYNAMICS"
+            | "HEATTRANSFER"
+            | "COUPLEDTEMPERATUREDISPLACEMENT"
+            | "VISCO" => UnreadKind::Step,
+            "CONTACT" | "CONTACTPAIR" | "SURFACEINTERACTION" | "SURFACEBEHAVIOR" | "FRICTION" | "GAP" => UnreadKind::Contact,
+            k if material_behavior(k) => UnreadKind::Material,
+            _ => UnreadKind::Other,
+        }
+    }
+}
+
+/// A step read from a deck and where it is there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceStep {
+    /// Its name in the model, or in the deck when it was not read.
+    pub name: String,
+    /// Whether the model has it. The others, from the first one refused, are unread whole.
+    pub read: bool,
+    /// Whether the deck names no step there, so the reader chose the name.
+    pub generated: bool,
+    /// The lines of its `*STEP` and `*END STEP`.
+    pub line: usize,
+    pub end: usize,
+}
+
 /// A model-level coordinate transform stays out of the model, but history import must know
 /// which node labels it covers before it maps local concentrated loads or boundary data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,10 +153,21 @@ pub struct Read {
     pub(crate) unknown_all: Vec<Unknown>,
     pub unknown_count: usize,
     pub warnings: Vec<String>,
+    /// The deck's steps in its order, the ones that stay unread too.
+    pub steps: Vec<SourceStep>,
+    /// The sets made for loads and conditions given at node labels: the deck names none of them.
+    pub generated_sets: Vec<String>,
     pub(crate) transforms: Vec<TransformRecord>,
     /// Node-set names (upper case) that hold generalized plane strain reference nodes, mapped to
     /// those reference nodes' labels (sorted).
     pub(crate) reference_sets: BTreeMap<String, Vec<u32>>,
+}
+
+impl Read {
+    /// Every unread option, by line ([`Read::unknown`] holds the first ones).
+    pub fn unread(&self) -> &[Unknown] {
+        &self.unknown_all
+    }
 }
 
 /// Storage and work bounds, checked before each node, element or set member is stored. A host
@@ -910,7 +1003,7 @@ fn parse(text: &str, preset: Preset, limits: Limits) -> Result<Read> {
             "{unassigned} mesh elements have no section: their input family/formulation is not stored on the mesh element. Assign compatible sections before analysis; reduced/hybrid/shell/plane context is not retained without them."
         ));
     }
-    Ok(Read { model, unknown, unknown_all, unknown_count, warnings, transforms, reference_sets })
+    Ok(Read { model, unknown, unknown_all, unknown_count, warnings, steps: Vec::new(), generated_sets: Vec::new(), transforms, reference_sets })
 }
 
 /// Generalized plane strain reference nodes. Each `*SOLID SECTION` of such elements names its
