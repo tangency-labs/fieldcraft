@@ -11,11 +11,11 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 | | |
 |---|---|
-| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
+| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (single-step proportional loading), `results.fatigue` (single-step summary), `results.fatigue.multiaxial` (multi-channel critical-plane Findley summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
 | **Step procedure** | `static` (linear) |
-| **Solver** | post-processing in `crates/fem/src/fatigue.rs` (the method) and `crates/engine/src/fatigue.rs` (the fields), from the step's stored nodal stresses |
-| **Method** | Basquin's S-N relation (Basquin 1910; Dowling 2013, ch. 9); Goodman (1899), Gerber (1874), Soderberg (1930) and Smith–Watson–Topper (1970) mean stress corrections (Dowling 2013, ch. 9; Shigley); rainflow counting (Matsuishi & Endo 1968; ASTM E1049-85; Downing & Socie 1982); Palmgren–Miner damage (Miner 1945) |
-| **Verified by** | `crates/fem/src/fatigue.rs` tests; `crates/engine/src/cmd/fatigue/tests.rs` |
+| **Solver** | post-processing in `crates/fem/src/fatigue.rs` and `crates/fem/src/fatigue/multiaxial.rs` (the methods) and `crates/engine/src/fatigue.rs` (the fields and multi-channel evaluator), from the steps' stored nodal stresses |
+| **Method** | Basquin's S-N relation (Basquin 1910; Dowling 2013, ch. 9); Goodman (1899), Gerber (1874), Soderberg (1930) and Smith–Watson–Topper (1970) mean stress corrections (Dowling 2013, ch. 9; Shigley); rainflow counting (Matsuishi & Endo 1968; ASTM E1049-85; Downing & Socie 1982); Palmgren–Miner damage (Miner 1945); Findley critical-plane multiaxial criterion (Findley 1959; Socie & Marquis 2000) |
+| **Verified by** | `crates/fem/src/fatigue.rs` and `crates/fem/src/fatigue/multiaxial.rs` tests; `crates/engine/src/cmd/fatigue/tests.rs` and `crates/engine/src/cmd/fatigue/multiaxial_tests.rs`; oracle cases `fatigue-sn-uniaxial` and `fatigue-multiaxial-out-of-phase` |
 
 ## Synopsis
 
@@ -105,9 +105,91 @@ The step is linear, so its stress is proportional to its load. The assessment sc
 field by load factors λ(t): every stress component at a node follows the same history, σ(t) =
 λ(t) σ_ref, and the principal directions stay fixed. This is **proportional loading**, the case
 for which a scalar equivalent stress and uniaxial S-N data apply (Bannantine, Comer & Handrock
-1990, ch. 5). Loads that vary out of phase with each other (two load cases with their own
-histories) are non-proportional: they are not expressible as one step's factors, and need a
-multiaxial (critical-plane) method this page does not provide.
+1990, ch. 5). Loads that vary out of phase with each other (several load cases with their own
+histories) are non-proportional: their principal directions rotate through the cycle and they are
+assessed across solved linear static steps with `results.fatigue.multiaxial` (below).
+
+### Multiaxial and out-of-phase loading (`results.fatigue.multiaxial`)
+
+`results.fatigue.multiaxial` combines 1 to 64 solved, current linear static steps (sharing the
+same mesh node set, unique step names) sample by sample:
+
+```text
+σ(m) = Σ c_k[m] σ_k        (m = 0, …, M − 1)
+```
+
+where each channel `{"step", "factors"}` scales one linear static step's nodal stress tensor
+$\boldsymbol{\sigma}_k$ by its time-ordered load-factor sequence $c_k[m]$ (2 to 100 000 samples,
+identical length across channels). No assessment is stored on the model and no solve is rerun; the
+query reads the materials' existing S-N data (`model.material.fatigue`) and strengths
+(`model.material.strength`).
+
+```json
+{"command": "results.fatigue.multiaxial", "params": {
+  "loading": {"type": "history", "counting": "repeated", "channels": [
+    {"step": "Axial", "factors": [1, 0.9239, 0.7071, 0.3827, 0, -0.3827, -0.7071, -0.9239, -1, -0.9239, -0.7071, -0.3827, 0, 0.3827, 0.7071, 0.9239]},
+    {"step": "Shear", "factors": [0, 0.3827, 0.7071, 0.9239, 1, 0.9239, 0.7071, 0.3827, 0, -0.3827, -0.7071, -0.9239, -1, -0.9239, -0.7071, -0.3827]}
+  ]},
+  "criterion": {"type": "findley", "k": 0.3},
+  "stress_factor": 1.0
+}}
+```
+
+**Sampling fineness for rotating loads.** Because the stress path moves in a straight line between
+consecutive samples, a circular (out-of-phase) loading traced with $n$ equally spaced samples per
+turn is inscribed as an $n$-gon. Halfway between two samples, the chord falls short of the circle
+by up to $1 - \cos(\pi/n)$: $29.3\%$ for $4$ samples ($\cos 45^\circ = 0.707$, which on a feature
+at $45^\circ$ such as a keyway or hole with $b = -0.1$ overpredicts life by $2^5 = 32\times$),
+$7.6\%$ for $8$, $1.9\%$ for $16$, and $0.5\%$ for $32$. Use $16$ or more samples per turn when
+representing rotating or harmonic loads as discrete channels.
+
+**Findley critical-plane criterion** (Findley 1959; Socie & Marquis 2000). On a candidate plane
+with unit normal $\mathbf{n} \in S^2/\{\pm 1\}$ and in-plane unit shear direction
+$\mathbf{s} \perp \mathbf{n}$, the resolved normal and shear stress histories are
+$\sigma_n(m) = \mathbf{n}^T \boldsymbol{\sigma}(m)\,\mathbf{n}$ and
+$\tau_{ns}(m) = \mathbf{s}^T \boldsymbol{\sigma}(m)\,\mathbf{n}$. Cycles of $\tau_{ns}$ are
+counted by ASTM E1049-85 (`counting: "once"`) or Downing–Socie 1982 (`counting: "repeated"`)
+rainflow while tracking the concurrent peak normal stress $\sigma_{n,\max}$ across every sample
+in each cycle interval (including instants that are not shear turning points, and splitting return
+branches at loop closure so outer-cycle peaks do not contaminate inner cycles). Each counted cycle
+of shear amplitude $\tau_a = \frac{1}{2}\Delta\tau$ (scaled by `stress_factor`) gives the
+Findley damage parameter
+
+```text
+FP = τ_a + k · σ_{n,max}        (0 ≤ k ≤ 10)
+```
+
+Under fully reversed uniaxial loading ($R = -1$) of amplitude $\sigma_a$,
+$\max_{\mathbf{n}} FP = C_F(k)\,\sigma_a$ where $C_F(k) = \frac{1}{2}(k + \sqrt{1 + k^2})$.
+Dividing $FP$ by $C_F(k)$ (clamped at 0 when $FP \le 0$) maps each cycle to its equivalent fully
+reversed uniaxial stress amplitude $\sigma_{ar}$ on the material's S-N curve, so pure uniaxial
+$R = -1$ loading reproduces single-step `results.fatigue` identically for every $k \ge 0$. Under
+pure reversed torsion, $FP_{\max} = \sqrt{1 + k^2}\,\tau_a$, corresponding to the implied ratio
+$f_{-1}/t_{-1} = 2\sqrt{1+k^2}/(k + \sqrt{1+k^2})$ reported in the reply.
+
+Palmgren–Miner damage $D(\mathbf{n}, \mathbf{s}) = \sum n_i / N_i$ is summed per candidate plane
+and maximized over the unit hemisphere via a deterministic two-stage search: regular octahedron
+geodesic subdivision at level 3 (129 unique hemisphere normals, including all coordinate axes and
+$45^\circ$ shear planes, across 18 in-plane shear directions when shear is two-dimensional)
+followed by bounded compass refinement on the tangent plane and shear angle around the top
+well-separated local maxima (22 halvings from $\pi/16$ to $\approx 4.7 \cdot 10^{-8}\text{ rad}$).
+Below the endurance limit where $D = 0$ on every plane, planes are ranked by governing
+$\sigma_{ar}$ using the same two-stage search (best plane of the level-3 129-normal octahedron
+grid, refined locally around the top 3 well-separated seeds); the search returns a local optimum,
+not a proven global maximum. The reported `safety_factor` belongs to the damage-governing critical
+plane (other candidate planes may have a smaller factor and are not reported).
+A steady (constant) superposed history produces zero fatigue damage while still checking peak
+von Mises stress against $S_y$ (`above_yield`) and peak tensile principal stress against $S_u$
+(`static_failure`, `strength_factor`); when static failure occurs, reported `damage` is overridden
+to at least 2 and `life` is 0.
+
+| Parameter (`results.fatigue.multiaxial`) | Value | Default | Meaning |
+|---|---|---|---|
+| `loading` | `{"type": "history", "channels": [{"step", "factors"}], "counting"?: "repeated" \| "once"}` | — | 1 to 64 solved linear static steps with matching node sets and equal-length factor histories (2 to 100 000 samples) |
+| `criterion` | `{"type": "findley", "k": 0..10}` | — | Findley critical-plane criterion; `k` is required (no hidden default) |
+| `stress_factor` | above 0, at most 100 | 1 | multiplies all stresses linearly before the criterion and strength checks |
+| `set` | set name | every node | assess only this set's nodes (mutually exclusive with `nodes`) |
+| `nodes` | list of node labels | — | assess only these nodes and include per-node `selected_nodes` entries (mutually exclusive with `set`) |
 
 ### Stress measures
 
@@ -305,6 +387,7 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Plate with a hole in tension, plane stress quad8 (the mesh of `kirsch-plate-plane-stress`), S = 100 MPa fully reversed: least life at the top of the hole, at Kt S | Kirsch (1898): Kt = 3, N = ½ (300/1000)^(−10) = 84 675 | Kt 3.0029 (+0.10 %); N 83 867 (−0.95 %), log₁₀ N off by 0.0042 | Kt within 2 % (the oracle case's), so log₁₀ N within 10 log₁₀ 1.02 = 0.086 | `the_life_at_a_hole_follows_its_stress_concentration` |
 | Saved and opened: the same fields, the result current; undo of an assessment | — | bit for bit | exact | `fatigue_fields_survive_save_and_open` |
 | Hostile input: bad curves, ratios, factors, histories, names and choices; strengths in the fatigue data refused, pointing to `model.material.strength`; missing strengths named; refusals change nothing | — | located errors | — | `hostile_assessments_are_refused`, `hostile_fatigue_data_is_refused`, `hostile_fatigue_input_is_refused` |
+| Multiaxial Findley ($k = 0.3$): unit `hex8` cube under exact axial ($\sigma_{xx} = 200$) and pure shear ($\sigma_{xy} = 100$) steps; uniaxial $R = -1$ parity, pure torsion, in-phase, $90^\circ$ out-of-phase ($\mathbf{n}^* = (1,0,0)$, $FP = 160$), $90^\circ$ out-of-phase with static mean ($FP = 190$), two-block Miner sum, and 3D rotation invariance | Findley (1959); Socie & Marquis (2000); Miner (1945) | exact to $10^{-11}$ (fem) / $10^{-9}$ (engine & oracle) | $10^{-9}$ | `findley_uniaxial_and_torsion_match_closed_form`, `findley_in_phase_and_out_of_phase_match_closed_form`, `findley_is_invariant_under_3d_rotations`, `rainflow_with_normal_captures_out_of_phase_peaks_without_leaking_outer_peaks`, `multiaxial_cube_reproduces_findley_closed_forms_and_uniaxial_parity`, oracle `fatigue-multiaxial-out-of-phase` |
 
 ## Limitations
 
@@ -318,9 +401,12 @@ them: they assess the load as the assessment gives it, not the illustrative defo
   Neuber or Glinka notch plasticity: where the peak stress yields, the elastic stress the method
   reads is wrong. The summary counts the nodes whose von Mises stress at the largest load factor
   exceeds the yield strength and warns that stress-life does not apply there.
-- **Proportional loading only.** One step's stress field times load factors. Several load cases
-  with their own histories, rotating principal directions and multiaxial critical-plane methods
-  (Findley, Dang Van, Fatemi–Socie) are not provided.
+- **Multiaxial scope.** `results.fatigue.multiaxial` currently implements the Findley
+  critical-plane stress-life criterion on discrete multi-channel `history` loadings as a query
+  (no persisted multi-step assessments or multiaxial contour fields yet). Synchronous `harmonic`
+  phase-angle loading and the `crossland` stress-invariant criterion are deferred to a follow-up
+  and refused by name; strain-life criteria (Fatemi–Socie, strain-based Smith–Watson–Topper,
+  Wang–Brown) and Dang Van microscopic shakedown are likewise refused by name.
 - **Linear damage.** Palmgren–Miner sums damage without regard to the order of the cycles; real
   sequences (high then low, low then high) can fail at sums well away from 1.
 - **No welds**, no welded-joint detail categories or hot-spot stresses, no crack growth (Paris),
@@ -353,13 +439,16 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | `crates/model/src/fatigue.rs` | `FatigueAssessment`, `Loading`, `Counting`, `StressMeasure`, `MeanStress`; `Model::set_fatigue` |
 | `crates/model/src/steps.rs` | `StepInputs`: materials without their fatigue data, so results stay current |
 | `crates/fem/src/fatigue.rs` | `Properties` (a material's S-N data and its `strength`), `measure`, `reversals`, `rainflow`, `rainflow_repeated`, `life`, `equivalent_amplitude`, `safety_factor`, `assess` |
-| `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
-| `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
+| `crates/fem/src/fatigue/multiaxial.rs` | Findley critical-plane multiaxial kernel: octahedron hemisphere search and bounded tangent-plane refinement, `rainflow_with_normal`, `assess_findley_history` |
+| `crates/engine/src/fatigue.rs` | `evaluate` and `evaluate_multiaxial` over results, the nodes' materials, the fields |
+| `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`, `results.fatigue.multiaxial`; the probe entries |
 | `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |
 
 ## References
 
 - O. H. Basquin. *The exponential law of endurance tests.* Proc. ASTM 10:625–630, 1910.
+- W. N. Findley. *A Theory for the Effect of Mean Stress on Fatigue of Metals Under Combined Torsion and Axial Load or Bending.* Trans. ASME, J. Eng. Ind., 1959.
+- D. F. Socie, G. B. Marquis. *Multiaxial Fatigue.* SAE International, 2000.
 - M. A. Miner. *Cumulative damage in fatigue.* J. Appl. Mech. 12:A159–A164, 1945.
 - W. Gerber. *Bestimmung der zulässigen Spannungen in Eisenconstructionen.* Z. Bayer. Architekten- u. Ingenieur-Vereins 6:101–110, 1874.
 - J. Goodman. *Mechanics Applied to Engineering.* Longmans, Green, London, 1899.

@@ -55,6 +55,8 @@ use fieldcraft_model::{Fatigue, MeanStress, SnCurve, Strength, StressMeasure};
 
 use crate::{Error, Result, principal, von_mises};
 
+pub mod multiaxial;
+
 /// A counted cycle of a load history: its range (largest less smallest value), its mean and how
 /// many times it is counted (1 for a full cycle, ½ for a half cycle).
 #[derive(Debug, Clone, Copy, PartialEq)]

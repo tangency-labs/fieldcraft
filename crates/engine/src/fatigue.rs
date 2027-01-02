@@ -328,6 +328,220 @@ pub(crate) fn evaluate_within(model: &Model, r: &StepResult, only: Option<&[usiz
     Ok(Evaluation { nodes, constant: a.loading.constant().is_some(), cycles, endurance, once, static_check, warnings })
 }
 
+/// Most linear static load-case channels combined in one multiaxial fatigue query.
+pub const MAX_MULTIAXIAL_CHANNELS: usize = 64;
+
+/// One solved linear static load-case channel in a multiaxial fatigue history.
+#[derive(Debug, Clone, Copy)]
+pub struct MultiaxialChannel<'a> {
+    pub step: &'a str,
+    pub result: &'a StaticResult,
+    pub factors: &'a [f64],
+}
+
+/// Multiaxial critical-plane fatigue at one node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeMultiaxialFatigue {
+    /// Worst of the node's materials with fatigue data.
+    pub point: method::multiaxial::MultiaxialPoint,
+    /// Material that point belongs to.
+    pub material: String,
+    /// Peak von Mises stress over the superposed history exceeds the material's yield strength.
+    pub above_yield: bool,
+}
+
+/// A multiaxial fatigue evaluation across multiple linear static load cases.
+#[derive(Debug, Clone)]
+pub struct MultiaxialEvaluation {
+    /// Nodes in the first step's [`StepResult::nodes`] order, each with its fatigue or `None`.
+    pub nodes: Vec<(u32, Option<NodeMultiaxialFatigue>)>,
+    /// Number of time-ordered samples in each channel's history.
+    pub samples: usize,
+    /// Whether some material in use has an endurance limit.
+    pub endurance: bool,
+    /// Whether the history was counted once (damage only, no block life).
+    pub once: bool,
+    /// Whether every material in use states an ultimate strength.
+    pub static_check: bool,
+    /// Warnings about shells, beams, missing ultimate strengths, or modelling assumptions.
+    pub warnings: Vec<String>,
+}
+
+/// Whether multiaxial point `a` is worse than `b`: static failure first, then larger Miner
+/// damage, then larger governing equivalent amplitude (decisive below the endurance limit).
+pub(crate) fn worse_multiaxial(a: &method::multiaxial::MultiaxialPoint, b: &method::multiaxial::MultiaxialPoint) -> bool {
+    if a.static_failure != b.static_failure {
+        return a.static_failure;
+    }
+    if a.damage != b.damage {
+        return a.damage > b.damage;
+    }
+    a.equivalent > b.equivalent
+}
+
+/// Evaluate Findley multiaxial critical-plane fatigue over `channels` at all nodes (or at indices
+/// `only` into the first channel's node list).
+pub fn evaluate_multiaxial(
+    model: &Model,
+    channels: &[MultiaxialChannel<'_>],
+    k: f64,
+    stress_factor: f64,
+    counting: Counting,
+    only: Option<&[usize]>,
+) -> Result<MultiaxialEvaluation> {
+    evaluate_multiaxial_within(model, channels, k, stress_factor, counting, only, MAX_WORK)
+}
+
+/// [`evaluate_multiaxial`] with an explicit work limit (lowered in cost/cancellation tests).
+pub(crate) fn evaluate_multiaxial_within(
+    model: &Model,
+    channels: &[MultiaxialChannel<'_>],
+    k: f64,
+    stress_factor: f64,
+    counting: Counting,
+    only: Option<&[usize]>,
+    limit: usize,
+) -> Result<MultiaxialEvaluation> {
+    let Some(first) = channels.first() else {
+        return Err(EngineError::Params("at least one load-case channel is required".into()));
+    };
+    if channels.len() > MAX_MULTIAXIAL_CHANNELS {
+        return Err(EngineError::Params(format!("{} channels given; at most {MAX_MULTIAXIAL_CHANNELS} are supported", channels.len())));
+    }
+    if first.result.stress.len() != first.result.nodes.len() {
+        return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", first.step)));
+    }
+    let samples = first.factors.len();
+    for ch in channels.iter().skip(1) {
+        if ch.result.stress.len() != ch.result.nodes.len() {
+            return Err(EngineError::Params(format!("step `{}` kept no nodal stresses to assess", ch.step)));
+        }
+        if ch.result.nodes != first.result.nodes {
+            return Err(EngineError::Params(format!(
+                "steps `{}` and `{}` do not share the same mesh nodes: multiaxial superposition requires matching node sets",
+                first.step, ch.step
+            )));
+        }
+        if ch.factors.len() != samples {
+            return Err(EngineError::Params(format!(
+                "step `{}` has {} load factors, expected {samples} to match step `{}`",
+                ch.step,
+                ch.factors.len(),
+                first.step
+            )));
+        }
+    }
+
+    let (around, mut warnings) = node_materials(model)?;
+    let used: BTreeSet<&str> = around.values().flatten().copied().collect();
+    if used.is_empty() {
+        return Err(EngineError::Params(NO_DATA.into()));
+    }
+    let data = material_data(model, &used, fieldcraft_model::MeanStress::Uncorrected)?;
+    for (name, f) in &data {
+        if f.ultimate().is_none() {
+            warnings.push(format!(
+                "material `{name}` has no ultimate strength (model.material.strength): no static check of the peak stress was made for it"
+            ));
+        }
+    }
+    let static_check = data.values().all(|f| f.ultimate().is_some());
+    let wanted: Vec<usize> = match only {
+        Some(indices) => indices.to_vec(),
+        None => (0..first.result.nodes.len()).collect(),
+    };
+    let evals_per_material = samples.saturating_mul(channels.len()).saturating_mul(method::multiaxial::WORST_CASE_PLANE_EVALS);
+    let per_node = |i: usize| -> usize {
+        let materials = first.result.nodes.get(i).and_then(|l| around.get(l)).map_or(0, |m| m.iter().filter(|n| data.contains_key(*n)).count());
+        materials.saturating_mul(evals_per_material)
+    };
+    let work = wanted.iter().fold(0usize, |w, i| w.saturating_add(per_node(*i)));
+    if work > limit {
+        return Err(EngineError::Params(format!(
+            "{} nodes with {samples} samples and {} channel(s) across candidate planes at each of their materials is up to {work} evaluations, more than {limit}: shorten the history or filter with `set` or `nodes`",
+            wanted.len(),
+            channels.len()
+        )));
+    }
+
+    let factor_slices: Vec<&[f64]> = channels.iter().map(|ch| ch.factors).collect();
+    let mut tensors: Vec<[f64; 6]> = Vec::with_capacity(channels.len());
+    let mut nodes: Vec<(u32, Option<NodeMultiaxialFatigue>)> = first.result.nodes.iter().map(|n| (*n, None)).collect();
+    let (mut done, mut since) = (0usize, CHECK_EVERY);
+    let mut spend = |units: usize| -> Result<()> {
+        done = done.saturating_add(units);
+        since = since.saturating_add(units);
+        if since >= CHECK_EVERY {
+            since = 0;
+            #[cfg(test)]
+            ON_CHECK.with(|h| h.borrow().as_ref().map(|f| f(done)));
+            fieldcraft_model::progress::check()?;
+        }
+        Ok(())
+    };
+
+    for i in wanted {
+        let Some((label, slot)) = nodes.get_mut(i).map(|(l, v)| (*l, v)) else {
+            return Err(EngineError::Params(format!(
+                "node index {i} is out of range for step `{}` ({} nodes)",
+                first.step,
+                first.result.nodes.len()
+            )));
+        };
+        let Some(materials) = around.get(&label) else { continue };
+        tensors.clear();
+        let mut all_finite = true;
+        for ch in channels {
+            let Some(t) = ch.result.stress.get(i) else {
+                return Err(EngineError::Params(format!("step `{}` has no stress entry at node {label} (index {i})", ch.step)));
+            };
+            if t.iter().any(|x| !x.is_finite()) {
+                all_finite = false;
+                break;
+            }
+            tensors.push(*t);
+        }
+        if !all_finite {
+            continue;
+        }
+        let mut worst: Option<NodeMultiaxialFatigue> = None;
+        for name in materials {
+            let Some(f) = data.get(name) else { continue };
+            spend(samples.saturating_mul(channels.len()))?;
+            let p =
+                match method::multiaxial::assess_findley_history_with_progress(f, k, stress_factor, counting, &tensors, &factor_slices, &mut spend) {
+                    Ok(p) => p,
+                    Err(method::multiaxial::EvalError::Fem(e)) => return Err(EngineError::Params(format!("material `{name}`: {e}"))),
+                    Err(method::multiaxial::EvalError::Stopped(e)) => return Err(e),
+                };
+            let above_yield = f.yield_strength().is_some_and(|y| p.peak_von_mises > y);
+            let node = NodeMultiaxialFatigue { point: p, material: (*name).to_string(), above_yield };
+            worst = Some(match worst {
+                Some(w) => {
+                    let least = |a: Option<f64>, b: Option<f64>| match (a, b) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (a, b) => a.or(b),
+                    };
+                    let sf = least(w.point.safety_factor, p.safety_factor);
+                    let strength = least(w.point.strength_factor, p.strength_factor);
+                    let above_yield = w.above_yield || above_yield;
+                    let mut keep = if worse_multiaxial(&p, &w.point) { node } else { w };
+                    keep.point.safety_factor = sf.map(|s| strength.map_or(s, |n| s.min(n)));
+                    keep.point.strength_factor = strength;
+                    keep.above_yield = above_yield;
+                    keep
+                }
+                None => node,
+            });
+        }
+        *slot = worst;
+    }
+
+    let endurance = data.values().any(|f| f.fatigue.endurance_limit.is_some());
+    let once = counting == Counting::Once;
+    Ok(MultiaxialEvaluation { nodes, samples, endurance, once, static_check, warnings })
+}
+
 /// Why a history counted once has no life field.
 pub const ONCE_HAS_NO_LIFE: &str = "a history counted once has damage (fatigue_damage) but no life: its ranges left at the end are counted as half cycles, so 1/damage is not a number of repeats of the history; use counting `repeated` for a life in blocks";
 
