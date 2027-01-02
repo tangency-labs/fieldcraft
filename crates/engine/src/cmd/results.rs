@@ -373,8 +373,9 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         (v.range_min, v.range_max) = (None, None);
     }
     v.contour = field;
-    // One legend: a field takes the place of the beam diagrams.
-    if field.is_some() {
+    // One legend: a field takes the place of the beam diagrams. Without one the stress on the beams' sections goes too,
+    // which a contour's command may have shown; the diagrams of their forces stay.
+    if field.is_some() || v.beams.as_ref().is_some_and(|b| b.quantity.is_stress()) {
         v.beams = None;
     }
     if let Some(b) = bands {
@@ -2534,6 +2535,7 @@ mod tests {
         // Beside the nodes' numbers is the beam's own; of another stress it says that the beam's is not among them. A
         // displacement is everybody's.
         let own = r["contour"]["beams"]["max"]["value"].as_f64().unwrap();
+        assert!(r["contour"]["beams"]["min"]["value"].as_f64().unwrap() < own, "{r}");
         assert!(r["contour"].get("left_out").is_none() && (own / solved["max_beam_von_mises"]["value"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{r}");
         let other = s.execute("results.contour", &json!({"step": "Bend", "field": "max_principal"})).unwrap();
         assert_eq!(other["contour"]["left_out"], "1 beam is not included", "{other}");

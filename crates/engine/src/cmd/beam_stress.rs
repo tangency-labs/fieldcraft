@@ -22,8 +22,10 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub(crate) const BEYOND: &str = "Restrained warping and local stress at joints are not included";
 /// What the normal stress alone leaves out.
 pub(crate) const LEFT_OUT: &str = "Shear and torsion are not included";
-/// Stations per two-node element, besides the peaks between them.
-const STATIONS: usize = 5;
+/// Stations per two-node element the stress is looked at, besides the peaks between them: in the table, the solve's
+/// summary and the picture alike. The peaks are a straight member's; where the cuts turn along an element the largest
+/// may be between two stations, near one of them.
+pub(crate) const STATIONS: usize = 17;
 /// Most elements a reply covers: with its stations and peaks, about as many points as a table of forces.
 const MAX_BEAMS: usize = 20_000;
 

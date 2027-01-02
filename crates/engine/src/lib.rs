@@ -953,11 +953,20 @@ impl Session {
                 if matches!(result.kind(), results::Kind::Driven(_)) {
                     v.contour = None;
                 }
-                if !matches!(result.kind(), results::Kind::Static(r) if !r.beams.is_empty()) {
-                    v.beams = None;
-                }
             }
             Some(_) => {}
+        }
+        // Beams that are gone, or have no section to draw a stress on, leave the view to what the result has.
+        if let Some(v) = self.results_view.as_mut().filter(|v| v.step == result.step())
+            && let Some(beams) = &v.beams
+            && !results::has_beams(&result, &self.model, beams.quantity.is_stress())
+        {
+            v.beams = None;
+            if v.contour.is_none() {
+                let fresh = results::ResultsView::for_result(&result, &self.model);
+                (v.contour, v.beams) = (fresh.contour, fresh.beams);
+                (v.range_min, v.range_max) = (fresh.range_min, fresh.range_max);
+            }
         }
         let step = result.step().to_string();
         let changed = self.results.get(&step).is_none_or(|(_, old)| old.as_ref() != &result);

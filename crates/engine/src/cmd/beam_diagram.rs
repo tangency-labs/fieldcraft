@@ -304,12 +304,12 @@ fn extremes(points: &[Point], c: usize) -> Value {
     json!({"min": pick(|a, b| a < b), "max": pick(|a, b| a > b)})
 }
 
-/// Whether the section's axes change along the member, by more than round-off.
-fn axes_turn(member: &[Part<'_>]) -> bool {
-    let axes = |p: &Part<'_>| p.forces().axes;
-    let Some(first) = member.first().map(|p| axes(p)[0]) else { return false };
-    let differs = |a: &[[f64; 3]; 3]| a.as_flattened().iter().zip(first.as_flattened()).any(|(a, b)| (a - b).abs() > f64::EPSILON.sqrt());
-    member.iter().flat_map(axes).any(|a| differs(&a))
+/// The axes of the member's cut at its start, and whether they change along it by more than round-off.
+fn cut_axes(model: &Model, member: &[Part<'_>]) -> Result<(Option<Axes>, bool)> {
+    let ends = member.iter().map(|p| p.cuts(model).map(|c| [c.axes(0.0), c.axes(1.0)])).collect::<Result<Vec<_>>>()?;
+    let Some(first) = ends.first().map(|[a, _]| *a) else { return Ok((None, false)) };
+    let differs = |a: &Axes| a.as_flattened().iter().zip(first.as_flattened()).any(|(a, b)| (a - b).abs() > f64::EPSILON.sqrt());
+    Ok((Some(first), ends.iter().flatten().any(differs)))
 }
 
 /// `results.beam.show`: the beam diagrams of the results display.
@@ -374,7 +374,7 @@ pub(crate) fn show(s: &mut Session, p: &Value) -> Result<Value> {
     let Kind::Static(r) = result.kind() else {
         return Err(EngineError::Params(format!("step `{step}` is not a static step: beam diagrams are drawn for static steps")));
     };
-    BeamPlot::new(&s.model, r, &view, MIN_BANDS, s.units())?;
+    BeamPlot::new(s, r, &view, MIN_BANDS, s.units())?;
     let v = super::results::view_of(s, &step)?;
     // The range is of the quantity shown: another follows its own values.
     if v.beams.as_ref().is_none_or(|b| b.quantity != quantity) {
@@ -411,13 +411,13 @@ fn diagram(s: &mut Session, p: &Value) -> Result<Value> {
     for (m, member) in members(&s.model, &beams)?.iter().enumerate() {
         fieldcraft_model::progress::check()?;
         let (points, long) = points(&s.model, member, stations)?;
-        let axes = member.first().map(|p| p.forces().axes[0]);
+        let (axes, turn) = cut_axes(&s.model, member)?;
         let mut row = json!({
             "elements": member.iter().map(|p| p.beam.label).collect::<Vec<_>>(),
             "nodes": [member.first().map(|p| p.ends[0]), member.last().map(|p| p.ends[1])],
             "length": long,
             "axes": axes,
-            "axes_turn": axes_turn(member),
+            "axes_turn": turn,
             "s": points.iter().map(|p| p.s).collect::<Vec<_>>(),
             "element": points.iter().map(|p| p.element).collect::<Vec<_>>(),
         });

@@ -307,12 +307,12 @@ fn surface_scene_tris<'a>(display: &'a DisplayMesh, mesh_faces: bool, p: &'a Pal
 }
 
 /// Draw the trusses and beams of a contoured mesh in `field`'s bands, as its faces are: `scene` as
-/// [`build`] made it of `display`, its lines ending with the line elements and its triangles
+/// [`build`] made it of `display`, the line elements the last of its first `drawn` lines and its triangles
 /// replaced by the bands. The beams' sections, which went with the triangles, come back in the
 /// bands too. A beam without the field ([`Field::on_beams`]) takes the colour of a missing value,
 /// not its own, which could be read as one of the legend's, unless `stress` has it on the beam's section.
 pub fn contour_line_elements(
-    scene: &mut Scene,
+    (scene, drawn): (&mut Scene, usize),
     display: &DisplayMesh,
     field: crate::results::Field,
     at: &dyn Fn(u32) -> f64,
@@ -329,7 +329,10 @@ pub fn contour_line_elements(
             }
         }
     }
-    let Some(first) = scene.lines.len().checked_sub(display.lines.len()) else { return };
+    let drawn = drawn.min(scene.lines.len());
+    let Some(first) = drawn.checked_sub(display.lines.len()) else { return };
+    // What was drawn since, such as streamlines, stays.
+    let since = scene.lines.split_off(drawn);
     scene.lines.truncate(first);
     if let Some(plot) = stress {
         let own = |i: usize| display.lines.get(i).filter(|l| l.kind.is_beam());
@@ -342,6 +345,7 @@ pub fn contour_line_elements(
             scene.lines.push(SceneLine { a, b, color: color(band), width: LINE_ELEMENT_WIDTH });
         });
     }
+    scene.lines.extend(since);
 }
 
 /// The bodies drawn beside a contoured mesh, as [`build`] draws them: a contour plot replaces the
@@ -852,7 +856,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     }
     let mut diagrams = Aabb3::EMPTY;
     if let (Some(beams), Kind::Static(solved)) = (&view.beams, result.kind())
-        && let Ok(plot) = crate::beam_plot::BeamPlot::new(&s.model, solved, beams, view.bands, s.units())
+        && let Ok(plot) = crate::beam_plot::BeamPlot::new(s, solved, beams, view.bands, s.units())
     {
         let plot = plot.in_view(view, s.units());
         let size = Show::DEFAULT.extent(base).diagonal();
@@ -878,6 +882,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let (min, max) = crate::results::plot_range(field, nodes, &values)?;
         Some((field, min, max, values))
     });
+    let elements = scene.lines.len();
     // Before the section, which cuts the streamlines too.
     if let Some(f) = &flow {
         crate::flow::draw(f, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
@@ -895,28 +900,32 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         // The beams' von Mises stress, on their sections and in the same bands.
         let stress = match (field, result.kind()) {
             (crate::results::Field::VonMises, Kind::Static(solved)) => crate::beam_plot::BeamPlot::beside(
-                &s.model,
+                s,
                 solved,
                 view.bands,
                 &fieldcraft_model::DisplaySystem::new(fieldcraft_model::units::Preset::MKgS),
             ),
             _ => None,
         };
-        let largest = stress.as_ref().map_or(max.1, |b| b.max.value.max(max.1));
-        if let (Some(b), Some((_, _, most))) = (stress.as_ref().filter(|b| b.max.value > max.1), &mut shown.contour) {
-            *most = (b.max.node, b.max.value);
+        // The beams' ends of the range are the picture's where they are further out.
+        let (mut min, mut max, mut extrema) = (min, max, extrema);
+        if let Some(b) = &stress {
+            if b.min.value < min.1 {
+                (min, extrema.0) = ((b.min.node, b.min.value), (b.min.node, b.min.value));
+            }
+            if b.max.value > max.1 {
+                (max, extrema.1) = ((b.max.node, b.max.value), (b.max.node, b.max.value));
+            }
+            shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
         }
         let mut bands = match fv.map(|f| crate::fv::fields::wall_nodes(&s.model, f)).filter(|w| !w.is_empty()) {
             Some(wall) => {
                 let (lo, hi) = fieldcraft_render::contour::layer_range(nodes, &values, &wall, field.is_signed()).range;
                 view.bands(lo, hi)
             }
-            None => view.bands(min.1, largest),
+            None => view.bands(min.1, max.1),
         };
-        shown.contour_shown = Some((
-            [extrema.0.1, extrema.1.1.max(if stress.is_some() { largest } else { f64::NEG_INFINITY })].map(|v| field.shown(result, v, s.units())),
-            field.unit(result, s.units()),
-        ));
+        shown.contour_shown = Some(([extrema.0.1, extrema.1.1].map(|v| field.shown(result, v, s.units())), field.unit(result, s.units())));
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
         } else if field.is_fatigue() {
@@ -930,7 +939,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         for tri in &drawn.tris {
             banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
         }
-        contour_line_elements(&mut scene, &drawn, field, &at, &bands, &color, stress.as_ref());
+        contour_line_elements((&mut scene, elements), &drawn, field, &at, &bands, &color, stress.as_ref());
         scene.tris.extend(context_tris(&drawn, p));
         if let Some(cut) = cut {
             crate::flow::draw_cut(cut, &at, &bands, &color, &mut scene);

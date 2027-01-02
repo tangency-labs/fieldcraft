@@ -47,8 +47,8 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     fieldcraft_io::fs::write_output(std::path::Path::new(&path), &png)?;
     let mut out = json!({"path": path, "size": [w, h], "renderer": renderer});
     // The picture leaves the window that marks an old result as stale, and draws today's loads on it.
-    if let Some(step) = s.results_view.as_ref().map(|v| &v.step)
-        && s.latest_result(step).is_some_and(|(r, current)| !current && r.drawn_in(s))
+    if let Some(step) = &framed.shown.step
+        && s.latest_result(step).is_some_and(|(_, current)| !current)
     {
         out["warnings"] = json!([format!(
             "the picture shows an old result: the model changed since step `{step}` was solved. Solve it again and save the picture anew"

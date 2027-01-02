@@ -105,14 +105,22 @@ pub(crate) fn number(v: f64) -> String {
     if text == "-0" { "0".into() } else { text }
 }
 
+/// The ends of the legend of `shown` (a contour's or the beams' part of the report): its clamp where it has one, else
+/// the range of the colours, that of the field and of the beams drawn beside it.
+fn legend_ends(shown: &Value) -> Option<(f64, f64)> {
+    let end = |k: &str, further: fn(f64, f64) -> f64| {
+        let colours = || [&shown["range"], &shown["beams"]].into_iter().filter_map(|of| of[k]["value"].as_f64()).reduce(further);
+        shown["legend"][k].as_f64().or_else(colours)
+    };
+    Some((end("min", f64::min)?, end("max", f64::max)?))
+}
+
 /// The caption bar of a picture showing `report` (the results display's reply).
 fn bar(s: &Session, render: &Render, report: &Value) -> Bar {
     let display = s.units();
     let legend = report.get("contour").or_else(|| report.get("beams")).filter(|_| render.legend).and_then(|c| {
         let unit = c["unit"].as_str().map(|u| format!(" {u}")).unwrap_or_default();
-        // The legend's clamp where it has one, else the field's range.
-        let end = |k: &str| c["legend"][k].as_f64().or_else(|| c["range"][k]["value"].as_f64());
-        let (low, high) = (end("min")?, end("max")?);
+        let (low, high) = legend_ends(c)?;
         let bands = s.results_view.as_ref().map_or(crate::results::DEFAULT_BANDS, |v| v.bands);
         let palette = Palette::LIGHT;
         let stops = palette.contour;
@@ -296,6 +304,21 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The legend under a picture has the ends of its colours: those of the beams beside a contour too, and its clamp's.
+    #[test]
+    fn a_legend_covers_the_beams_beside_a_contour() {
+        let end = |v: f64| json!({"value": v});
+        let mut shown = json!({"range": {"min": end(3.0), "max": end(20.0)}});
+        assert_eq!(legend_ends(&shown), Some((3.0, 20.0)));
+        shown["beams"] = json!({"min": end(1.0), "max": end(100.0), "notes": []});
+        assert_eq!(legend_ends(&shown), Some((1.0, 100.0)));
+        shown["beams"] = json!({"min": end(5.0), "max": end(10.0)});
+        assert_eq!(legend_ends(&shown), Some((3.0, 20.0)));
+        shown["legend"] = json!({"min": 0.0, "max": 50.0});
+        assert_eq!(legend_ends(&shown), Some((0.0, 50.0)));
+        assert_eq!(legend_ends(&json!({"range": null})), None);
+    }
 
     fn dir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("fieldcraft-render-{tag}-{}", std::process::id()));

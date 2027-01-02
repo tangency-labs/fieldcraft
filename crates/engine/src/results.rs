@@ -1219,11 +1219,16 @@ pub(crate) fn has_nodal_stress(r: &StaticResult) -> bool {
     !r.stress.is_empty() && !(r.elements.is_empty() && r.shells.is_empty())
 }
 
-/// Whether a static result is of beams with sections to draw a stress on, and of nothing with a stress at its nodes.
-pub(crate) fn beams_alone(r: &StepResult, model: &Model) -> bool {
+/// Whether a static result has beams with section forces and, for a `stress`, the model a beam section to draw it on.
+pub(crate) fn has_beams(r: &StepResult, model: &Model, stress: bool) -> bool {
     let Kind::Static(s) = r.kind() else { return false };
     let drawn = |k: &fieldcraft_model::SectionKind| matches!(k, fieldcraft_model::SectionKind::Beam { profile, .. } if !matches!(profile, fieldcraft_model::BeamProfile::General { .. }));
-    r.grid().is_none() && !s.beams.is_empty() && !has_nodal_stress(s) && model.sections().values().any(|x| drawn(&x.kind))
+    !s.beams.is_empty() && (!stress || model.sections().values().any(|x| drawn(&x.kind)))
+}
+
+/// Whether a static result is of beams with sections to draw a stress on, and of nothing with a stress at its nodes.
+pub(crate) fn beams_alone(r: &StepResult, model: &Model) -> bool {
+    r.grid().is_none() && has_beams(r, model, true) && !matches!(r.kind(), Kind::Static(s) if has_nodal_stress(s))
 }
 
 /// What a contour of a stress, a factor of safety or a fatigue field says of the beams, whose stress no node has: how
@@ -1666,9 +1671,10 @@ impl Session {
                     out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label_in(r) }, "unit": f.unit(r, display), "range": ends});
                     // The beams' own largest, beside the nodes'.
                     if let (Field::VonMises, Kind::Static(solved)) = (f, r.kind())
-                        && let Some(plot) = crate::beam_plot::BeamPlot::beside(&self.model, solved, v.bands, display)
+                        && let Some(plot) = crate::beam_plot::BeamPlot::beside(self, solved, v.bands, display)
                     {
-                        out["contour"]["beams"] = json!({"max": {"value": plot.max.value, "element": plot.max.element}, "notes": plot.notes});
+                        let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element});
+                        out["contour"]["beams"] = json!({"min": end(&plot.min), "max": end(&plot.max), "notes": plot.notes});
                     }
                     if let Some(left_out) = beams_left_out(r, f) {
                         out["contour"]["left_out"] = json!(left_out);
@@ -1688,7 +1694,7 @@ impl Session {
             }
         }
         if let (Some(view), Kind::Static(solved)) = (&v.beams, r.kind()) {
-            match crate::beam_plot::BeamPlot::new(&self.model, solved, view, v.bands, display).map(|p| p.in_view(v, display)) {
+            match crate::beam_plot::BeamPlot::new(self, solved, view, v.bands, display).map(|p| p.in_view(v, display)) {
                 Ok(plot) => {
                     let legend = &plot.bands;
                     let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element, "node": p.node});

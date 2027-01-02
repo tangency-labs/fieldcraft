@@ -6,6 +6,7 @@
 //! units ([`Plot::units`]): the result is stored in SI and converted here as it is shown.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
+use fieldcraft_engine::beam_plot::Peak;
 use fieldcraft_engine::flow::SliceView;
 use fieldcraft_engine::results::{ComponentCheck, Field, FluidResult, Kind, Quantity, shown as shown_in, true_scale, unit_of, with_unit as titled};
 use fieldcraft_explicit::{Energies, ExplicitResult};
@@ -17,6 +18,7 @@ use crate::ModelApp;
 use crate::results::{Plot, components, count, number, number_in, with_unit};
 use crate::shell::LegendAnchor;
 use crate::theme::Tokens;
+use fieldcraft_render::Vec3;
 use fieldcraft_render::contour::min_max;
 use solidcraft_ui_kit as kit;
 use solidcraft_ui_kit::BackingTooltipExt as _;
@@ -58,10 +60,10 @@ pub fn show(app: &mut ModelApp, ui: &mut egui::Ui, rect: Rect, t: &Tokens) {
         layout = legend_layout(&plot, &painter, rect, beside, &avoid, app.ui.legend_anchor, t);
     }
     // The markers and their labels keep off the legend: its Max and Min lines name a node under it.
-    let covered = plot.contour.as_ref().map(|_| layout.frame);
+    let covered = (plot.contour.is_some() || plot.beams.is_some()).then_some(layout.frame);
     let extremes = legend(&plot, &painter, layout, t);
     // A clean capture is the picture alone: no pins and no probe card over it.
-    let placed = if app.ui.result_extremes && app.chrome_drawn() { markers(app, &plot, &painter, rect, covered, t) } else { Vec::new() };
+    let placed = if app.chrome_drawn() { markers(app, &plot, &painter, rect, covered, t) } else { Vec::new() };
     // The probe card keeps clear of the cards and the controls over the viewport, so its close
     // button can be hit.
     let avoid: Vec<Rect> = placed.iter().chain(&app.viewport.overlays).copied().collect();
@@ -166,11 +168,30 @@ fn fluid_frame_line(playing: bool, k: usize, n: usize) -> String {
     }
 }
 
+/// An end of a contour's range: a node's (a cell's) value, or that of a beam's section near the node.
+#[derive(Clone, Copy)]
+struct End<'a> {
+    value: f64,
+    node: u32,
+    beam: Option<&'a Peak>,
+}
+
+/// A contour's largest and smallest value. Beside it the beams share its bands, and may have either.
+fn contour_ends(plot: &Plot) -> Option<[End<'_>; 2]> {
+    let c = plot.contour.as_ref()?;
+    let end = |(node, value): (u32, f64), beam: Option<&'_ Peak>, further: fn(f64, f64) -> bool| match beam.filter(|b| further(b.value, value)) {
+        Some(b) => (b.value, b.node, true),
+        None => (value, node, false),
+    };
+    let beams = plot.beams.as_deref();
+    let (most, least) = (beams.map(|b| &b.max), beams.map(|b| &b.min));
+    let (max, min) = (end(c.max, most, |a, b| a > b), end(c.min, least, |a, b| a < b));
+    Some([(max, most), (min, least)].map(|((value, node, beams), peak)| End { value, node, beam: peak.filter(|_| beams) }))
+}
+
 /// What the legend's swatches read: the contour's bands and range, or the beam diagrams'.
 fn legend_scale(plot: &Plot) -> Option<(&fieldcraft_render::contour::Bands, f64, f64)> {
-    let field = plot.contour.as_ref().map(|c| (&c.bands, c.min.1, c.max.1));
-    // Beside a contour the beams share its bands, and may have its largest value.
-    let field = field.map(|(bands, min, max)| (bands, min, plot.beams.as_ref().map_or(max, |b| b.max.value.max(max))));
+    let field = plot.contour.as_ref().zip(contour_ends(plot)).map(|(c, [max, min])| (&c.bands, min.value, max.value));
     field.or_else(|| plot.beams.as_ref().map(|b| (&b.bands, b.min.value, b.max.value)))
 }
 
@@ -208,7 +229,7 @@ fn deformation(plot: &Plot) -> String {
 fn extreme_lines(plot: &Plot) -> Option<[(String, u32); 2]> {
     if let Some(b) = plot.beams.as_ref().filter(|_| plot.contour.is_none()) {
         let scale = b.max.value.abs().max(b.min.value.abs());
-        let line = |what: &str, p: &fieldcraft_engine::beam_plot::Peak| {
+        let line = |what: &str, p: &Peak| {
             (
                 format!("{what} {} in element {}", with_unit(number_in(p.value, scale), Some(b.unit.as_str()).filter(|u| !u.is_empty())), p.element),
                 p.node,
@@ -218,7 +239,8 @@ fn extreme_lines(plot: &Plot) -> Option<[(String, u32); 2]> {
     }
     let l = plot.contour.as_ref()?;
     let unit = l.field.unit(&plot.result, &plot.units);
-    let scale = l.max.1.abs().max(l.min.1.abs());
+    let ends = contour_ends(plot)?;
+    let scale = ends[0].value.abs().max(ends[1].value.abs());
     let at = |node: u32| match plot.extreme_position(node).filter(|_| plot.is_fluid()) {
         Some(p) => {
             let at = fieldcraft_engine::results::shown_all(Quantity::Length, [p.x, p.y, p.z], &plot.units);
@@ -226,12 +248,12 @@ fn extreme_lines(plot: &Plot) -> Option<[(String, u32); 2]> {
         }
         None => format!("at node {node}"),
     };
-    let line = |what: &str, (node, v): (u32, f64)| (format!("{what} {} {}", with_unit(number_in(v, scale), unit.as_deref()), at(node)), node);
-    let most = match plot.beams.as_ref().filter(|b| b.max.value > l.max.1) {
-        Some(b) => (format!("Max {} in element {}", with_unit(number_in(b.max.value, b.max.value), unit.as_deref()), b.max.element), b.max.node),
-        None => line("Max", l.max),
+    let line = |what: &str, end: End<'_>| {
+        let place = end.beam.map_or_else(|| at(end.node), |b| format!("in element {}", b.element));
+        (format!("{what} {} {place}", with_unit(number_in(end.value, scale), unit.as_deref())), end.node)
     };
-    Some([most, line("Min", l.min)])
+    let [most, least] = ends;
+    Some([line("Max", most), line("Min", least)])
 }
 
 /// The legend's frame of `n`, `k` counted from 0 like the slider and `results.frame`: a time
@@ -518,10 +540,12 @@ fn label_at(painter: &egui::Painter, at: Pos2, text: String, bounds: Rect, taken
 /// labels went.
 fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, legend: Option<Rect>, t: &Tokens) -> Vec<Rect> {
     let mut placed = Vec::new();
+    // Nothing is marked where the section plane took the model away.
+    let kept = |p: &Vec3| app.session.section.is_none_or(|cut| cut.distance(*p) <= 0.0);
     if let Some(b) = plot.beams.as_ref().filter(|b| b.view.labels && plot.contour.is_none()) {
         let scale = b.max.value.abs().max(b.min.value.abs());
         for p in &b.peaks {
-            let Some(at) = b.position(p, &plot.display, plot.size).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
+            let Some(at) = b.position(p, &plot.display, plot.size).filter(kept).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
             if rect.contains(at) && !legend.is_some_and(|l| l.contains(at)) {
                 // The largest first, each beside its point or not at all: a label pushed away from
                 // a crowded joint would be read at another.
@@ -533,18 +557,22 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
             }
         }
     }
-    let Some(l) = &plot.contour else { return placed };
+    let Some((l, [most, least])) = plot.contour.as_ref().zip(contour_ends(plot)).filter(|_| app.ui.result_extremes) else { return placed };
     let unit = l.field.unit(&plot.result, &plot.units);
-    let scale = l.max.1.abs().max(l.min.1.abs());
+    let scale = most.value.abs().max(least.value.abs());
     let (high, low) = (t.contour[4], t.contour[0]);
     // The Min label keeps off the Max label when the two cells are close on screen.
-    for (what, (node, v), color) in [("Max", l.max, high), ("Min", l.min, low)] {
-        let Some(at) = plot.extreme_position(node).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
+    for (what, end, color) in [("Max", most, high), ("Min", least, low)] {
+        let place = match (end.beam, &plot.beams) {
+            (Some(peak), Some(b)) => b.position(peak, &plot.display, plot.size),
+            _ => plot.extreme_position(end.node),
+        };
+        let Some(at) = place.filter(kept).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
         if !rect.contains(at) || legend.is_some_and(|l| l.contains(at)) {
             continue;
         }
         painter.circle(at, 5.0, color, Stroke::new(2.0, t.overlay_text));
-        let text = format!("{what} {}", with_unit(number_in(v, scale), unit.as_deref()));
+        let text = format!("{what} {}", with_unit(number_in(end.value, scale), unit.as_deref()));
         placed.extend(label_beside(painter, at, text, rect, legend, &placed, t));
     }
     placed

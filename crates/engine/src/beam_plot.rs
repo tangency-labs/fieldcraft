@@ -24,8 +24,8 @@ use fieldcraft_solver::{BeamResult, StaticResult};
 use serde::{Deserialize, Serialize};
 
 use crate::cmd::beam_diagram::{Cuts, Part, members};
-use crate::cmd::beam_stress::{Assessed, BEYOND, LEFT_OUT, assessed, notes, shear_note};
-use crate::{EngineError, Result};
+use crate::cmd::beam_stress::{Assessed, BEYOND, LEFT_OUT, STATIONS, assessed, notes, shear_note};
+use crate::{EngineError, Result, Session};
 
 /// The largest value's height as a share of the model's size: the automatic deformation scale's.
 pub const DEFAULT_SIZE: f64 = 0.1;
@@ -324,15 +324,25 @@ impl Piece {
 }
 
 impl BeamPlot {
-    /// The diagrams of `view` for `r`, solved on `model`, with `bands` colour bands.
-    pub fn new(model: &Model, r: &StaticResult, view: &BeamView, bands: u32, units: &DisplaySystem) -> Result<BeamPlot> {
-        let beams: Vec<&BeamResult> = match &view.set {
+    /// The diagrams of `view` for `r`, a result of `s`, with `bands` colour bands: of the beams that are not hidden. A
+    /// stress takes the sections and materials of the model as it is, so it needs a result solved on that.
+    pub fn new(s: &Session, r: &StaticResult, view: &BeamView, bands: u32, units: &DisplaySystem) -> Result<BeamPlot> {
+        let model = &s.model;
+        if view.quantity.is_stress() && !s.latest_result(&r.step).is_some_and(|(_, current)| current) {
+            return Err(EngineError::Params("the stress in beams requires a current static result; solve again".into()));
+        }
+        let hidden = s.hidden_elements();
+        let mut beams: Vec<&BeamResult> = match &view.set {
             None => r.beams.iter().collect(),
             Some(name) => {
                 let within: std::collections::BTreeSet<u32> = model.resolve_set(name)?.elements.into_iter().collect();
                 r.beams.iter().filter(|b| within.contains(&b.label)).collect()
             }
         };
+        // With every one hidden the legend stays as it is with them shown.
+        if beams.iter().any(|b| !hidden.contains(&b.label)) {
+            beams.retain(|b| !hidden.contains(&b.label));
+        }
         if beams.len() > MAX_BEAMS {
             return Err(EngineError::invalid("set", format!("{} beams are more than the {MAX_BEAMS} drawn at once: name a set", beams.len())));
         }
@@ -375,11 +385,14 @@ impl BeamPlot {
         let largest = min.value.abs().max(max.value.abs());
         peaks.retain(|p| p.value.abs() > ROUND_OFF * largest);
         peaks.sort_by(|a, b| b.value.abs().total_cmp(&a.value.abs()));
-        // Members that meet carry one moment to each other: said once.
+        // Members that meet carry one moment to each other: said once. A value in the middle of a member is its own.
+        let at_end = |p: &Peak| p.t == 0.0 || p.t == 1.0;
         let mut said: Vec<Peak> = Vec::new();
         for p in peaks {
             if said.len() < MAX_LABELS
-                && !said.iter().any(|q| q.node == p.node && q.from == p.from && (q.value.abs() - p.value.abs()).abs() <= ROUND_OFF * largest)
+                && !said.iter().any(|q| {
+                    q.node == p.node && at_end(q) && at_end(&p) && q.from == p.from && (q.value.abs() - p.value.abs()).abs() <= ROUND_OFF * largest
+                })
             {
                 said.push(p);
             }
@@ -396,11 +409,11 @@ impl BeamPlot {
     }
 
     /// The von Mises stress of a result's beams beside a contour of the other elements'; `None` when no beam has one.
-    pub fn beside(model: &Model, r: &StaticResult, bands: u32, units: &DisplaySystem) -> Option<BeamPlot> {
+    pub fn beside(s: &Session, r: &StaticResult, bands: u32, units: &DisplaySystem) -> Option<BeamPlot> {
         if r.beams.is_empty() {
             return None;
         }
-        BeamPlot::new(model, r, &BeamView::von_mises(), bands, units).ok()
+        BeamPlot::new(s, r, &BeamView::von_mises(), bands, units).ok()
     }
 
     /// The same diagrams with the legend `view` gives: a stress's over its range, where one is set.
@@ -413,9 +426,13 @@ impl BeamPlot {
         self
     }
 
-    /// The same diagrams times `factor`, in the same bands (a proportional load, animated).
+    /// The same diagrams times `factor`, in the same bands (a proportional load, animated). A utilisation assesses the
+    /// solved load, as the safety factor beside it, and stays.
     pub fn scaled(&self, factor: f64) -> BeamPlot {
         let mut out = self.clone();
+        if self.view.quantity == BeamQuantity::Utilisation {
+            return out;
+        }
         for c in &mut out.curves {
             for (_, v) in &mut c.samples {
                 *v *= factor;
@@ -727,7 +744,11 @@ impl BeamPlot {
                 // Where the value crosses a band's boundary.
                 let mut cuts = vec![a, b];
                 if v0 != v1 {
-                    cuts.extend((1..bands.count).map(|k| t0 + (bands.level(k) - v0) / (v1 - v0) * (t1 - t0)).filter(|t| a < *t && *t < b));
+                    cuts.extend(
+                        (1..bands.count + u32::from(bands.over))
+                            .map(|k| t0 + (bands.level(k) - v0) / (v1 - v0) * (t1 - t0))
+                            .filter(|t| a < *t && *t < b),
+                    );
                     cuts.sort_by(f64::total_cmp);
                 }
                 for w in cuts.windows(2) {
@@ -822,7 +843,7 @@ fn stress_curve(
 ) -> Result<Option<Curve>> {
     let label = part.beam.label;
     let Some((own, fibres)) = sections.get(&label).and_then(|a| Some((a, a.fibres.clone()?))) else { return Ok(None) };
-    let samples = own.along(model, part, CURVE + 1)?;
+    let samples = own.along(model, part, STATIONS)?;
     let [a, b] = part.ends;
     let nodes = match model.element(label).and_then(|e| e.nodes.get(2)) {
         Some(&middle) => vec![a, middle, b],
@@ -895,7 +916,8 @@ fn labelled(lo: Peak, hi: Peak, curves: &[Curve], first: usize) -> Vec<Peak> {
     let k = curves.len() / 2;
     // The middle of the middle element, or the joint of two.
     let t = if curves.len().is_multiple_of(2) { 0.0 } else { 0.5 };
-    curves.get(k).map(|c| Peak { element: c.element, curve: first + k, t, ..hi }).into_iter().collect()
+    let node = |c: &Curve| c.nodes.first().copied().unwrap_or(hi.node);
+    curves.get(k).map(|c| Peak { element: c.element, node: node(c), curve: first + k, t, ..hi }).into_iter().collect()
 }
 
 /// A label's number: four significant figures, as a power of ten from a million up.
@@ -998,7 +1020,7 @@ mod tests {
         let v = s.results_view.as_ref().unwrap();
         let (r, _) = s.latest_result(&v.step).unwrap();
         let Kind::Static(r) = r.kind() else { panic!("static") };
-        BeamPlot::new(&s.model, r, v.beams.as_ref().unwrap(), v.bands, s.units()).unwrap()
+        BeamPlot::new(s, r, v.beams.as_ref().unwrap(), v.bands, s.units()).unwrap()
     }
 
     /// The model as drawn, its size, and the drawn scene with every band in a colour of its own.
@@ -1237,6 +1259,7 @@ mod tests {
     fn a_stress_legend_can_be_limited() {
         let mut s = frame();
         s.execute("model.material.strength", &json!({"name": "Steel", "yield": 235})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
         let free = s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
         let most = free["beams"]["range"]["max"]["value"].as_f64().unwrap();
         let limit = (0.6 * most).round();
@@ -1293,7 +1316,7 @@ mod tests {
         let s = frame();
         let (r, _) = s.latest_result("Load").unwrap();
         let Kind::Static(r) = r.kind() else { panic!("static") };
-        let plot = || BeamPlot::new(&s.model, r, &BeamView::von_mises(), 9, s.units()).unwrap();
+        let plot = || BeamPlot::new(&s, r, &BeamView::von_mises(), 9, s.units()).unwrap();
         let (mesh, _) = bent(&s);
         let color = |b: Option<u32>| b.map_or(Rgb(9, 9, 9), |k| Rgb(k as u8, 200, 100));
         let (still, moving) = (plot(), plot());
@@ -1345,6 +1368,96 @@ mod tests {
         assert_eq!((r["warnings"].as_array().map(Vec::len), &s.results_view), (Some(0), &shown), "{r}");
         let text = serde_json::to_string(&s.view.views).unwrap();
         assert_eq!(serde_json::from_str::<Vec<fieldcraft_io::views::SavedView>>(&text).unwrap(), s.view.views);
+    }
+
+    /// A stress's legend limits are kept by a saved view, in the units of the picture, and a utilisation's, which has none.
+    /// One saved with nothing shown brings nothing back, also from another step's view.
+    #[test]
+    fn a_saved_view_keeps_a_stress_legends_limits() {
+        let mut s = frame();
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": 235})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let camera = json!({"yaw": 30, "pitch": 20});
+        for (quantity, max) in [("von_mises", 42.0), ("utilisation", 0.5)] {
+            s.execute("results.beam.show", &json!({"quantity": quantity, "range": {"max": max}})).unwrap();
+            s.execute("view.save", &json!({"name": quantity, "camera": camera})).unwrap();
+            let limited = plot(&s).in_view(s.results_view.as_ref().unwrap(), s.units()).bands;
+            assert!((limited.max - max).abs() < 1e-9 * max, "{limited:?}");
+            let shown = s.results_view.clone().unwrap();
+            s.execute("results.contour", &json!({"field": "displacement"})).unwrap();
+            let r = s.execute("view.restore", &json!({"name": quantity})).unwrap();
+            let back = s.results_view.as_ref().unwrap();
+            assert_eq!((r["warnings"].as_array().map(Vec::len), &back.beams), (Some(0), &shown.beams), "{r}");
+            assert!((back.range_max.unwrap() / shown.range_max.unwrap() - 1.0).abs() < 1e-12 && back.range_min.is_none());
+        }
+        s.execute("results.beam.show", &json!({"quantity": "none"})).unwrap();
+        s.execute("view.save", &json!({"name": "Bare", "camera": camera})).unwrap();
+        s.results_view = None;
+        s.execute("view.restore", &json!({"name": "Bare"})).unwrap();
+        assert!(s.results_view.as_ref().is_some_and(|v| v.beams.is_none() && v.contour.is_none()));
+    }
+
+    /// A stress is of the sections and materials the model has: after an edit it is withheld until the step is solved
+    /// again. The forces of the old solve are still shown, as its displacements are.
+    #[test]
+    fn a_stress_needs_a_current_solve() {
+        let mut s = frame();
+        s.execute("results.beam.show", &json!({"quantity": "von_mises"})).unwrap();
+        s.execute("model.material.strength", &json!({"name": "Steel", "yield": 235})).unwrap();
+        let r = s.results_report();
+        assert!(r["beams"].is_null() && r["beams_unavailable"].as_str().is_some_and(|e| e.contains("solve again")), "{r}");
+        for quantity in ["von_mises", "stress", "utilisation"] {
+            let e = s.execute("results.beam.show", &json!({"quantity": quantity})).unwrap_err().to_string();
+            assert!(e.contains("solve again"), "{e}");
+        }
+        s.execute("results.beam.show", &json!({"quantity": "M_y"})).unwrap();
+        assert!(s.results_report()["beams"]["range"].is_object());
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        s.execute("results.beam.show", &json!({"quantity": "utilisation"})).unwrap();
+        // At any moment of an animation it is the solved load's, as the safety factor beside it.
+        let p = plot(&s);
+        let half = p.scaled(0.5);
+        assert!(half.max == p.max && (half.safety_factor.unwrap() * half.max.value - 1.0).abs() < 1e-12);
+    }
+
+    /// Solved again with a section no stress can be drawn on, a view of the stress shows what there is; switching the
+    /// contour off takes the stress off too, and leaves a diagram.
+    #[test]
+    fn a_stress_view_goes_with_its_sections() {
+        let mut s = frame();
+        s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
+        assert!(s.results_view.as_ref().unwrap().beams.is_some());
+        s.execute("results.contour", &json!({"field": "none"})).unwrap();
+        assert!(s.results_view.as_ref().unwrap().beams.is_none());
+        s.execute("results.beam.show", &json!({"quantity": "N"})).unwrap();
+        s.execute("results.contour", &json!({"field": "none"})).unwrap();
+        assert!(s.results_view.as_ref().unwrap().beams.is_some());
+        s.execute("results.beam.show", &json!({"quantity": "von_mises"})).unwrap();
+        let general = json!({"type": "general", "area": 45000, "iy": 3.375e8, "iz": 8.4375e7, "torsion": 2.3e8, "shear_y": 37500, "shear_z": 37500});
+        for (name, o) in [("columns", [0, 1, 0]), ("girders", [-1, 1, 0])] {
+            let kind = json!({"type": "beam", "profile": general, "orientation": o});
+            s.execute("model.section.edit", &json!({"name": name, "set": name, "material": "Steel", "kind": kind})).unwrap();
+        }
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let v = s.results_view.as_ref().unwrap();
+        assert!(v.beams.is_none() && v.contour.is_some(), "{v:?}");
+    }
+
+    /// Lines drawn after the model's own, such as streamlines, stay where the line elements are drawn again in colours.
+    #[test]
+    fn recoloured_line_elements_leave_later_lines() {
+        let s = frame();
+        let (mesh, _) = crate::view::display(&s);
+        let mut scene = crate::view::build(&mesh, s.style, Show::DEFAULT, &Palette::LIGHT);
+        let elements = scene.lines.len();
+        let later = SceneLine { a: Vec3::ZERO, b: Vec3::X, color: Rgb(1, 2, 3), width: 1.0 };
+        scene.lines.extend([later; 3]);
+        let bands = Bands::new(0.0, 1.0, 9);
+        let field = crate::results::Field::Displacement;
+        crate::view::contour_line_elements((&mut scene, elements), &mesh, field, &|_| 0.5, &bands, &|_| Rgb(7, 7, 7), None);
+        assert_eq!(scene.lines.iter().filter(|l| l.color == later.color).count(), 3);
+        let first = elements - mesh.lines.len();
+        assert!(scene.lines[first..scene.lines.len() - 3].iter().all(|l| l.color == Rgb(7, 7, 7)));
     }
 
     /// Under a diagram the members are their axes: nothing hides a small value beside them. In

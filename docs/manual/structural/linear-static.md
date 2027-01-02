@@ -273,7 +273,7 @@ The reply (in the display units):
 | `step`, `dofs`, `equations`, `factor_entries` | the step, its unknowns, the free ones solved for, the factor's entries |
 | `max_displacement` | `{node, value}`: the largest displacement magnitude |
 | `max_von_mises` | `{node, value}`: the largest nodal von Mises stress; null in a model of beams alone, whose stress is not at their nodes: see `max_beam_von_mises`. Beside other elements a warning says that the beams are not in it |
-| `max_beam_von_mises` | `{element, value}`: the largest von Mises stress in the beams' sections ([below](#stress-in-beam-sections)); null without beams |
+| `max_beam_von_mises` | `{element, value}`: the largest von Mises stress in the beams' sections ([below](#stress-in-beam-sections)), of the beams that have one: null without beams, and when all are of a `general` profile, pipes under pressure or I sections with a web wider than half their flanges. The `warnings` of `results.beam.stress` count those left out |
 | `applied_total`, `reaction_total` | force sums along X, Y, Z (moments excluded); a component below 10⁻⁹ of the sum of the terms' magnitudes is set to 0 |
 | `reference_points` | per coupled reference point: `name`, `label`, `displacement` (3 translations, 3 rotations), `reaction` (forces, moments) |
 | `max_temperature` | coupled steps: `{node, value}` |
@@ -326,8 +326,10 @@ bending moments M_y and M_z along beams (`path` writes them as a CSV table).
   load at a node inside a member shows as two values at the same `s`, one of each element. Three-node beams
   give their end values only, so a load at their middle node shows at their ends.
 - **Corners and bends.** Where the section's axes turn along a member (`axes_turn`), the values
-  are in each element's own axes at that point; a curved three-node beam has other axes at each end. The reply
-  gives the axes at the member's start (`axes`).
+  are in the axes of the cut at that point; a curved three-node beam has other axes at each end. The reply
+  gives the axes of the cut at the member's start (`axes`). Where two-node beams stand for a curve, the cuts
+  turn along each element to stay square to it: its force there is the same, but read in turned axes its
+  components are no longer straight lines and parabolas.
 
 `results.beam.show` draws them in place of a contour: `diagram` the curve along each member,
 `members` the members in the legend's colours (grey otherwise), `labels` each member's largest and
@@ -386,7 +388,7 @@ load raises near itself. Replies and the legend say so.
   counted in `warnings`.
 - **Along the member** the normal stress' peaks between the nodes of two-node beams are found exactly,
   and von Mises is looked at there, at the ends and between. Over the section it is looked for at
-  points along the walls' faces, which can miss a peak between two of them by about 0.3 %.
+  points along the walls' faces and all over a solid section, which can miss a peak between them by about 0.5 %.
   Three-node beams are looked at at their ends.
 - **A rectangle wider than it is deep** along the shear force has more at the middle of its sides than the
   3 V/2 A of the mean: 1.15 times that for a square, 2.1 times for a strip four times as wide as deep (ν = 0.3).
@@ -396,7 +398,11 @@ load raises near itself. Replies and the legend say so.
   of a material without a yield strength have none. Pipes under pressure have neither, as their hoop
   stress is not part of this stress.
 - The nodes of beams have no stress of their own: it differs over the section, and a node has one
-  value. `max_von_mises` and the contour of the safety factor are of the other elements.
+  value. `max_von_mises` and, beside other elements, the contour of the safety factor are of those others.
+  In a model of beams alone `results.contour` with `safety_factor` shows the utilisation on their sections,
+  its inverse.
+- **After an edit** the stress is withheld until the step is solved again: it is of the sections and the
+  materials of the solve. The section forces stay, as the displacements do.
 
 The shear stresses are checked to add up to their forces, to cross no free surface, and against
 textbook peaks; for rectangles, boxes and I sections, slender and stocky, the largest one of each

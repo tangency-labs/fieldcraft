@@ -389,7 +389,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
     let waiting = view.contour.is_some_and(Field::is_fatigue) && session.fatigue_takes_long(&view.step);
     // The beams' own von Mises stress, on their sections, beside the contour of the other elements'.
     let beside = match (view.contour, result.kind()) {
-        (Some(Field::VonMises), Kind::Static(r)) => BeamPlot::beside(&session.model, r, view.bands, units).map(Arc::new),
+        (Some(Field::VonMises), Kind::Static(r)) => BeamPlot::beside(session, r, view.bands, units).map(Arc::new),
         _ => None,
     };
     let contour = view.contour.filter(|_| !waiting).and_then(|field| {
@@ -428,7 +428,7 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         } else {
             (min.1, max.1)
         };
-        let hi = beside.as_ref().map_or(hi, |b| hi.max(b.max.value));
+        let (lo, hi) = beside.as_ref().map_or((lo, hi), |b| (lo.min(b.min.value), hi.max(b.max.value)));
         // A finite-volume step's automatic range leaves out its wall layer, whose shear dwarfs the wake.
         let wall_nodes = match result.kind() {
             Kind::FluidFv(f) => fieldcraft_engine::fv::fields::wall_nodes(&session.model, f),
@@ -465,9 +465,9 @@ pub fn prepare(session: &Session, base: &DisplayMesh, pick: Pick, bodies: &[&str
         None => (None, None),
     };
     let beams = match (&view.beams, result.kind()) {
-        (Some(v), Kind::Static(r)) => Some(
-            BeamPlot::new(&session.model, r, v, view.bands, units).map(|b| Arc::new(b.in_view(view, units))).map_err(|e| Arc::from(e.to_string())),
-        ),
+        (Some(v), Kind::Static(r)) => {
+            Some(BeamPlot::new(session, r, v, view.bands, units).map(|b| Arc::new(b.in_view(view, units))).map_err(|e| Arc::from(e.to_string())))
+        }
         _ => beside.filter(|_| contour.is_some()).map(Ok),
     };
     Some(Prepared { scale: scale(session, view, result, pick, base), contour, flow, unavailable, waiting, flow_error, beams })
@@ -604,6 +604,7 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
         let color = |band: Option<u32>| band.map_or(rgb(t.no_result), |k| bands_color(&stops, rgb(t.contour_over), &beams.bands, k));
         beams.draw(&mut s, &plot.display, style, plot.size, &color, t.palette().mesh_edge);
     }
+    let elements = s.lines.len();
     // Before the section, which cuts a finite-volume step's streamlines too.
     if let Some(flow) = &plot.flow {
         let stops = t.contour_stops();
@@ -611,14 +612,21 @@ pub fn scene(plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, se
         fieldcraft_engine::flow::draw(flow, &mut s, &colors);
     }
     if !matches!(plot.result.kind(), Kind::Fluid(_)) {
-        contour_scene(&mut s, plot, style, show, t, session);
+        contour_scene((&mut s, elements), plot, style, show, t, session);
     }
     s
 }
 
 /// The plot's faces split into contour bands (and its section cut, its caps carrying the field) over the scene `s` of its
-/// elements as drawn.
-fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::Show, t: &Tokens, session: Option<&fieldcraft_engine::Session>) {
+/// elements as drawn, in its first `elements` lines.
+fn contour_scene(
+    (s, elements): (&mut Scene, usize),
+    plot: &Plot,
+    style: Style,
+    show: crate::scene::Show,
+    t: &Tokens,
+    session: Option<&fieldcraft_engine::Session>,
+) {
     let section = session.and_then(|x| x.section.map(|p| (x, p)));
     let palette = t.palette();
     // A finite-volume step's slice, drawn before the section so that the section cuts it too.
@@ -643,7 +651,15 @@ fn contour_scene(s: &mut Scene, plot: &Plot, style: Style, show: crate::scene::S
     for tri in &plot.display.tris {
         banded(tri.p, tri.nodes.map(|l| c.drawn_at(nodes, l)), tri.normal, &c.bands, &color, &mut s.tris);
     }
-    fieldcraft_engine::view::contour_line_elements(s, &plot.display, c.field, &|l| c.drawn_at(nodes, l), &c.bands, &color, plot.beams.as_deref());
+    fieldcraft_engine::view::contour_line_elements(
+        (s, elements),
+        &plot.display,
+        c.field,
+        &|l| c.drawn_at(nodes, l),
+        &c.bands,
+        &color,
+        plot.beams.as_deref(),
+    );
     s.tris.extend(fieldcraft_engine::view::context_tris(&plot.display, &palette));
     slice(s);
     if let Some((x, plane)) = &section {
