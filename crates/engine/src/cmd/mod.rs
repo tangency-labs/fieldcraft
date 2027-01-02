@@ -11,6 +11,7 @@ mod defeature;
 pub(crate) mod define;
 pub mod diagnostics;
 mod difference;
+mod draw;
 pub(crate) mod edit;
 mod em_results;
 mod extrude;
@@ -44,6 +45,7 @@ pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
 pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
+mod creeping;
 mod external;
 mod fluid_exchanger;
 mod fluid_forces;
@@ -322,6 +324,7 @@ pub static ALL: &[CommandSpec] = &[
     static_grid::STATIC_GRID,
     solve::NONLINEAR,
     solve::FREQUENCY,
+    creeping::CREEPING_FLOW,
     solve::HARMONIC,
     psd::PSD,
     solve::CAVITY,

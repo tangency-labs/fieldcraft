@@ -4323,6 +4323,66 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_CREEPING_FLOW: &[Field] = &[
+    reference("material", "Material", C::Material).help("The fluid: a material with a fluid behaviour, which gives its viscosity.").req(),
+    num("temperature", "Temperature", D::Temperature)
+        .help("The fluid's temperature, the same everywhere; needed by a Cross-WLF viscosity unless temperatures are given below.")
+        .hint("not needed"),
+    rows(
+        "temperatures",
+        "Boundary temperatures",
+        &[
+            reference("set", "Faces", C::Set).help("A set of faces, or of edges of an axisymmetric section: an inlet or a wall.").req(),
+            num("temperature", "Temperature", D::Temperature).help("The fluid's there; with a film coefficient, that of what lies behind.").req(),
+            positive("film", "Film coefficient", D::FilmCoefficient)
+                .help("The heat that passes per area and kelvin; held at the temperature when empty.")
+                .hint("held"),
+        ],
+    )
+    .help("With these the flow carries, conducts and makes heat, and its viscosity follows; every other face is insulated.")
+    .hint("one temperature"),
+    rows(
+        "solids",
+        "Conducting solids",
+        &[
+            reference("set", "Elements", C::Set).help("The solid's elements, which share the fluid's nodes where they touch it.").req(),
+            reference("material", "Material", C::Material).help("The material whose conductivity it has.").req(),
+        ],
+    )
+    .help("A nozzle or a die round the fluid that conducts its heat on; give the temperatures on its outside.")
+    .hint("none"),
+    rows(
+        "openings",
+        "Openings",
+        &[
+            reference("set", "Faces", C::Set).help("A flat set of faces, or of edges of an axisymmetric section.").req(),
+            num("pressure", "Pressure", D::Stress).help("The pressure outside it; or give the flow rate."),
+            num("flow_rate", "Flow rate in", D::VolumeFlow).help("The volume that flows in through it, negative for out; or give the pressure."),
+        ],
+    )
+    .help("Where the fluid comes in and goes out, at right angles; at least one has a pressure."),
+    rows(
+        "velocities",
+        "Moving walls and inlets",
+        &[
+            reference("set", "Faces", C::Set).help("A set of faces, or of edges of an axisymmetric section.").req(),
+            xyz("velocity", "Velocity", D::Velocity).help("The fluid's velocity there; radial, axial and 0 in an axisymmetric section.").req(),
+        ],
+    )
+    .help("Faces that move the fluid with them; every face not named anywhere is a wall at rest.")
+    .hint("none"),
+    references("symmetry", "Symmetry planes", C::Set).help("Flat sets of faces that nothing crosses and nothing drags at."),
+    reference("set", "Fluid", C::Set)
+        .help("The elements that are the fluid: tet10 or hex20, or the tri6 or quad8 of an axisymmetric section; every solid element but the conducting solids' when empty.")
+        .hint("every solid element"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose velocity and pressure the reply gives."),
+    flag("draw", "Show the flow")
+        .help("Shows the velocity, the pressure and the temperature on the mesh, in place of imported results.")
+        .def("false"),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

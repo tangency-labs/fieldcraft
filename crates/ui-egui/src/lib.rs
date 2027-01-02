@@ -1214,7 +1214,7 @@ impl ModelApp {
         if r.is_ok() && (changed || display) {
             self.follow_stage(id);
         }
-        self.open_solved(id, result);
+        self.open_solved(id, result, r.as_ref().ok());
         match &r {
             Ok(v) => {
                 // A rich reply of a query shows whole in the context panel (the reaction sums have
@@ -2060,10 +2060,12 @@ impl ModelApp {
         results::shown(&self.session).map(|(_, result, _)| Arc::as_ptr(result) as usize)
     }
 
-    /// A solve that put a new result on show opens the Results workspace, Study on its Results tab.
-    pub(crate) fn open_solved(&mut self, command: &str, before: Option<usize>) {
+    /// A solve that put a new result on show, a step's or what it `drew` on the mesh, opens the Results
+    /// workspace, Study on its Results tab.
+    pub(crate) fn open_solved(&mut self, command: &str, before: Option<usize>, reply: Option<&Value>) {
         let after = self.result_on_show();
-        if command.starts_with("solve.") && after.is_some() && after != before {
+        let drew = reply.and_then(|r| r.get("drawn")).and_then(Value::as_array).is_some_and(|names| !names.is_empty());
+        if command.starts_with("solve.") && (drew || after.is_some() && after != before) {
             self.ui.select_workspace(Workspace::Results);
         }
     }
@@ -7322,6 +7324,23 @@ mod tests {
         let final_frame = app.plot().unwrap();
         assert!(!Arc::ptr_eq(&initial, &final_frame));
         assert_ne!(initial.contour.as_ref().unwrap().values, final_frame.contour.as_ref().unwrap().values);
+    }
+
+    /// A flow drawn on the mesh is no step's result, and opens Results all the same; one that was not
+    /// drawn leaves the workspace.
+    #[test]
+    fn a_solve_that_draws_opens_results() {
+        let mut app = ModelApp::new(Session::default());
+        for (command, reply, opens) in [
+            ("solve.creeping_flow", json!({"drawn": ["Speed", "Pressure"]}), true),
+            ("solve.creeping_flow", json!({"drawn": []}), false),
+            ("solve.creeping_flow", json!({"volume": 1.0}), false),
+            ("mesh.hex.extrude", json!({"drawn": ["Speed"]}), false),
+        ] {
+            app.ui.select_workspace(Workspace::Model);
+            app.open_solved(command, None, Some(&reply));
+            assert_eq!(app.ui.workspace == Workspace::Results, opens, "{command} {reply}");
+        }
     }
 
     /// A solve run from the Model workspace opens Results with Study on its Results tab, the
