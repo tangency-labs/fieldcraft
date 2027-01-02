@@ -220,6 +220,13 @@ impl Quantities for Section {
                         f(Q::SecondMomentOfArea, v);
                     }
                 }
+                // The shear flexibilities are ratios of areas.
+                BeamProfile::Outline { area, iy, iz, torsion, shear_y: _, shear_z: _ } => {
+                    f(Q::Area, area);
+                    for v in [iy, iz, torsion] {
+                        f(Q::SecondMomentOfArea, v);
+                    }
+                }
             },
             SectionKind::Rod { area } => f(Q::Area, area),
             SectionKind::PlaneStress { thickness } | SectionKind::PlaneStrain { thickness } | SectionKind::GeneralizedPlaneStrain { thickness } => {
@@ -227,6 +234,17 @@ impl Quantities for Section {
             }
             SectionKind::AxisymmetricShell { thickness } => f(Q::Length, thickness),
         }
+    }
+}
+
+impl Quantities for SectionOutline {
+    fn quantities(&mut self, f: &mut dyn FnMut(Q, &mut f64)) {
+        let SectionOutline { loops, size, shear_centre } = self;
+        for p in loops.iter_mut().flatten() {
+            each(p, Q::Length, f);
+        }
+        f(Q::Length, size);
+        each(shear_centre, Q::Length, f);
     }
 }
 
@@ -828,6 +846,7 @@ impl Model {
             sets,
             materials,
             sections,
+            section_outlines,
             reference_points,
             couplings: _,
             contacts,
@@ -877,6 +896,7 @@ impl Model {
         }
         materials.values_mut().for_each(|x| x.quantities(f));
         sections.values_mut().for_each(|x| x.quantities(f));
+        section_outlines.values_mut().for_each(|x| x.quantities(f));
         for rp in reference_points.values_mut() {
             each(&mut rp.xyz, Q::Length, f);
         }
@@ -1005,6 +1025,7 @@ impl Model {
         keep_map(&self.sets, &c.sets, &b.sets, &mut out.sets);
         keep_map(&self.materials, &c.materials, &b.materials, &mut out.materials);
         keep_map(&self.sections, &c.sections, &b.sections, &mut out.sections);
+        keep_map(&self.section_outlines, &c.section_outlines, &b.section_outlines, &mut out.section_outlines);
         keep_map(&self.reference_points, &c.reference_points, &b.reference_points, &mut out.reference_points);
         keep_map(&self.contacts, &c.contacts, &b.contacts, &mut out.contacts);
         keep_map(&self.ties, &c.ties, &b.ties, &mut out.ties);

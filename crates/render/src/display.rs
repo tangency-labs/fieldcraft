@@ -641,8 +641,13 @@ impl DisplayMesh {
         use fieldcraft_model::SectionKind;
 
         let turns = fieldcraft_model::beam_joints::beam_turns(model);
-        for section in model.sections().values() {
+        for (name, section) in model.sections() {
             let SectionKind::Beam { profile, orientation } = section.kind else { continue };
+            let loops = match model.section_outline(name) {
+                Some(outline) => drawn_outline(&outline.loops),
+                None => beam_profile_loops(&profile),
+            };
+            let round = matches!(profile, fieldcraft_model::BeamProfile::Circle { .. } | fieldcraft_model::BeamProfile::Pipe { .. });
             let Ok(resolved) = model.resolve_set(&section.set) else { continue };
             for &elem_label in &resolved.elements {
                 if hidden.contains(&elem_label) {
@@ -663,7 +668,8 @@ impl DisplayMesh {
                     extrude_beam_profile(
                         [a, b],
                         orientation,
-                        &profile,
+                        &loops,
+                        round,
                         elem_label,
                         el.kind,
                         [na, nb],
@@ -1010,6 +1016,49 @@ impl DisplayMesh {
     }
 }
 
+/// The most points a section outline is drawn with along every beam: what rounded corners need,
+/// far below what an outline may hold.
+const DRAWN_OUTLINE_POINTS: usize = 400;
+
+/// The fewest points a loop that has them keeps: what a round hole needs to look like one.
+const DRAWN_LOOP_POINTS: usize = 12;
+
+/// An outline's loops as the beams are drawn with them: every point, or, of an outline with more than
+/// [`DRAWN_OUTLINE_POINTS`], evenly chosen ones of its longest loops. A loop of few points, as a rectangle
+/// round a fine bore, keeps them all.
+fn drawn_outline(loops: &[Vec<[f64; 2]>]) -> Vec<Vec<[f64; 2]>> {
+    let points: usize = loops.iter().map(Vec::len).sum();
+    // The most points per loop: the shortest loops leave the rest of their share to the longer ones.
+    let mut most = usize::MAX;
+    if points > DRAWN_OUTLINE_POINTS {
+        let mut lengths: Vec<usize> = loops.iter().map(Vec::len).collect();
+        lengths.sort_unstable();
+        let mut left = DRAWN_OUTLINE_POINTS;
+        for (k, n) in lengths.iter().enumerate() {
+            most = left / (lengths.len() - k);
+            if *n > most {
+                break;
+            }
+            left -= n;
+        }
+        most = most.max(DRAWN_LOOP_POINTS);
+    }
+    loops.iter().map(|l| l.iter().step_by(l.len().div_ceil(most).max(1)).copied().collect()).collect()
+}
+
+/// The turn (radians) at a profile's point from which a line is drawn along the beam there: below the 22.5° of the
+/// circles of [`beam_profile_loops`], above that of an outline's rounded corners and bores, which would fill with lines.
+const DRAWN_CORNER: f64 = std::f64::consts::PI / 9.0;
+
+/// Whether the loop turns by [`DRAWN_CORNER`] or more at point `i`.
+fn is_drawn_corner(l: &[[f64; 2]], i: usize) -> bool {
+    let n = l.len();
+    let at = |k: usize| l.get(k % n).copied().unwrap_or_default();
+    let (before, here, after) = (at(i + n - 1), at(i), at(i + 1));
+    let (u, v) = ([here[0] - before[0], here[1] - before[1]], [after[0] - here[0], after[1] - here[1]]);
+    (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs() >= DRAWN_CORNER
+}
+
 fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 2]>> {
     use fieldcraft_model::BeamProfile;
     const CIRCLE_SEGMENTS: usize = 16;
@@ -1063,7 +1112,8 @@ fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 
                 [-hw, -y_in],
             ]]
         }
-        BeamProfile::General { .. } => Vec::new(),
+        // An outline's shape is the model's (`Model::section_outline`).
+        BeamProfile::General { .. } | BeamProfile::Outline { .. } => Vec::new(),
     }
 }
 
@@ -1071,7 +1121,8 @@ fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 
 fn extrude_beam_profile(
     [a, b]: [Vec3; 2],
     orientation: [f64; 3],
-    profile: &fieldcraft_model::BeamProfile,
+    loops: &[Vec<[f64; 2]>],
+    round: bool,
     element: u32,
     kind: ElementKind,
     nodes: [u32; 2],
@@ -1083,8 +1134,7 @@ fn extrude_beam_profile(
     let v = Vec3::from(orientation);
     let Some(local1) = (v - axis * v.dot(axis)).normalized() else { return };
     let local2 = axis.cross(local1);
-    let round = matches!(profile, fieldcraft_model::BeamProfile::Circle { .. } | fieldcraft_model::BeamProfile::Pipe { .. });
-    for loop_pts in beam_profile_loops(profile) {
+    for loop_pts in loops {
         let n = loop_pts.len();
         if n < 3 {
             continue;
@@ -1106,7 +1156,7 @@ fn extrude_beam_profile(
             }
             edges.push(BeamEdge { p: [a0, a1], nodes: [nodes[0]; 2], facet: false });
             edges.push(BeamEdge { p: [b0, b1], nodes: [nodes[1]; 2], facet: false });
-            edges.push(BeamEdge { p: [a0, b0], nodes, facet: round });
+            edges.push(BeamEdge { p: [a0, b0], nodes, facet: round || !is_drawn_corner(loop_pts, i) });
         }
     }
 }
@@ -1689,5 +1739,23 @@ mod tests {
         .unwrap();
         let d_i = DisplayMesh::from_model(&m);
         assert_eq!(d_i.beam_tris.len(), 24);
+
+        // A line along the beam at every corner, also between a drawn circle's sides, but not round a finer one.
+        let lines = |l: &[[f64; 2]]| (0..l.len()).filter(|i| is_drawn_corner(l, *i)).count();
+        let circle = beam_profile_loops(&fieldcraft_model::BeamProfile::Circle { radius: 1.0 });
+        let fine: Vec<[f64; 2]> = (0..24).map(|k| f64::from(k) * std::f64::consts::TAU / 24.0).map(|a| [a.cos(), a.sin()]).collect();
+        assert_eq!((lines(&circle[0]), lines(&fine), lines(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])), (16, 0, 3));
+
+        // An outline draws its own shape, the hole's walls too; one of very many points draws fewer.
+        let ring = |n: usize, r: f64, turn: f64| -> Vec<[f64; 2]> {
+            (0..n).map(|k| turn * std::f64::consts::TAU * k as f64 / n as f64).map(|a| [r * a.cos(), r * a.sin()]).collect()
+        };
+        assert_eq!(drawn_outline(&[ring(6, 1.0, 1.0), ring(4, 0.5, -1.0)]), vec![ring(6, 1.0, 1.0), ring(4, 0.5, -1.0)]);
+        let bored = drawn_outline(&[ring(4, 2.0, 1.0), ring(400, 1.0, -1.0)]);
+        assert!(bored[0].len() == 4 && bored[1].len() == 200, "{} {}", bored[0].len(), bored[1].len());
+        let holes = drawn_outline(&vec![ring(300, 1.0, 1.0); 100]);
+        assert!(holes.iter().all(|l| l.len() == DRAWN_LOOP_POINTS));
+        let many = drawn_outline(&[ring(10_000, 1.0, 1.0)]);
+        assert!(many[0].len() <= DRAWN_OUTLINE_POINTS && many[0].len() > DRAWN_OUTLINE_POINTS / 2);
     }
 }

@@ -187,7 +187,7 @@ impl Fibres {
                 Outline::Corners { y: 0.5 * width, z: 0.5 * height }
             }
             BeamProfile::Circle { radius } | BeamProfile::Pipe { radius, .. } => Outline::Round { radius },
-            BeamProfile::General { .. } => return None,
+            BeamProfile::General { .. } | BeamProfile::Outline { .. } => return None,
         };
         // The largest shear stress of torsion is T r / J with r the radius of a round section, the thickness of the
         // thickest strip of an open one (at an I's joint the circle in it), and for a box 2 A_m / s of its wall's middle line and the wall's thickness.
@@ -198,7 +198,7 @@ impl Fibres {
             BeamProfile::I { web, flange, .. } => joint_circle(flange, 0.5 * web),
             BeamProfile::Box { width, height, thickness: t } => (width - t) * (height - t) / (width + height - 2.0 * t) + t,
             BeamProfile::Circle { radius } | BeamProfile::Pipe { radius, .. } => radius,
-            BeamProfile::General { .. } => return None,
+            BeamProfile::General { .. } | BeamProfile::Outline { .. } => return None,
         };
         // Poisson's ratio enters the shear areas only.
         let p = profile.properties(0.0);
@@ -281,7 +281,7 @@ impl Fibres {
                     out.extend((0..AROUND).map(|k| k as f64 / AROUND as f64 * std::f64::consts::TAU).map(|a| [r * libm::cos(a), r * libm::sin(a)]));
                 }
             }
-            BeamProfile::General { .. } => {}
+            BeamProfile::General { .. } | BeamProfile::Outline { .. } => {}
         }
         out
     }
@@ -321,7 +321,7 @@ impl Fibres {
                     [r * libm::cos(a), r * libm::sin(a)]
                 });
             }
-            BeamProfile::General { .. } => {}
+            BeamProfile::General { .. } | BeamProfile::Outline { .. } => {}
         }
         out
     }
@@ -421,7 +421,7 @@ impl Fibres {
                 let twist = if out_z > out_y { [-z.signum() * through(out_z), 0.0] } else { [0.0, y.signum() * through(out_y)] };
                 [[yy, zy, twist[0]], [yz, zz, twist[1]]]
             }
-            BeamProfile::General { .. } => [[0.0; 3]; 2],
+            BeamProfile::General { .. } | BeamProfile::Outline { .. } => [[0.0; 3]; 2],
         }
     }
 
@@ -788,7 +788,7 @@ mod tests {
             BeamProfile::Box { width, height, thickness: t } => y < 0.5 * width && z < 0.5 * height && (y > 0.5 * width - t || z > 0.5 * height - t),
             BeamProfile::Circle { radius } => libm::hypot(y, z) < radius,
             BeamProfile::Pipe { radius, thickness } => (radius - thickness..radius).contains(&libm::hypot(y, z)),
-            BeamProfile::General { .. } => false,
+            BeamProfile::General { .. } | BeamProfile::Outline { .. } => false,
         }
     }
 
@@ -799,7 +799,7 @@ mod tests {
                 [0.5 * width, 0.5 * height]
             }
             BeamProfile::Circle { radius } | BeamProfile::Pipe { radius, .. } => [radius; 2],
-            BeamProfile::General { .. } => [0.0; 2],
+            BeamProfile::General { .. } | BeamProfile::Outline { .. } => [0.0; 2],
         }
     }
 
