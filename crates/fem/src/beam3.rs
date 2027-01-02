@@ -45,7 +45,17 @@
 //! with its middle node midway).
 //!
 //! **Section forces** at the two ends, as for the two-node beam: K u minus the consistent loads
-//! of the body force, at node 1 (negated) and node 2, in the section's axes at that end.
+//! of the body force and any thermal strain, at node 1 (negated) and node 2, in the section's
+//! axes at that end.
+//!
+//! **Thermal loads.** Consistent nodal forces of an axial thermal strain ε_th = α_x ΔT are
+//! integrated against the assumed axial strain row, f_th = ∫ Γ̃₁ᵀ E A ε_th ds, keeping thermal
+//! expansion variationally consistent with the assumed-strain stiffness so curved three-node
+//! beams expand freely without membrane locking; end-force recovery subtracts `f_th`
+//! (J. S. Przemieniecki, *Theory of Matrix Structural Analysis*, McGraw-Hill 1968, §5.6;
+//! R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt, *Concepts and Applications of Finite
+//! Element Analysis*, 4th ed., Wiley 2002; assumed axial strain as in Stolarski &
+//! Belytschko 1982 and Bathe 2014, §5.4.1).
 
 use fieldcraft_model::{AxisProblem, BeamTheory};
 
@@ -53,6 +63,7 @@ use crate::basis::Basis;
 use crate::beam::{BeamForces, BeamSection, section_axes, section_stiffness};
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
+use crate::element::ThermalStrain;
 use crate::frame::{Axes, Vec3, norm, to_local, unit};
 use crate::quadrature::{GAUSS2, gauss_legendre};
 use crate::{Error, Result};
@@ -281,14 +292,44 @@ impl Beam3 {
         f
     }
 
+    /// Consistent nodal forces (global, 18) of an axial thermal strain:
+    /// `∫ Γ̃₁ᵀ E A ε_th ds`, using the assumed axial strain so curved beams do not lock
+    /// (Przemieniecki 1968, §5.6; Cook, Malkus, Plesha & Witt 2002; Stolarski &
+    /// Belytschko 1982; Bathe 2014, §5.4.1).
+    pub fn thermal_load(&self, thermal: &ThermalStrain) -> Result<Vec<f64>> {
+        thermal.check(NODES)?;
+        let ea = self.section.young * self.section.properties.area;
+        let mut f = vec![0.0; DOFS];
+        for (p, xi, w) in &self.gauss {
+            let dt: f64 = p.n.iter().zip(&thermal.delta).map(|(a, b)| a * b).sum();
+            let alpha_x: f64 = (0..3).map(|k| thermal.alpha[k] * p.axes[0][k] * p.axes[0][k]).sum();
+            let force = ea * alpha_x * dt * w * p.jacobian;
+            let axial_row = self.assumed_strain_rows(*xi)[0];
+            for (fi, r) in f.iter_mut().zip(axial_row) {
+                *fi += force * r;
+            }
+        }
+        if f.iter().all(|v| v.is_finite()) { Ok(f) } else { Err(Error::Invalid("the loads of a thermal strain are not finite".into())) }
+    }
+
     /// Section forces at the two ends for the nodal displacements and rotations `u` (global,
     /// 18) under a uniform force per volume `body`.
     pub fn forces(&self, u: &[f64], body: [f64; 3]) -> Result<BeamForces> {
+        self.forces_with(u, body, None)
+    }
+
+    /// Section forces as [`Self::forces`], subtracting an optional thermal initial strain
+    /// (Przemieniecki 1968, §5.6; Cook, Malkus, Plesha & Witt 2002).
+    pub fn forces_with(&self, u: &[f64], body: [f64; 3], thermal: Option<&ThermalStrain>) -> Result<BeamForces> {
         if u.len() != DOFS {
             return Err(Error::Invalid(format!("{} values for a three-node beam with {DOFS} degrees of freedom", u.len())));
         }
         let ku = self.stiffness().mul_vec(u);
-        let r: Vec<f64> = ku.iter().zip(self.body_force(body)).map(|(a, b)| a - b).collect();
+        let th = match thermal {
+            Some(t) => self.thermal_load(t)?,
+            None => vec![0.0; DOFS],
+        };
+        let r: Vec<f64> = ku.iter().zip(self.body_force(body)).zip(th).map(|((a, b), c)| a - b - c).collect();
         let at = |i: usize| r.get(i).copied().unwrap_or(0.0);
         let end = |node: usize, sign: f64| -> [f64; 6] {
             let axes = self.ends[node];
@@ -444,5 +485,38 @@ mod tests {
         assert!(Beam3::new(&curved, [5.0, -1.6, 0.0], s).is_err());
         assert!(Beam3::new(&curved, [0.0, 0.0, 1.0], s).is_ok());
         assert!(Beam3::new(&[[0.0; 3], [10.0, 0.0, f64::NAN], [5.0, 0.0, 0.0]], [0.0, 1.0, 0.0], s).is_err());
+    }
+
+    #[test]
+    fn thermal_strain_expands_curved_beams_without_locking_and_loads_clamped_ends() {
+        let s = section();
+        let (alpha, dt) = (1.2e-5, 60.0);
+        let th = ThermalStrain { alpha: [alpha; 3], delta: vec![dt; 3] };
+        // Straight with an off-centre middle node, held at both ends: N = -E A α ΔT, zero middle force.
+        let straight = [[0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [11.0, 0.0, 0.0]];
+        let beam = Beam3::new(&straight, [0.0, 1.0, 0.0], s).unwrap();
+        let f = beam.thermal_load(&th).unwrap();
+        let want = s.young * s.properties.area * alpha * dt;
+        assert!((f[0] + want).abs() < 1e-9 * want && (f[6] - want).abs() < 1e-9 * want);
+        assert!(f[12..15].iter().all(|v| v.abs() < 1e-9 * want));
+        let held = beam.forces_with(&[0.0; 18], [0.0; 3], Some(&th)).unwrap();
+        for end in held.ends {
+            assert!((end[0] + want).abs() < 1e-9 * want && end[1..].iter().all(|v| v.abs() < 1e-9 * want), "{held:?}");
+        }
+        // Curved arc: free thermal expansion u = α ΔT x satisfies K u = f_th without membrane locking.
+        let pts = arc();
+        let curved = Beam3::new(&pts, [0.3, -0.2, 1.0], s).unwrap();
+        let fc = curved.thermal_load(&th).unwrap();
+        let mut u_free = Vec::with_capacity(18);
+        for p in pts {
+            u_free.extend([alpha * dt * p[0], alpha * dt * p[1], alpha * dt * p[2], 0.0, 0.0, 0.0]);
+        }
+        let ku = curved.stiffness().mul_vec(&u_free);
+        for (a, b) in ku.iter().zip(&fc) {
+            assert!((a - b).abs() < 1e-9 * want, "{a} vs {b}");
+        }
+        let free_forces = curved.forces_with(&u_free, [0.0; 3], Some(&th)).unwrap();
+        assert!(free_forces.ends.iter().flatten().all(|v| v.abs() < 1e-8 * want), "{free_forces:?}");
+        assert!(curved.thermal_load(&ThermalStrain { alpha: [alpha; 3], delta: vec![dt; 2] }).is_err());
     }
 }

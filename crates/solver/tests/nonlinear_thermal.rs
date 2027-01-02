@@ -22,7 +22,7 @@ fn expanding(g: &mut Grid, e: f64, nu: f64, alpha: f64, hyperelastic: Option<Hyp
 
 fn heat_all(g: &mut Grid, value: f64) {
     g.node_set("everything", |_| true);
-    g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value });
+    g.load("heat", Load::Temperature { target: Target::Set("everything".into()), value, thickness_difference: None });
 }
 
 fn solve(g: &Grid) -> StaticResult {
@@ -112,7 +112,7 @@ fn thermal_linear_limit_and_conducted_temperatures() {
         } else {
             // Hot on top, cold below: the bar bends.
             g.node_set("top", |q| near(q[2], 1.0));
-            g.load("hot", Load::Temperature { target: Target::Set("top".into()), value: 120.0 });
+            g.load("hot", Load::Temperature { target: Target::Set("top".into()), value: 120.0, thickness_difference: None });
         }
         g
     };

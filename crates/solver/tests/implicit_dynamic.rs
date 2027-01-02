@@ -620,7 +620,7 @@ fn refusals_and_limits() {
 
     // A temperature load.
     let mut m = base();
-    m.add_load("hot", Load::Temperature { target: Target::Set("n".into()), value: 400.0 }).unwrap();
+    m.add_load("hot", Load::Temperature { target: Target::Set("n".into()), value: 400.0, thickness_difference: None }).unwrap();
     m.set_load_active("Step", "hot", true).unwrap();
     let e = err(&m, &defaults.0, &defaults.1);
     assert!(e.contains("temperature load `hot`") && e.contains("not supported yet"), "{e}");

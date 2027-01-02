@@ -1,0 +1,188 @@
+{
+ "title": "Square plate under a linear through-thickness temperature difference: clamped moment and free spherical curling (quad4 shells)",
+ "kind": "theory",
+ "source": "S. Timoshenko, S. Woinowsky-Krieger, Theory of Plates and Shells, 2nd ed., McGraw-Hill 1959: a plate of thickness t under a linear through-thickness temperature difference ΔT = T_top − T_bottom (at T_mid = T_ref) develops the uniform thermal bending moment M_x = M_y = −E t² α ΔT / (12 (1 − ν)) and surface stresses σ_xx = ∓E α ΔT / (2 (1 − ν)) when clamped along all edges, and curls stress-free to the spherical curvature κ = α ΔT / t, w(x, y) = −κ (x² + y²)/2, θ_y(x, y) = κ x when supported only against rigid-body motion at the origin",
+ "quantities": [
+  {
+   "id": "mx_clamped",
+   "quantity": "clamped interior bending moment M_x, −E t² α ΔT / (12 (1 − ν))",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Clamped",
+     "elements": [
+      6
+     ]
+    },
+    "pointer": "/elements/0/forces/0/3"
+   },
+   "value": -48.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "on a clamped flat plate under a uniform through-thickness temperature difference the assembled interior thermal nodal loads cancel identically, so u = 0 everywhere and M_x = −E t² α ΔT / (12 (1 − ν)) is exact to round-off"
+  },
+  {
+   "id": "my_clamped",
+   "quantity": "clamped interior bending moment M_y, −E t² α ΔT / (12 (1 − ν))",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Clamped",
+     "elements": [
+      6
+     ]
+    },
+    "pointer": "/elements/0/forces/0/4"
+   },
+   "value": -48.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "as for mx_clamped"
+  },
+  {
+   "id": "sxx_top_clamped",
+   "quantity": "clamped top-surface stress σ_xx, −E α ΔT / (2 (1 − ν))",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Clamped",
+     "elements": [
+      6
+     ]
+    },
+    "pointer": "/elements/0/top/0/0"
+   },
+   "value": -72.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "exact discrete solution (6 M / t² at z = +t/2); round-off only"
+  },
+  {
+   "id": "sxx_bottom_clamped",
+   "quantity": "clamped bottom-surface stress σ_xx, +E α ΔT / (2 (1 − ν))",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Clamped",
+     "elements": [
+      6
+     ]
+    },
+    "pointer": "/elements/0/bottom/0/0"
+   },
+   "value": 72.0,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "exact discrete solution (−6 M / t² at z = −t/2); round-off only"
+  },
+  {
+   "id": "w_clamped_centre",
+   "quantity": "clamped plate centre deflection w(50, 50) (zero)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Clamped",
+     "at": [
+      [
+       50.0,
+       50.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 1e-09
+   },
+   "reason": "exact zero deflection of the clamped plate; 1e-9 mm is < 10⁻⁹ of the 2.4 mm free curling deflection"
+  },
+  {
+   "id": "w_free_edge",
+   "quantity": "free plate edge-end deflection w(100, 0), −κ L²/2",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Free",
+     "at": [
+      [
+       100.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": -1.2,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "MITC4 mid-side shear tying evaluates w_x + θ_y at each edge midpoint where the chord slope of the quadratic deflection equals its exact derivative, so the constant-curvature spherical field is exact to round-off"
+  },
+  {
+   "id": "w_free_corner",
+   "quantity": "free plate opposite-corner deflection w(100, 100), −κ L²",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Free",
+     "at": [
+      [
+       100.0,
+       100.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/displacement/2"
+   },
+   "value": -2.4,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "as for w_free_edge"
+  },
+  {
+   "id": "ry_free_edge",
+   "quantity": "free plate rotation θ_y(100, 0), κ L",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Free",
+     "at": [
+      [
+       100.0,
+       0.0,
+       0.0
+      ]
+     ]
+    },
+    "pointer": "/nodes/0/rotation/1"
+   },
+   "value": 0.024,
+   "tolerance": {
+    "relative": 1e-08
+   },
+   "reason": "as for w_free_edge"
+  },
+  {
+   "id": "free_mises_max",
+   "quantity": "largest nodal von Mises stress of the free plate (zero)",
+   "measure": {
+    "from": "free",
+    "pointer": "/max_von_mises/value"
+   },
+   "value": 0.0,
+   "tolerance": {
+    "absolute": 0.0001
+   },
+   "reason": "a uniform thermal curvature on a freely supported plate is stress-free; 1e-4 MPa is 1.4 × 10⁻⁶ of the 72 MPa clamped surface stress"
+  }
+ ]
+}

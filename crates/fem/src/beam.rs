@@ -34,6 +34,14 @@
 //! the wall's Poisson strain as loads, the wall force N (the closed-end force is an external
 //! load, the Poisson strain an initial one) and Lamé's radial and hoop stresses as results.
 //!
+//! **Thermal loads.** A nodal temperature change ΔT induces the axial thermal strain
+//! ε_th = α_x ΔT along the beam axis, producing the consistent nodal force pair
+//! f_th = ∫ Bᵀ E A ε_th dx = E A α_x ΔT_mean [−1, 1] along local x; end-force recovery subtracts
+//! the same initial-strain load (`S = K u − f_body − f_th`), giving N = −E A α_x ΔT_mean when
+//! held and zero section force when free to expand (J. S. Przemieniecki, *Theory of Matrix
+//! Structural Analysis*, McGraw-Hill 1968, §5.6; R. D. Cook, D. S. Malkus, M. E. Plesha,
+//! R. J. Witt, *Concepts and Applications of Finite Element Analysis*, 4th ed., Wiley 2002).
+//!
 //! **Section properties** are the profile's ([`fieldcraft_model::BeamProperties`], computed in
 //! the model so the deck writers give other solvers the same numbers): area, second moments, the
 //! torsion constant and the shear areas; the polar moment I_y + I_z is the rotary inertia of
@@ -49,6 +57,7 @@ use fieldcraft_model::{BeamProfile, BeamProperties, BeamTheory, Elastic};
 
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
+use crate::element::ThermalStrain;
 use crate::frame::{
     Axes, Vec3, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, scale, sub, to_global, to_local, translation, unit,
 };
@@ -347,6 +356,24 @@ impl Beam {
         Ok(rotate_to_global(&axial_pair(end + poisson), &self.axes))
     }
 
+    /// The axial force E A α_x ΔT_mean of a thermal strain along the beam's axis.
+    fn thermal_force(&self, thermal: &ThermalStrain) -> Result<f64> {
+        thermal.check(2)?;
+        let [Some(&d0), Some(&d1)] = [thermal.delta.first(), thermal.delta.get(1)] else {
+            return Err(Error::Invalid("a two-node beam needs two nodal temperatures".into()));
+        };
+        let alpha_x: f64 = (0..3).map(|k| thermal.alpha[k] * self.axes[0][k] * self.axes[0][k]).sum();
+        let force = self.section.young * self.section.properties.area * alpha_x * 0.5 * (d0 + d1);
+        if force.is_finite() { Ok(force) } else { Err(Error::Invalid("the loads of a thermal strain are not finite".into())) }
+    }
+
+    /// Consistent nodal forces (global, 12) of an axial thermal strain: the axial pair
+    /// `E A α_x ΔT_mean` along the beam's axis (Przemieniecki 1968, §5.6; Cook, Malkus,
+    /// Plesha & Witt 2002).
+    pub fn thermal_load(&self, thermal: &ThermalStrain) -> Result<Vec<f64>> {
+        Ok(rotate_to_global(&axial_pair(self.thermal_force(thermal)?), &self.axes))
+    }
+
     /// The wall stresses of a pipe under `pressure` whose end forces are `forces`.
     pub fn pipe_stress(&self, forces: &BeamForces, pressure: PipePressure) -> Result<PipeStress> {
         let wall = self.wall()?;
@@ -360,15 +387,26 @@ impl Beam {
     /// under a uniform force per volume `body` acting on the element and, in a pipe, the
     /// pressure inside and around it: N is then the force in the wall.
     pub fn forces(&self, u: &[f64], body: [f64; 3], pressure: Option<PipePressure>) -> Result<BeamForces> {
+        self.forces_with(u, body, pressure, None)
+    }
+
+    /// Section forces as [`Self::forces`], subtracting an optional thermal initial strain
+    /// (Przemieniecki 1968, §5.6; Cook, Malkus, Plesha & Witt 2002).
+    pub fn forces_with(&self, u: &[f64], body: [f64; 3], pressure: Option<PipePressure>, thermal: Option<&ThermalStrain>) -> Result<BeamForces> {
         if u.len() != 12 {
             return Err(Error::Invalid(format!("{} values for a beam element with 12 degrees of freedom", u.len())));
         }
-        // The wall's Poisson strain is an initial strain of the element; the closed-end force
-        // is an external load, like a force at the nodes.
-        let initial = match pressure {
-            Some(p) => axial_pair(self.pressure_pairs(p)?[1]),
-            None => [0.0; 12],
-        };
+        // The wall's Poisson strain and thermal expansion are initial strains of the element; the
+        // closed-end force is an external load, like a force at the nodes.
+        let initial = axial_pair(
+            match pressure {
+                Some(p) => self.pressure_pairs(p)?[1],
+                None => 0.0,
+            } + match thermal {
+                Some(t) => self.thermal_force(t)?,
+                None => 0.0,
+            },
+        );
         let ku = self.local(0.0).0.mul_vec(&rotate_to_local(u, &self.axes));
         let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
@@ -958,6 +996,45 @@ mod tests {
             );
             let want = axial.max(2.0 * k_anti / m_r[1]).max(k_sym * (4.0 / (length * length * m_t) + 1.0 / m_r[1]));
             assert!((planar - want).abs() < 1e-12 * want, "{theory:?}: {planar} vs {want}");
+        }
+    }
+
+    #[test]
+    fn thermal_strain_expands_free_and_loads_clamped_beams() {
+        let profile = BeamProfile::Rectangle { width: 3.0, height: 5.0 };
+        let xyz = [[1.0, 2.0, 3.0], [41.0, 32.0, 3.0]];
+        let (alpha, dt) = (1.2e-5, 50.0);
+        let th = ThermalStrain { alpha: [alpha; 3], delta: vec![dt; 2] };
+        for theory in [BeamTheory::Timoshenko, BeamTheory::EulerBernoulli] {
+            let section = BeamSection::new(&profile, &STEEL, theory).unwrap();
+            let beam = Beam::new(&xyz, [0.0, 0.0, 1.0], section).unwrap();
+            let f = beam.thermal_load(&th).unwrap();
+            let want_force = section.young * section.properties.area * alpha * dt;
+            // Clamped: N = -E A α ΔT at both ends.
+            let held = beam.forces_with(&[0.0; 12], [0.0; 3], None, Some(&th)).unwrap();
+            for end in held.ends {
+                assert!((end[0] + want_force).abs() < 1e-9 * want_force, "{theory:?}: {held:?}");
+                assert!(end[1..].iter().all(|v| v.abs() < 1e-9 * want_force), "{theory:?}: {held:?}");
+            }
+            // Free at node 2: stretches by α ΔT L along the axis, zero section forces.
+            let k = beam.stiffness();
+            let mut k22 = Matrix::zeros(6);
+            for i in 0..6 {
+                for j in 0..6 {
+                    k22.add(i, j, k.get(6 + i, 6 + j));
+                }
+            }
+            let mut u2 = f[6..].to_vec();
+            crate::dense::Cholesky::new(&k22).unwrap().solve(&mut u2);
+            let stretch = dot([u2[0], u2[1], u2[2]], beam.axes()[0]);
+            let want_stretch = alpha * dt * beam.length();
+            assert!((stretch - want_stretch).abs() < 1e-12 * want_stretch, "{stretch} vs {want_stretch}");
+            let mut u = vec![0.0; 12];
+            u[6..].copy_from_slice(&u2);
+            let free = beam.forces_with(&u, [0.0; 3], None, Some(&th)).unwrap();
+            assert!(free.ends.iter().flatten().all(|v| v.abs() < 1e-9 * want_force), "{free:?}");
+            assert!(beam.thermal_load(&ThermalStrain { alpha: [alpha; 3], delta: vec![dt] }).is_err());
+            assert!(beam.thermal_load(&ThermalStrain { alpha: [f64::NAN; 3], delta: vec![dt; 2] }).is_err());
         }
     }
 }

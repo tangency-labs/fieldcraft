@@ -1,0 +1,41 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "free_mises_max": {
+      "band": 0.0001,
+      "value": 1.884689954536556e-9
+    },
+    "mx_clamped": {
+      "band": 4.8000000000000006e-8,
+      "value": -48.0
+    },
+    "my_clamped": {
+      "band": 4.8000000000000006e-8,
+      "value": -48.0
+    },
+    "ry_free_edge": {
+      "band": 2.4e-11,
+      "value": 0.023999999999798568
+    },
+    "sxx_bottom_clamped": {
+      "band": 7.200000000000001e-8,
+      "value": 72.0
+    },
+    "sxx_top_clamped": {
+      "band": 7.200000000000001e-8,
+      "value": -72.0
+    },
+    "w_clamped_centre": {
+      "band": 1e-9,
+      "value": 4.894298470782372e-18
+    },
+    "w_free_corner": {
+      "band": 2.4e-9,
+      "value": -2.3999999999769326
+    },
+    "w_free_edge": {
+      "band": 1.2e-9,
+      "value": -1.1999999999838402
+    }
+  }
+}

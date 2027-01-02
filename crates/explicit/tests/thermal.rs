@@ -85,7 +85,11 @@ fn bar(kind: ElementKind, clamped: bool, plastic: Option<Plastic>) -> Model {
         step.boundary_conditions.insert(name);
     }
     // DT above the reference temperature (0 °C by default; temperatures are kelvin).
-    m.add_load("warm", Load::Temperature { target: Target::Set("all".into()), value: fieldcraft_model::units::celsius_to_kelvin(DT) }).unwrap();
+    m.add_load(
+        "warm",
+        Load::Temperature { target: Target::Set("all".into()), value: fieldcraft_model::units::celsius_to_kelvin(DT), thickness_difference: None },
+    )
+    .unwrap();
     step.loads.insert("warm".into());
     m.add_step(step, None).unwrap();
     m

@@ -439,8 +439,15 @@ fn solid_cylinder_on_axis_r0_centrifugal_thermal_and_energy_conservation() {
         .unwrap();
         m.add_section("sec", axisym_section(ElementKind::Quad4, "all", "Mat")).unwrap();
         m.add_boundary_condition("fix_z0", BoundaryCondition::Symmetry { target: Target::Set("bottom".into()), plane: Symmetry::Y }).unwrap();
-        m.add_load("heat", Load::Temperature { target: Target::Set("all_nodes".into()), value: fieldcraft_model::units::celsius_to_kelvin(dt_temp) })
-            .unwrap();
+        m.add_load(
+            "heat",
+            Load::Temperature {
+                target: Target::Set("all_nodes".into()),
+                value: fieldcraft_model::units::celsius_to_kelvin(dt_temp),
+                thickness_difference: None,
+            },
+        )
+        .unwrap();
 
         let mut step = ExplicitDynamic::new(2.0);
         step.dt_scale = 0.8;

@@ -856,7 +856,7 @@ fn explicit_shell_refusals_and_warnings() {
     // Temperature warning is emitted on shells.
     {
         let mut mt = m.clone();
-        mt.add_load("temp", Load::Temperature { target: Target::Set("all_nodes".into()), value: 350.0 }).unwrap();
+        mt.add_load("temp", Load::Temperature { target: Target::Set("all_nodes".into()), value: 350.0, thickness_difference: None }).unwrap();
         mt.set_load_active("Dynamic", "temp", true).unwrap();
         let r = solve_explicit(&mt, Some("Dynamic"), &Limits::default()).unwrap();
         assert!(r.warnings.iter().any(|w| w.contains("temperature") && w.contains("shell")), "{:?}", r.warnings);
