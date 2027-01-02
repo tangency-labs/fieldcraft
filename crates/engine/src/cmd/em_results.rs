@@ -12,6 +12,7 @@
 //! Huygens box (docs/rfc/0001-phase4-open.md); directivity in dBi is 10 log₁₀ D (C. A. Balanis,
 //! *Antenna Theory*, 4th ed., Wiley 2016, §2.6).
 
+use fieldcraft_solver::cavity::SPEED_OF_LIGHT;
 use serde_json::{Value, json};
 
 use super::opt;
@@ -35,7 +36,7 @@ pub const SPARAMETERS: CommandSpec = CommandSpec {
 pub const PORT_MODES: CommandSpec = CommandSpec {
     id: "results.port_modes",
     label: "Port Modes",
-    params: r#"{"step": "Sweep"} — a solved driven step's ports: each port's mode (TE10, TEM, the two modes `TEM even` and `TEM odd` of a port on two strips in a shield, one entry each, or `lumped` for a lumped port, which has a `resistance` in place of cutoffs, β and guide wavelength, all null, and its width across the gap and the gap as its sides), the broad and narrow sides of its rectangle or of its ring's extent, its cutoff (0 for TEM) and the next mode's cutoff (for TEM an estimate from above on the port's mesh, so just under it a second mode may already propagate; a finer mesh sharpens it), and per frequency each mode's propagation constant `beta` ([re, im]: real above cutoff, negative imaginary below) and `guide_wavelength` (2π / Re β, null below cutoff). Replies {step, stale, ports, points}, with `mode_numbers` (each entry's, from 1 within its port) added when a port has several modes"#,
+    params: r#"{"step": "Sweep"} — a solved driven step's ports: each port's mode (TE10, TEM, the two modes `TEM even` and `TEM odd` of a port on two strips in a shield, one entry each, `quasi-TEM` of a strip in a shield over more than one medium, `hybrid` of a guide of several media with no conductor inside it, or `lumped` for a lumped port, which has a `resistance` in place of cutoffs, β and guide wavelength, all null, and its width across the gap and the gap as its sides), the broad and narrow sides of its rectangle or of its ring's extent, its cutoff (0 for TEM and quasi-TEM) and the next mode's cutoff (but for TE10 an estimate from above on the port's mesh, so just under it a second mode may already propagate; a finer mesh sharpens it), and per frequency each mode's propagation constant `beta` ([re, im]: real above cutoff, negative imaginary below), `guide_wavelength` (2π / Re β, null below cutoff) and `effective_permittivity` ((β / k₀)², the relative permittivity of a medium whose plane wave has that β; null below cutoff). Replies {step, stale, ports, points}, with `mode_numbers` (each entry's, from 1 within its port) added when a port has several modes"#,
     form: Some(super::forms::RESULTS_PORT_MODES),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -151,7 +152,9 @@ fn port_modes(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|pt| {
             let wavelength: Vec<Option<f64>> =
                 pt.beta.iter().map(|b| b.and_then(|[re, _]| (re.is_finite() && re > 0.0).then(|| std::f64::consts::TAU / re))).collect();
-            json!({"frequency": pt.frequency, "beta": pt.beta, "guide_wavelength": wavelength})
+            // β / k₀ is the wavelength in vacuum over the guide's.
+            let permittivity: Vec<Option<f64>> = wavelength.iter().map(|w| w.map(|w| (SPEED_OF_LIGHT / (pt.frequency * w)).powi(2))).collect();
+            json!({"frequency": pt.frequency, "beta": pt.beta, "guide_wavelength": wavelength, "effective_permittivity": permittivity})
         })
         .collect();
     Ok(with_mode_numbers(json!({"step": step, "stale": !current, "ports": r.ports, "points": points}), r))
@@ -298,6 +301,9 @@ mod tests {
         let beta = r["points"][0]["beta"][0][0].as_f64().unwrap();
         let wavelength = r["points"][0]["guide_wavelength"][0].as_f64().unwrap();
         assert!((wavelength * beta / std::f64::consts::TAU - 1.0).abs() < 1e-12, "{r}");
+        // (β / k₀)² of an air-filled guide is 1 − (f_c / f)², here f = 1.5 f_c.
+        let permittivity = r["points"][0]["effective_permittivity"][0].as_f64().unwrap();
+        assert!((permittivity - 5.0 / 9.0).abs() < 1e-12, "{r}");
     }
 
     /// The far field in degrees and dBi, its peak the first of the largest directivities; a step
