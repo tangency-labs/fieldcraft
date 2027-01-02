@@ -17,6 +17,7 @@ mod extrude;
 mod fatigue;
 pub(crate) mod file;
 pub(crate) mod forms;
+mod gas_flow;
 mod geometry;
 mod hex;
 mod image;
@@ -331,6 +332,7 @@ pub static ALL: &[CommandSpec] = &[
     solve::HEAT,
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
+    gas_flow::GAS_FLOW,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,

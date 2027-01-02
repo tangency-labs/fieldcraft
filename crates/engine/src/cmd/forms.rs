@@ -4390,6 +4390,66 @@ pub const SOLVE_EXPLICIT: &[Field] = &[
     int("max_contact_faces", "Max contact faces", 1, 10_000_000).help("Cap on the faces in contact search.").hint("10000000"),
     THREADS,
 ];
+/// A point of a wall of a gas flow.
+const WALL_POINT: &[&str] = &["x", "y"];
+
+pub const SOLVE_GAS_FLOW: &[Field] = &[
+    table("upper", "Upper wall", D::Length, WALL_POINT, fieldcraft_solver::gas_flow::MAX_WALL)
+        .help("Points from the inlet to the outlet, x rising. The gas flows along x, below this wall.")
+        .req(),
+    table("lower", "Lower wall", D::Length, WALL_POINT, fieldcraft_solver::gas_flow::MAX_WALL)
+        .help("Points from the same x to the same x as the upper wall's; y = 0, the plane or axis of symmetry, when there are none."),
+    choice("symmetry", "Symmetry", &[("plane", "Plane"), ("axial", "Round the axis y = 0")]).help("Round an axis y is the radius.").def("\"plane\""),
+    above_zero("depth", "Depth", D::Length).help("How deep a plane flow is; it scales the areas, forces and mass flow.").hint("1 m"),
+    variants(
+        "inlet",
+        "Inlet",
+        &[
+            variant(
+                "reservoir",
+                "Reservoir",
+                &[
+                    above_zero("pressure", "Total pressure", D::Stress).help("Of the gas at rest upstream.").req(),
+                    num("temperature", "Total temperature", D::Temperature).help("Of the gas at rest upstream.").req(),
+                ],
+            ),
+            variant(
+                "stream",
+                "Stream",
+                &[
+                    above("mach", "Mach number", D::None, 0.0, fieldcraft_solver::gas_flow::MAX_MACH).help("Of the entering stream, along x.").req(),
+                    above_zero("pressure", "Pressure", D::Stress).help("The static pressure of the stream.").req(),
+                    num("temperature", "Temperature", D::Temperature).help("The static temperature of the stream.").req(),
+                ],
+            ),
+        ],
+    )
+    .help("A nozzle is fed from a reservoir; a ramp or a cone stands in a stream.")
+    .req(),
+    above_zero("outlet_pressure", "Outlet pressure", D::Stress)
+        .help("What the gas takes where it leaves slower than sound. Leave it empty where it leaves faster."),
+    positive("ambient_pressure", "Ambient pressure", D::Stress)
+        .help("Comes off the thrust, over the outlet's area.")
+        .hint("the outlet pressure, or 0"),
+    above("heat_ratio", "Heat ratio", D::None, 1.0, 3.0).help("γ = c_p/c_v of the gas; 1.4 for air.").def("1.4"),
+    above_zero("gas_constant", "Gas constant", D::SpecificHeat).help("R = 8.314 J/(mol·K) over the molar mass.").hint("287.05 J/(kg·K)"),
+    int("cells_along", "Cells along", *fieldcraft_solver::gas_flow::ALONG.start() as i64, *fieldcraft_solver::gas_flow::ALONG.end() as i64)
+        .help("From the inlet to the outlet. Halving the cells both ways takes about 8 times as long.")
+        .def("100"),
+    int("cells_across", "Cells across", *fieldcraft_solver::gas_flow::ACROSS.start() as i64, *fieldcraft_solver::gas_flow::ACROSS.end() as i64)
+        .help("From the lower wall to the upper one.")
+        .def("20"),
+    range("limiter_threshold", "Limiter threshold", D::None, 0.0, 100.0)
+        .help("Differences below it are not limited, which lets the flow settle at shocks. 0 limits all and may never settle.")
+        .def("5"),
+    int("max_steps", "Max steps", 1, fieldcraft_solver::gas_flow::MAX_STEPS as i64).help("When to stop short of a steady flow.").def("20000"),
+    between("tolerance", "Tolerance", D::None, 0.0, 1.0)
+        .help("The share of its largest value to which the change per step has to fall.")
+        .def("0.0001"),
+    int("field", "Points listed each way", 0, 200).help("How much of the flow the reply lists; none by default.").def("0"),
+    THREADS,
+];
+
 pub const SOLVE_IMPLICIT_DYNAMIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
