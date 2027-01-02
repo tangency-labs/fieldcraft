@@ -501,7 +501,7 @@ impl Form<'_> {
                 };
                 if let Some(new) = new {
                     match new {
-                        Value::Null => obj.remove(f.key),
+                        Value::Null => clear(obj, f),
                         v => obj.insert(f.key.into(), v),
                     };
                     self.touch(&path);
@@ -1256,7 +1256,7 @@ impl Form<'_> {
         let side = if on_value { value } else { name };
         if let Some(new) = self.slot(ui, side, current.as_ref(), path, depth) {
             match new {
-                Value::Null => obj.remove(f.key),
+                Value::Null => clear(obj, f),
                 v => obj.insert(f.key.into(), v),
             };
             self.touch(path);
@@ -1600,8 +1600,8 @@ impl Form<'_> {
         out
     }
 
-    /// A group, a keyed variant or a list of rows: a sub-heading (a checkbox when optional, a
-    /// remove control when [`addable`]), then its fields, indented.
+    /// A group, a keyed variant or a list of rows: a sub-heading (a checkbox when optional or when
+    /// null clears it, a remove control when [`addable`]), then its fields, indented.
     fn section(&mut self, ui: &mut Ui, f: &Field, obj: &mut Map<String, Value>, path: &str, depth: usize) {
         let present = present(obj, f);
         let mut on = present;
@@ -1610,7 +1610,7 @@ impl Form<'_> {
         let title =
             |ui: &mut Ui| ui.label(RichText::new(f.label).font(crate::theme::label_font(ui.ctx(), solidcraft_theme::Tokens::get().font_label)));
         let chosen = present && self.cx.chosen.contains(&f.key);
-        let heading = if f.required || chosen {
+        let heading = if (f.required && !f.nullable) || chosen {
             title(ui)
         } else if addable(f) {
             ui.horizontal(|ui| {
@@ -1638,7 +1638,7 @@ impl Form<'_> {
             if on {
                 self.add(f, obj, path);
             } else {
-                obj.remove(f.key);
+                clear(obj, f);
                 self.touch(path);
             }
         }
@@ -1800,6 +1800,12 @@ fn is_face_rows(fields: &[Field]) -> bool {
 /// checkbox.
 fn addable(f: &Field) -> bool {
     !f.required && !f.adds.is_empty() && !f.key.is_empty() && matches!(f.kind, Kind::Group(_) | Kind::Variants { .. } | Kind::Rows { .. })
+}
+
+/// Take `f`'s value out of `obj`. A nullable field keeps an explicit null: an omitted key leaves what
+/// the command finds as it is.
+fn clear(obj: &mut Map<String, Value>, f: &Field) -> Option<Value> {
+    if f.nullable { obj.insert(f.key.into(), Value::Null) } else { obj.remove(f.key) }
 }
 
 /// Whether `obj` holds `f`'s value.
@@ -2543,6 +2549,21 @@ pub(crate) mod tests {
             }
         }
         assert!(checked > 50, "{checked}");
+    }
+
+    /// Switching off a required group that null clears, and emptying a nullable field, send null: an
+    /// omitted key would leave what the material has.
+    #[test]
+    fn what_null_clears_is_sent_as_null() {
+        let form = fieldcraft_engine::find_command("model.material.rate_dependence").and_then(|c| c.form).unwrap();
+        let dependence = json!({"reference_strain_rate": 40.0, "exponent": 5.0});
+        let (after, changed, _) = edit(form, json!({"name": "Steel", "rate_dependence": dependence}), None, Some("Rate Dependence"));
+        assert!(changed && after.get("rate_dependence") == Some(&Value::Null), "{after}");
+        assert!(messages(form, after.as_object().unwrap()).is_empty(), "{after}");
+        let mut obj = json!({"a": 1, "b": 2}).as_object().cloned().unwrap();
+        clear(&mut obj, &schema::text("a", "A").nullable());
+        clear(&mut obj, &schema::text("b", "B"));
+        assert_eq!(Value::Object(obj), json!({"a": null}));
     }
 
     #[test]

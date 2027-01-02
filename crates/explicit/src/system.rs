@@ -5,11 +5,12 @@
 //! dynamic step.
 
 use fieldcraft_fem::beam::{Beam, BeamSection};
+use fieldcraft_fem::concrete::Concrete;
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::inverse3;
 use fieldcraft_fem::material::Elasticity;
 use fieldcraft_fem::plane::Theory;
-use fieldcraft_fem::plasticity::J2;
+use fieldcraft_fem::plasticity::{J2, Overstress};
 use fieldcraft_fem::rotation::Mat3;
 use fieldcraft_fem::shell::{ExplicitShell, ShellSection};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, modulus_bound, modulus_bound_2d};
@@ -17,7 +18,7 @@ use fieldcraft_fem::{DofKind, DofLayout, DofSet, face};
 use fieldcraft_model::nodal::edge_pressure;
 use fieldcraft_model::{
     BeamProfile, BeamTheory, BoundaryCondition, Elastic, ElementKind, ExplicitDynamic, Friction, Hourglass, HourglassKind, Integration, Load, Model,
-    Resolved, SectionKind, Step, StressRate, Target,
+    Plastic, Resolved, SectionKind, Step, StressRate, Target,
 };
 
 use crate::contact::Interface;
@@ -437,7 +438,14 @@ fn material(model: &Model, name: &str) -> Result<Material> {
     // The model keeps plasticity, damage and erosion to isotropic materials.
     let j2 = match *elastic {
         Elastic::Isotropic { .. } => {
-            Some(J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?)
+            let overstress = m.rate_dependence.map(|r| Overstress { reference: r.reference_strain_rate, exponent: r.exponent });
+            let wrong = |e: fieldcraft_fem::Error| invalid(format!("material `{name}`: {e}"));
+            Some(if let Some(Plastic::Concrete(c)) = &m.plastic {
+                J2::from_model(elastic, None, None).map_err(wrong)?.with_concrete(Concrete::from_model(c).map_err(wrong)?)
+            } else {
+                let j2 = J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(wrong)?;
+                j2.with_overstress(overstress).with_fracture_energy(m.fracture_energy)
+            })
         }
         Elastic::EngineeringConstants { .. } => None,
     };
@@ -618,6 +626,15 @@ impl System {
                     return Err(Error::NotSupported(format!(
                         "nodal-pressure tet4 elements of the orthotropic material `{}` (section `{name}`)",
                         section.material
+                    )));
+                }
+                if !matches!(shape, SectionShape::Solid | SectionShape::Plane(Theory::PlaneStrain { .. } | Theory::Axisymmetric, _))
+                    && materials.get(mi).is_some_and(|m| m.j2.as_ref().is_some_and(|j| j.concrete.is_some()))
+                {
+                    return Err(Error::NotSupported(format!(
+                        "concrete `{}` in a {} section (section `{name}`); it takes solid, plane strain and axisymmetric elements",
+                        section.material,
+                        section.kind.name()
                     )));
                 }
                 if matches!(shape, SectionShape::Beam { .. } | SectionShape::Shell { .. }) {

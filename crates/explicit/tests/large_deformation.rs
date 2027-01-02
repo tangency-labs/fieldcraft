@@ -16,6 +16,7 @@
 use fieldcraft_explicit::elements::{Motion, State, Workspace, internal_forces};
 use fieldcraft_explicit::system::System;
 use fieldcraft_explicit::{ExplicitResult, Failure, Limits, solve_explicit};
+use fieldcraft_fem::plasticity::PointState;
 use fieldcraft_model::*;
 
 /// A block [0, size] of `n` cells: one hex8 per cell, or six tet4 (Kuhn's split).
@@ -369,6 +370,47 @@ fn taylor_with(material: Material) -> (Model, ExplicitResult) {
     (m, r)
 }
 
+/// Stretched at a steady rate and one volume, a perfectly plastic element comes to the stress of that rate, σ_y (1 +
+/// (ε̇/D)^(1/n)): its elastic strain stays then, and the plastic strain rate is the whole one. The same metal hits a wall and is
+/// shortened less than without its rate dependence, and the energy still balances.
+#[test]
+fn a_steady_strain_rate_raises_the_yield_stress() {
+    let (yield_stress, rate) = (250.0, RateDependence { reference_strain_rate: 40.4, exponent: 5.0 });
+    let steel = |rate_dependence: Option<RateDependence>| Material {
+        plastic: Some(Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic }),
+        rate_dependence,
+        ..elastic(200_000.0, 0.3, 7.8e-9)
+    };
+    for kind in [ElementKind::Hex8, ElementKind::Tet4] {
+        let mut m = block([1, 1, 1], [1.0; 3], kind);
+        define(&mut m, kind, steel(Some(rate)), ExplicitDynamic::new(1.0));
+        let mut d = Driver::new(&m);
+        let (strain, dt) = (5e-4, 1e-6);
+        let mut s = [0.0; 6];
+        for k in 1..=400 {
+            let e = strain * f64::from(k);
+            let (a, l) = (e.exp(), (-0.5 * e).exp());
+            s = d.go(|x| [a * x[0], l * x[1], l * x[2]], dt);
+        }
+        let want = yield_stress * (1.0 + (strain / dt / rate.reference_strain_rate).powf(1.0 / rate.exponent));
+        assert!(((s[0] - s[1]) / want - 1.0).abs() < 1e-5 && want > 2.0 * yield_stress, "{}: {s:?} vs {want}", kind.name());
+    }
+    let shortened = |material: Material| {
+        let (m, r) = taylor_with(material);
+        assert!(r.energy.relative_error(r.initial_kinetic) < 0.02, "{:?}", r.energy);
+        let f = r.frames.last().unwrap();
+        // How far the bar's far end has come beyond the one that hit the wall.
+        let mean = |at: f64| {
+            let ends: Vec<f64> =
+                r.nodes.iter().zip(&f.displacement).filter(|(l, _)| (m.node(**l).unwrap().xyz[2] - at).abs() < 1e-6).map(|(_, u)| u[2]).collect();
+            ends.iter().sum::<f64>() / ends.len() as f64
+        };
+        mean(0.0) - mean(25.4)
+    };
+    let (still, quick) = (shortened(steel(None)), shortened(steel(Some(rate))));
+    assert!(quick > 0.0 && quick < 0.9 * still, "{quick} vs {still}");
+}
+
 /// Johnson–Cook strength, adiabatic heating, damage and erosion in a fast impact: elements at
 /// the impact face reach the erosion strain (compression keeps their damage low, as the
 /// fracture strain grows with confinement), are removed and reported; the run stays balanced
@@ -415,6 +457,46 @@ fn johnson_cook_impact_erodes_elements() {
     assert!(r == again, "bit-identical runs");
 }
 
+/// Lemaitre's damage in an element stretched at one volume, so without pressure: past the threshold it grows by (Y/S)^s per
+/// plastic strain with Y = σ_y² ⅔(1 + ν)/2E, the stress is (1 − D) σ_y, and at D_c the element is gone.
+#[test]
+fn lemaitres_damage_softens_an_element_until_it_breaks() {
+    let (young, poisson, yield_stress) = (200_000.0, 0.3, 400.0);
+    let (strength, exponent, threshold, critical) = (0.1, 1.0, 0.02, 0.3);
+    let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+    let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+    let damage = Damage::Lemaitre { strength, exponent, threshold, critical };
+    define(
+        &mut m,
+        ElementKind::Hex8,
+        Material { plastic: Some(plastic), damage: Some(damage), ..elastic(young, poisson, 7.8e-9) },
+        ExplicitDynamic::new(1.0),
+    );
+    let rate = yield_stress * yield_stress * 2.0 / 3.0 * (1.0 + poisson) / (2.0 * young * strength);
+    let mut d = Driver::new(&m);
+    let mut before = 0.0;
+    for k in 1..=600 {
+        let e = 2.5e-4 * f64::from(k);
+        let (a, l) = (e.exp(), (-0.5 * e).exp());
+        let s = d.go(|x| [a * x[0], l * x[1], l * x[2]], 1e-6);
+        let point = &d.state.elements[0].point;
+        if d.state.elements[0].failed.is_some() {
+            break;
+        }
+        before = point.plastic_strain;
+        if before > 0.0 {
+            let want = (1.0 - rate * (before - threshold).max(0.0)) * yield_stress;
+            assert!(((s[0] - s[1]) / want - 1.0).abs() < 1e-5, "{s:?} vs {want} at {before}");
+        }
+    }
+    let end = &d.state.elements[0];
+    assert_eq!(end.failed, Some(Failure::Damage));
+    let breaks = threshold + critical / rate;
+    assert!(before < breaks && end.point.plastic_strain > breaks * (1.0 - 1e-6), "{before} {} vs {breaks}", end.point.plastic_strain);
+    d.go(|x| [1.6 * x[0], x[1], x[2]], 1e-6);
+    assert!(d.ws.stress_force.iter().all(|f| *f == 0.0));
+}
+
 /// Damage with a constant fracture strain D1 (D2 = D4 = D5 = 0): an element stretched in
 /// tension fails when its plastic strain reaches D1, and from then on carries no stress.
 #[test]
@@ -447,6 +529,170 @@ fn damage_fails_an_element_at_its_fracture_strain() {
     // Failed: no forces from it.
     d.go(|x| [1.6 * x[0], x[1], x[2]], 1e-6);
     assert!(d.ws.stress_force.iter().all(|f| *f == 0.0));
+}
+
+/// The energy a stretched cube takes until it breaks is its volume times that of the flow up to the damage 1, and its section
+/// times the fracture energy, whatever its size.
+#[test]
+fn a_crack_takes_the_same_energy_in_small_and_large_elements() {
+    let (yield_stress, starts, energy) = (250.0, 0.05, 10.0);
+    // Elastic and plastic work per volume before the crack: q²/6G + q ε_f at one volume.
+    let before = yield_stress * yield_stress / (6.0 * 200_000.0 / 2.6) + yield_stress * starts;
+    for size in [0.5, 1.0, 2.0] {
+        let mut m = block([1, 1, 1], [size; 3], ElementKind::Hex8);
+        let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: 0.0, hardening: Hardening::Isotropic };
+        let damage = Damage::JohnsonCook { d1: starts, d2: 0.0, d3: 0.0, d4: 0.0, d5: 0.0 };
+        define(
+            &mut m,
+            ElementKind::Hex8,
+            Material { plastic: Some(plastic), damage: Some(damage), fracture_energy: Some(energy), ..elastic(200_000.0, 0.3, 7.8e-9) },
+            ExplicitDynamic::new(1.0),
+        );
+        let mut d = Driver::new(&m);
+        let mut steps = 0;
+        while d.state.elements[0].failed.is_none() {
+            steps += 1;
+            assert!(steps < 5000, "{size}: {:?}", d.state.elements[0].point);
+            let e = 1e-4 * f64::from(steps);
+            let (a, l) = (e.exp(), (-0.5 * e).exp());
+            d.go(|x| [a * x[0], l * x[1], l * x[2]], 1e-6);
+        }
+        let end = &d.state.elements[0];
+        let crack = end.energy / (size * size) - size * before;
+        eprintln!("size {size}: broken at plastic strain {:.4}, crack energy {crack:.4} of {energy}", end.point.plastic_strain);
+        assert_eq!(end.failed, Some(Failure::Damage));
+        assert!((crack / energy - 1.0).abs() < 0.01, "{size}: {crack}");
+    }
+}
+
+/// A fracture strain table in an element: sheared at one volume (triaxiality 0) it fails at the strain between the two points
+/// around 0, and with the cut-off above 0 it does not fail at all.
+#[test]
+fn a_fracture_table_fails_an_element_at_its_triaxiality() {
+    let points = [(-0.25, 0.3), (0.25, 0.1)].map(|(triaxiality, strain)| FracturePoint { triaxiality, strain });
+    for (cutoff, fails) in [(None, true), (Some(-0.25), true), (Some(0.1), false)] {
+        let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+        let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic };
+        let damage = Damage::FractureTable { points: points.to_vec(), cutoff, shear: None };
+        define(
+            &mut m,
+            ElementKind::Hex8,
+            Material { plastic: Some(plastic), damage: Some(damage), ..elastic(200_000.0, 0.3, 7.8e-9) },
+            ExplicitDynamic::new(1.0),
+        );
+        let mut d = Driver::new(&m);
+        let mut before = 0.0;
+        for k in 1..=1000 {
+            let shear = 5e-4 * f64::from(k);
+            d.go(|x| [x[0] + shear * x[1], x[1], x[2]], 1e-6);
+            if d.state.elements[0].failed.is_some() {
+                break;
+            }
+            before = d.state.elements[0].point.plastic_strain;
+        }
+        let end = &d.state.elements[0];
+        assert_eq!(end.failed, fails.then_some(Failure::Damage), "{cutoff:?}");
+        if fails {
+            assert!(before < 0.2 && end.point.plastic_strain > 0.2 * (1.0 - 1e-3), "{before} {}", end.point.plastic_strain);
+        } else {
+            assert!(before > 0.25 && end.point.damage == 0.0, "{before} {}", end.point.damage);
+        }
+    }
+}
+
+/// An element sheared at one volume has θ = √3, and breaks by shear at the strain there, long before its voids would break it.
+#[test]
+fn shear_fracture_fails_a_sheared_element() {
+    let root = 3f64.sqrt();
+    let mut m = block([1, 1, 1], [1.0; 3], ElementKind::Hex8);
+    let damage = Damage::FractureTable {
+        points: vec![FracturePoint { triaxiality: 0.0, strain: 5.0 }],
+        cutoff: None,
+        shear: Some(ShearFracture {
+            points: [(root - 0.1, 0.3), (root + 0.1, 0.1)].map(|(ratio, strain)| ShearFracturePoint { ratio, strain }).to_vec(),
+            pressure_factor: 0.0,
+        }),
+    };
+    let plastic = Plastic::Bilinear { yield_stress: 250.0, hardening_modulus: 1000.0, hardening: Hardening::Isotropic };
+    define(
+        &mut m,
+        ElementKind::Hex8,
+        Material { plastic: Some(plastic), damage: Some(damage), ..elastic(200_000.0, 0.3, 7.8e-9) },
+        ExplicitDynamic::new(1.0),
+    );
+    let mut d = Driver::new(&m);
+    let mut before = 0.0;
+    for k in 1..=1000 {
+        let shear = 5e-4 * f64::from(k);
+        d.go(|x| [x[0] + shear * x[1], x[1], x[2]], 1e-6);
+        if d.state.elements[0].failed.is_some() {
+            break;
+        }
+        before = d.state.elements[0].point.plastic_strain;
+    }
+    let end = &d.state.elements[0];
+    assert_eq!(end.failed, Some(Failure::Damage));
+    assert!(before < 0.2 && end.point.plastic_strain > 0.2 * (1.0 - 1e-3), "{before} {}", end.point.plastic_strain);
+}
+
+/// Concrete in an element, cracked, closed and pressed at no strain across, bears what the material point of its size does;
+/// the cracks do not fail it. Its own tests hold the point against the published curves.
+#[test]
+fn an_element_of_concrete_follows_its_material_point() {
+    let (young, poisson, edge) = (3.0e10, 0.2, 0.05);
+    let concrete = Concrete {
+        tensile_strength: 3.0e6,
+        compressive_strength: 3.0e7,
+        compressive_yield: 1.5e7,
+        fracture_energy: 100.0,
+        crushing_energy: 1.5e4,
+        biaxial_ratio: 1.16,
+        dilatancy: 0.2,
+        tensile_damage: 0.4,
+        compressive_damage: 0.3,
+        tensile_damage_kept: 0.0,
+    };
+    let law = fieldcraft_fem::concrete::Concrete::from_model(&concrete).unwrap();
+    let material = Material { plastic: Some(Plastic::Concrete(concrete)), ..elastic(young, poisson, 2400.0) };
+    let mut m = block([1, 1, 1], [edge; 3], ElementKind::Hex8);
+    let mut step = ExplicitDynamic::new(1.0);
+    step.nonlinear_geometry = false;
+    define(&mut m, ElementKind::Hex8, material.clone(), step);
+    let mut d = Driver::new(&m);
+    let mut point = PointState { size: edge, ..PointState::new(0.0) };
+    let by = 1e-5;
+    let (mut most, mut cracked) = (0.0f64, 0.0f64);
+    let path = (1..=100).chain((-300..100).rev());
+    let mut before = 0;
+    for k in path {
+        let stress = d.go(|x| [x[0] * (1.0 + by * f64::from(k)), x[1], x[2]], 1e-6);
+        let e = by * f64::from(k - before);
+        before = k;
+        law.update(young / (2.0 * (1.0 + poisson)), young / (3.0 * (1.0 - 2.0 * poisson)), &mut point, &[e, 0.0, 0.0, 0.0, 0.0, 0.0], e);
+        for (is, want) in stress.iter().zip(&point.stress) {
+            assert!((is - want).abs() < 1e-6 * 3.0e6, "{k}: {stress:?} against {:?}", point.stress);
+        }
+        most = most.max(stress[0]);
+        cracked = cracked.max(d.state.elements[0].point.damage);
+        assert_eq!(d.state.elements[0].failed, None);
+    }
+    assert!(most > 2.5e6 && most < 3.5e6 && cracked > 0.5, "{most} {cracked}");
+    assert!(d.state.elements[0].point.stress[0] < -1.5e7, "{:?}", d.state.elements[0].point);
+
+    // A plane-stress plate of it is refused.
+    let mut m = Model::default();
+    for (label, x) in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]].into_iter().enumerate() {
+        m.set_node(label as u32 + 1, x).unwrap();
+    }
+    m.set_element(1, ElementKind::Quad4, vec![1, 2, 3, 4]).unwrap();
+    m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_material("Mat", material).unwrap();
+    let formulation = Formulation { integration: Integration::Reduced, ..Formulation::default() };
+    let kind = SectionKind::PlaneStress { thickness: 1.0 };
+    m.add_section("plate", Section { set: "all".into(), material: "Mat".into(), kind, formulation, reference_point: None }).unwrap();
+    m.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(ExplicitDynamic::new(1.0))), None).unwrap();
+    let e = solve_explicit(&m, None, &Limits::default()).unwrap_err().to_string();
+    assert!(e.contains("concrete `Mat`"), "{e}");
 }
 
 /// Inelastic models that cannot run are refused by name, never panics.
