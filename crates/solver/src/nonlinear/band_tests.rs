@@ -110,6 +110,8 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         couplings_committed: CouplingState::identity(0),
         undeformed: None,
         contact: Vec::new(),
+        contact_weight: Vec::new(),
+        contact_weight0: Vec::new(),
         reference: vec![0.; mesh.dofs()],
         band: 0.,
         augmentations: 0,
@@ -118,6 +120,8 @@ fn with_run<T>(model: &Model, f: impl FnOnce(&mut Run<'_>) -> T) -> T {
         converged_moment: 0.,
     };
     run.contact = run.problem.contacts.iter().map(Interface::committed).collect();
+    run.contact_weight = run.problem.contacts.iter().map(|c| vec![0.0; c.nodes.len()]).collect();
+    run.contact_weight0 = run.contact_weight.clone();
     f(&mut run)
 }
 
