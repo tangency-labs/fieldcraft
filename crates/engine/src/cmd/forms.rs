@@ -644,6 +644,48 @@ pub const SECTION_COMPUTE: &[Field] = &[
         .req(),
     int("max_elements", "Max elements", 4, 4_000_000).help("Cap on the elements of the finer mesh.").def("400000"),
 ];
+/// What an outline section is drawn from, in the forms that make one and the one that previews it.
+const OUTLINE_SKETCH: Field = reference("sketch", "Sketch", C::Sketch)
+    .help("The sketch the section is drawn in: closed curves, the largest loop the outer one, the others its holes.")
+    .hint("or type an outline");
+const OUTLINE_DXF: Field = path("dxf", "DXF file", false)
+    .help("A drawing of the section in place of a sketch: closed curves, the largest loop the outer one. In the units the file names, else millimetres.")
+    .hint("or a drawing's file");
+const OUTLINE_CURVES: Field = non_empty_list("curves", "Curves", &LINE_CURVE, super::section_outline::MAX_PROFILE_CURVES)
+    .help("The section's curves, when the sketch or the drawing has others; construction geometry is never used.")
+    .hint("every drawn curve");
+const OUTLINE_CHORD: Field = positive("chord_tolerance", "Chord tolerance", D::Length)
+    .help("How far a straight side may stray from an arc or a spline of the sketch or the drawing.")
+    .hint("1e-4 of the section's extent");
+const OUTLINE_POINTS: Field = table("outline", "Outline", D::Length, &["y", "z"], SECTION_POINTS + 1)
+    .help("The section's outer boundary in place of a sketch: three or more y, z points in order round it.")
+    .hint("instead of a sketch");
+const OUTLINE_HOLES: Field = list("holes", "Holes", &SECTION_HOLE, SECTION_HOLES).help("Holes in a typed outline, each three or more y, z points.");
+const OUTLINE_SIZE: Field = positive("size", "Element size", D::Length)
+    .help("Element size of the mesh the section's torsion and shear are solved on.")
+    .hint("a quarter of the mean wall");
+pub const SECTION_OUTLINE: &[Field] = &[
+    NAME,
+    reference("set", "Region", C::Set).help("The beams the section applies to.").req(),
+    reference("material", "Material", C::Material).help("The material of the section.").req(),
+    xyz("orientation", "Orientation", D::None)
+        .help("A direction that sets the outline's first axis, its y or the sketch's x (not along the beam).")
+        .req()
+        .def("[0, 0, 1]"),
+    OUTLINE_SKETCH,
+    OUTLINE_DXF,
+    OUTLINE_CURVES,
+    OUTLINE_CHORD,
+    OUTLINE_POINTS,
+    OUTLINE_HOLES,
+    OUTLINE_SIZE,
+    int("max_elements", "Max elements", 4, 4_000_000).help("Cap on the elements of the section mesh.").def("400000"),
+    choice("beam_theory", "Beam theory", &[("timoshenko", "Timoshenko"), ("euler_bernoulli", "Euler–Bernoulli")])
+        .help("Timoshenko: with shear deformation and rotary inertia. Euler–Bernoulli: shear-rigid, for slender members.")
+        .def("\"timoshenko\""),
+];
+pub const SECTION_OUTLINE_PREVIEW: &[Field] =
+    &[OUTLINE_SKETCH, OUTLINE_DXF, OUTLINE_CURVES, OUTLINE_CHORD, OUTLINE_POINTS, OUTLINE_HOLES, OUTLINE_SIZE];
 pub const BEAM_ORIENTATION: &[Field] = &[
     int("element", "Element", 1, u32::MAX as i64).help("Beam element (beam2 or beam3) whose local-1 orientation vector is overridden.").req(),
     xyz("orientation", "Orientation", D::None)
@@ -4620,6 +4662,7 @@ pub const CONTOUR: &[Field] = &[
     SOLVED,
     choice("field", "Field", CONTOUR_FIELDS).help("The result shown as colours.").req().def("\"von_mises\""),
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    flag("smooth", "Smooth colours").help("Let the colours run into each other instead of drawing bands. The values stay the same.").def("false"),
     group(
         "range",
         "Legend range",
@@ -4824,6 +4867,70 @@ pub const RESULTS_PATH: &[Field] = &[
     int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame; empty means final state."),
     int("mode", "Mode", 1, 1_000_000).help("Frequency results only; empty means mode 1."),
     path("path", "CSV file", true).help("Optional distance,x,y,z,value CSV in display units; gaps have empty values."),
+];
+pub const RESULTS_BEAM_DIAGRAM: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set).help("Only this set's beams.").hint("every beam"),
+    labels("elements", "Elements", LabelOf::Element).help("Beam element labels, instead of a set."),
+    int("stations", "Points per element", 2, 101)
+        .help("Evenly spaced along each element, both ends included; peaks of the bending moments are added.")
+        .def("5"),
+    path("path", "CSV file", true).help("Optional table in display units, a row per point: member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z."),
+];
+pub const RESULTS_BEAM_STRESS: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set).help("Only this set's beams. Von Mises and normal stress from all six section forces.").hint("every beam"),
+    labels("elements", "Elements", LabelOf::Element).help("Beam element labels, instead of a set."),
+    path("path", "CSV file", true)
+        .help("Optional table in display units, a row per point: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor."),
+];
+pub const RESULTS_BEAM_SECTION: &[Field] = &[
+    SOLVED,
+    int("element", "Element", 1, u32::MAX as i64).help("A beam element: the cut goes through the member it is in.").req(),
+    num("s", "Distance", D::Length)
+        .help("Of the cut from the member's start; where its von Mises stress is largest when empty.")
+        .hint("the worst cut"),
+    choice("side", "Side", &[("after", "After"), ("before", "Before")]).help("At a joint between two elements: of which one.").def("\"after\""),
+    choice("quantity", "Stress", &[("von_mises", "Von Mises"), ("normal", "Normal"), ("shear", "Shear"), ("utilisation", "Utilisation")])
+        .help("The stress shown over the section.")
+        .def("\"von_mises\""),
+];
+pub const RESULTS_BEAM_SHOW: &[Field] = &[
+    SOLVED,
+    choice(
+        "quantity",
+        "Quantity",
+        &[
+            ("von_mises", "Von Mises stress"),
+            ("stress", "Normal stress (no shear or torsion)"),
+            ("utilisation", "Von Mises stress / yield"),
+            ("N", "Axial force N"),
+            ("V_y", "Shear force V_y"),
+            ("V_z", "Shear force V_z"),
+            ("T", "Torque T"),
+            ("M_y", "Bending moment M_y"),
+            ("M_z", "Bending moment M_z"),
+            ("none", "None"),
+        ],
+    )
+    .help("Moments are drawn on the tension side.")
+    .hint("the one shown, at first M_y"),
+    reference("set", "Set", C::Set).help("Only this set's beams.").hint("every beam"),
+    flag("diagram", "Diagrams").help("Draw the curve along each member.").def("true"),
+    flag("members", "Coloured members").help("Draw the members in the legend's colours.").def("false"),
+    flag("labels", "Peak values").help("Write each member's largest and smallest value.").def("true"),
+    num("size", "Size", D::None).help("Height of the largest value as a share of the model's size, 0.01 to 1.").def("0.1"),
+    int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    flag("smooth", "Smooth colours").help("Let the colours run into each other instead of drawing bands. The values stay the same.").def("false"),
+    group(
+        "range",
+        "Legend range",
+        &[
+            num("min", "Min", D::None).help("Values below it take the lowest colour.").hint("the smallest value"),
+            num("max", "Max", D::None).help("Values above it are drawn in the over colour.").hint("the largest value"),
+        ],
+    )
+    .help("Limit a stress's legend, in the display units; empty follows the values."),
 ];
 pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
@@ -5097,6 +5204,8 @@ mod tests {
         "no saved view",
         "cannot be subtracted",
         "no render",
+        "no beam elements",
+        "has no beams",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).

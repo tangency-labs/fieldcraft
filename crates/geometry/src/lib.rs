@@ -21,6 +21,7 @@ pub mod check;
 pub mod curves;
 pub mod defeature;
 mod design;
+mod dxf;
 mod edge_length;
 mod edges;
 pub mod exact;
@@ -43,6 +44,7 @@ pub mod virtual_faces;
 
 pub use curves::{Piece, SketchCurve, SketchCurves};
 pub use design::{DESIGN_FORMAT, Design, FeatureError, MAX_DESIGN_BYTES, design_file_limit, is_exchange_file, open_design, open_geometry};
+pub use dxf::{MAX_DXF_BYTES, MAX_DXF_CURVES, dxf_curves};
 pub use edges::{EDGE_TOLERANCE, Edge, Vertex};
 pub use features::{BodyFeatures, Curve, FeatureNode, ProfileGeometry, SketchGeometry};
 pub use fieldcraft_model::{Midsurface, PartInstance};

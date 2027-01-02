@@ -27,6 +27,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods, clippy::disallowed_types))]
 
 pub mod appbar;
+mod beam_section;
 pub mod browser;
 pub mod capture;
 pub mod components;
@@ -60,6 +61,7 @@ pub mod monitor;
 pub mod navigation;
 pub mod node_move;
 pub mod orbit;
+mod outline_form;
 pub mod palette;
 pub mod panels;
 mod parts;
@@ -598,6 +600,8 @@ const LIT_ALPHA: f64 = 0.45;
 type HexDetect = (Option<(u64, String, String)>, Option<Arc<mesher_form::Detected>>);
 /// The Midsurface form's proposal and what it was asked for: (revision, display units, query).
 type MidPropose = (Option<(u64, String, String)>, Option<Arc<midsurface_form::Proposed>>);
+/// The Outline Section form's picture and what it was asked for: (revision, display units, query).
+type OutlinePreview = (Option<(u64, String, String)>, Option<Arc<outline_form::Previewed>>);
 
 /// A mark of the open Hex form drawn in screen space over the view (`viewport::hex_marks`): the
 /// arrowhead at `to`, pointing from `from` (the last stretch of the line from the source to the
@@ -665,6 +669,7 @@ pub struct ModelApp {
     hex_slot: Option<(u64, String, selection::Slot, Option<(u64, String)>)>,
     hex_detect: HexDetect,
     mid_propose: MidPropose,
+    outline_previewed: OutlinePreview,
     /// The open Hex form's marks drawn in screen space, made with the overlay ([`HexMark`]).
     pub(crate) hex_marks: Vec<HexMark>,
     auto_size: std::cell::RefCell<AutoSize>,
@@ -937,6 +942,7 @@ impl ModelApp {
             hex_slot: None,
             hex_detect: Default::default(),
             mid_propose: Default::default(),
+            outline_previewed: Default::default(),
             hex_marks: Vec::new(),
             auto_size: Default::default(),
             fluid_note: Default::default(),
@@ -1163,8 +1169,9 @@ impl ModelApp {
         // The results display commands reply with what is shown, which the viewport shows.
         // The reaction sums and the forces show in the results panel, not the context panel.
         let in_panel = matches!(id, "results.reactions" | "results.fluid.forces");
-        // The S-parameters are a query drawn as a chart in their reply's card, not a change of view.
-        let display = (id.starts_with("results.") && !in_panel && id != "results.sparameters") || id == "solve.run";
+        // The S-parameters and the beam forces are queries shown in their reply's card, not a change of view.
+        let query = matches!(id, "results.sparameters" | "results.beam.diagram" | "results.beam.stress" | beam_section::COMMAND);
+        let display = (id.starts_with("results.") && !in_panel && !query) || id == "solve.run";
         // A command of the Evaluate tab is asked for its values, which only its reply shows.
         let evaluates = catalogue::stage_tab(id) == Some(Tab::Evaluate);
         // The reaction sums show in the results panel, however they were asked for.
@@ -1372,6 +1379,14 @@ impl ModelApp {
         if self.file_action(spec.id, &preset, interactive) {
             self.dialog = None;
             return Ok(());
+        }
+        // A beam picked before the button is the one to inspect.
+        if spec.id == beam_section::COMMAND
+            && let [selection::Item::Element(e)] = self.pick.selection.items().iter().collect::<Vec<_>>().as_slice()
+            && self.session.model.element(*e).is_some_and(|e| e.kind.is_beam())
+        {
+            self.dialog = None;
+            return self.run(spec.id, json!({"element": e})).map(|_| ());
         }
         // No fields in the schema: nothing to fill in, so it runs (its doc may still explain it).
         if spec.form.is_some_and(<[_]>::is_empty) {
@@ -1711,7 +1726,10 @@ impl ModelApp {
     pub(crate) fn form_done(&mut self) {
         if let Some(d) = &self.dialog
             && let Some(kind) =
-                browser::Def::ALL.into_iter().find(|k| k.command("create") == d.command || material_form::opens(&k.command("create")) == d.command)
+                browser::Def::ALL
+                    .into_iter()
+                    .find(|k| k.command("create") == d.command || material_form::opens(&k.command("create")) == d.command)
+                    .or((d.command == outline_form::CREATE).then_some(browser::Def::Section))
             && let Ok(params) = serde_json::from_str::<Value>(&d.text)
             // A library material left unnamed takes its entry's id.
             && let Some(name) = ["name", "entry"].into_iter().find_map(|key| params.get(key).and_then(Value::as_str).filter(|n| !n.is_empty()))
@@ -2334,6 +2352,21 @@ impl ModelApp {
         self.mid_propose.1.clone()
     }
 
+    /// The section the open Outline Section form would make (`model.section.outline.preview`), solved once per model
+    /// revision, display units and shape; `None` for another form, or while it has no shape.
+    pub(crate) fn outline_preview(&mut self) -> Option<Arc<outline_form::Previewed>> {
+        let d = self.dialog.as_ref().filter(|d| outline_form::is_outline(d.command))?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let query = outline_form::query(params.as_object()?)?;
+        let key = (self.session.revision(), self.session.units().label(), query.to_string());
+        if self.outline_previewed.0.as_ref() != Some(&key) {
+            // The quiet query, not the command: nothing is journalled, undone or reported.
+            let seen = fieldcraft_engine::cmd::section_outline_preview(&self.session, &query).map_err(|e| e.to_string());
+            self.outline_previewed = (Some(key), Some(Arc::new(seen)));
+        }
+        self.outline_previewed.1.clone()
+    }
+
     /// The open Midsurface form's walls drawn over the scene: those it builds lit by thickness
     /// (one thickness in the accent, several along the contour scale), and the faces no surface
     /// stands for in the warning tint.
@@ -2877,6 +2910,9 @@ impl ModelApp {
             if let Some(f) = &p.flow {
                 bounds.union(f.bounds());
             }
+            if let Some(b) = &p.beams {
+                bounds.union(b.bounds(&p.display, p.size));
+            }
         }
         bounds.union(self.line_form_bounds());
         bounds
@@ -2890,6 +2926,9 @@ impl ModelApp {
         self.prepare_step_glyphs();
         let (drawn, show) = self.displayed_model();
         let mut bounds = show.extent(drawn);
+        if let Some((p, b)) = self.plot.1.as_ref().and_then(|p| Some((p, p.beams.as_ref()?))) {
+            bounds.union(b.bounds(&p.display, p.size));
+        }
         if let Some(glyphs) = self.visible_glyphs() {
             bounds.union(glyphs.anchor_bounds(drawn, show.glyphs(), bounds));
         }

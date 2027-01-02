@@ -24,7 +24,7 @@ pub const DEFORMED: CommandSpec = CommandSpec {
 pub const CONTOUR: CommandSpec = CommandSpec {
     id: "results.contour",
     label: "Contours",
-    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes"#,
+    params: r#"{"step": "Load", "field": "von_mises", "bands": 12, "smooth"?: false, "range"?: {"min"?: 0, "max"?: 80} | "auto"} — contours of a nodal field: displacement, displacement_x/y/z, velocity (explicit and fluid steps), pressure (fluid steps), temperature (thermal frames), wall_heat_flux (signed face average on thermal fluid obstacles), von_mises, safety_factor (initial yield strength divided by nodal von Mises stress; static mesh results, dimensionless), max/mid/min_principal, stress_xx/yy/zz/xy/xz/yz (stresses for static steps), equivalent_plastic_strain (plastic materials: nonlinear static steps, averaged at the nodes over the plastic elements, in a frame when the step's output requests plastic_strain; explicit frames), contact_pressure, contact_gap, contact_status (0 open, 1 closed or stick, 2 slip), contact_shear, contact_slip (friction; nonlinear static steps with contact, at the contacts' secondary surfaces), amplitude, amplitude_x/y/z, phase_x/y/z (radians), displacement_imag_x/y/z (harmonic steps, at the frequency shown; their displacement fields are the real part, the response at phase 0), fatigue_log_life, fatigue_damage, fatigue_safety_factor (linear static steps with a fatigue assessment, model.fatigue.set: log₁₀ of the life in cycles or blocks, Miner damage per cycle or block, safety factor against the endurance limit; infinite life drawn in the top band); "none" turns them off; 2 to 24 bands; `smooth` true draws the colours running into each other instead of in bands (the same values; `bands` then divides the legend; kept until set again); `range` clamps the legend (a bound left out, null or "auto" follows the field; values above `max` are drawn in the over colour), kept until the field changes. `contour.left_out` says how many beams a stress, a safety factor or a fatigue field leaves out"#,
     form: Some(super::forms::CONTOUR),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -64,7 +64,7 @@ pub const FRAME: CommandSpec = CommandSpec {
 pub const REACTIONS: CommandSpec = CommandSpec {
     id: "results.reactions",
     label: "Reaction Sums",
-    params: r#"{"step": "Load", "sets": ["root"], "about": [0, 0, 0], "frame": 3} — reaction force and moment (about the point) summed over each node set, and over the whole model; `sets` (none or empty) defaults to the sets the step's boundary conditions hold; `frame` (nonlinear static steps, from 0 as in results.frame; default the final state) reads the reactions of that converged increment and adds its `load_factor` (solve.history gives every frame's sums at once). A step solved on a grid (solve.static.grid) keeps the force of each supported face: each set (of faces of the solved body) sums its faces' forces with their count as `faces`, with no moment, and `about` and `frame` are refused"#,
+    params: r#"{"step": "Load", "sets": ["root"], "about": [0, 0, 0], "frame": 3} — reaction force and moment (about the point) summed over each node set, and over the whole model, with the moments that held rotations of shells and beams carry; `reference_points` lists the supports held at a reference point, whose reactions the total includes; `sets` (none or empty) defaults to the sets the step's boundary conditions hold; `frame` (nonlinear static steps, from 0 as in results.frame; default the final state) reads the reactions of that converged increment and adds its `load_factor` (solve.history gives every frame's sums at once). A step solved on a grid (solve.static.grid) keeps the force of each supported face: each set (of faces of the solved body) sums its faces' forces with their count as `faces`, with no moment, and `about` and `frame` are refused"#,
     form: Some(super::forms::REACTIONS),
     kind: CommandKind::Session,
     requires: &[Requirement::Result, Requirement::StressResult],
@@ -168,18 +168,20 @@ pub(crate) enum Want {
     /// Steps solved on the model's mesh, for the command named, which reads a result through
     /// the mesh's nodes and elements: not a grid solve's ([`crate::StepResult::on_mesh`]).
     Mesh(&'static str),
+    /// The static ones among them.
+    Static(&'static str),
 }
 
 impl Want {
     fn fits(self, s: &Session, step: &str) -> bool {
         s.latest_result(step).is_some_and(|(r, _)| match (self, r.kind()) {
-            (Want::Mesh(_), _) => r.on_mesh("").is_ok(),
+            (Want::Mesh(_), _) | (Want::Static(_), Kind::Static(_)) => r.on_mesh("").is_ok(),
             (Want::Any, _) | (Want::Frames | Want::Fluid | Want::Flow, Kind::Fluid(_)) | (Want::Flow, Kind::FluidFv(_)) => true,
             (Want::Modes, Kind::Frequency(_) | Kind::Buckling(_) | Kind::Cavity(_)) => true,
             (Want::Frames, Kind::Explicit(_) | Kind::Harmonic(_) | Kind::FluidFv(_)) => true,
             (Want::Frames, Kind::Static(r)) => r.nonlinear.is_some(),
             (Want::Driven, Kind::Driven(_)) => true,
-            (Want::Modes | Want::Frames | Want::Fluid | Want::Flow | Want::Driven, _) => false,
+            (Want::Modes | Want::Frames | Want::Fluid | Want::Flow | Want::Driven | Want::Static(_), _) => false,
         })
     }
     fn name(self) -> &'static str {
@@ -190,6 +192,7 @@ impl Want {
             Want::Fluid | Want::Flow => "fluid",
             Want::Driven => "driven",
             Want::Mesh(_) => "mesh-solved",
+            Want::Static(_) => "static",
         }
     }
 }
@@ -202,7 +205,7 @@ pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
             return Err(EngineError::Params(format!("step `{name}` has no result; {}", solved_list(s))));
         }
         if !want.fits(s, &name) {
-            if let (Want::Mesh(what), Some((r, _))) = (want, s.latest_result(&name)) {
+            if let (Want::Mesh(what) | Want::Static(what), Some((r, _))) = (want, s.latest_result(&name)) {
                 r.on_mesh(what)?;
             }
             return Err(EngineError::Params(format!("step `{name}` is not a {} step", want.name())));
@@ -224,7 +227,7 @@ pub(crate) fn step_for(s: &Session, p: &Value, want: Want) -> Result<String> {
 
 /// The view of `step`: the one shown, or the step's first look ([`ResultsView::for_result`])
 /// when another step (or none) is shown.
-fn view_of<'a>(s: &'a mut Session, step: &str) -> Result<&'a mut ResultsView> {
+pub(super) fn view_of<'a>(s: &'a mut Session, step: &str) -> Result<&'a mut ResultsView> {
     if s.results_view.as_ref().is_none_or(|v| v.step != step) {
         let fresh = s.latest_result(step).map(|(r, _)| ResultsView::for_result(r, &s.model)).ok_or_else(|| EngineError::Params(solved_list(s)))?;
         s.results_view = Some(fresh);
@@ -264,6 +267,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
             EngineError::Params(format!("unknown field `{id}` (one of {}, or none)", ids.join(", ")))
         })?),
     };
+    let smooth = opt::<bool>(p, "smooth")?;
     let bands = match p.get("bands") {
         None => None,
         Some(b) => Some(
@@ -273,6 +277,29 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
                 .ok_or_else(|| EngineError::Params(format!("`bands` must be a whole number from {MIN_BANDS} to {MAX_BANDS}")))?,
         ),
     };
+    // Beams alone have these on their sections, not at their nodes.
+    let on_sections = match field {
+        Some(Field::VonMises) => Some("von_mises"),
+        Some(Field::SafetyFactor) => Some("utilisation"),
+        _ => None,
+    };
+    if let Some(quantity) = on_sections.filter(|_| s.latest_result(&step).is_some_and(|(r, _)| crate::results::beams_alone(r, &s.model))) {
+        let mut show = json!({"step": step, "quantity": quantity, "set": null});
+        if let Some(range) = p.get("range") {
+            if field == Some(Field::SafetyFactor) && !range.is_null() && range != "auto" {
+                let why = "beams show a safety factor as its inverse, the utilisation: give its range with results.beam.show";
+                return Err(EngineError::invalid("range", why));
+            }
+            show["range"] = range.clone();
+        }
+        if let Some(bands) = bands {
+            show["bands"] = json!(bands);
+        }
+        if let Some(smooth) = smooth {
+            show["smooth"] = json!(smooth);
+        }
+        return super::beam_diagram::show(s, &show);
+    }
     if let (Some(f), Some((r, _))) = (field, s.latest_result(&step))
         && !crate::results::available_in(&s.model, r).contains(&f)
     {
@@ -295,6 +322,12 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         let lacks = match r.kind() {
             Kind::Fluid(_) | Kind::FluidFv(_) if f.is_stress() => format!("a flow result has no stress fields ({})", f.label()),
             Kind::Frequency(_) | Kind::Buckling(_) if f.is_stress() => format!("{} is not available (mode shapes have no stress scale)", f.label()),
+            Kind::Static(r) if (f.is_stress() || f == Field::SafetyFactor) && !r.beams.is_empty() && !crate::results::has_nodal_stress(r) => {
+                format!(
+                    "step `{step}` has no {}: beams have section forces, not a stress at their nodes (von_mises and safety_factor are drawn on their sections; results.beam.stress)",
+                    f.label().to_lowercase()
+                )
+            }
             _ => format!("step `{step}` has no {}", f.label().to_lowercase()),
         };
         return Err(EngineError::Params(lacks));
@@ -344,8 +377,16 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
         (v.range_min, v.range_max) = (None, None);
     }
     v.contour = field;
+    // One legend: a field takes the place of the beam diagrams. Without one the stress on the beams' sections goes too,
+    // which a contour's command may have shown; the diagrams of their forces stay.
+    if field.is_some() || v.beams.as_ref().is_some_and(|b| b.quantity.is_stress()) {
+        v.beams = None;
+    }
     if let Some(b) = bands {
         v.bands = b;
+    }
+    if let Some(smooth) = smooth {
+        v.smooth = smooth;
     }
     if let Some((lo, hi)) = range {
         (v.range_min, v.range_max) = (lo, hi);
@@ -355,7 +396,7 @@ fn contour(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `results.contour`'s `range`: `"auto"` or null (follow the field), or `{min?, max?}`, each a
 /// value `value` reads (to SI; `None`: not a value), null or `"auto"`; `min` below `max`.
-fn legend_range(r: &Value, value: &dyn Fn(&str, &Value) -> Option<Result<f64>>) -> Result<(Option<f64>, Option<f64>)> {
+pub(super) fn legend_range(r: &Value, value: &dyn Fn(&str, &Value) -> Option<Result<f64>>) -> Result<(Option<f64>, Option<f64>)> {
     let bound = |k: &str| -> Result<Option<f64>> {
         match r.get(k) {
             None | Some(Value::Null) => Ok(None),
@@ -972,10 +1013,11 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
         Some(k) => Some(nonlinear_frame(&step, r, k)?),
     };
     let sets = reaction_sets(s, &step, p)?;
-    let reaction = |i: usize| -> Option<[f64; 3]> {
+    // Nonlinear steps take no shells or beams, so their frames have no moments at nodes.
+    let reaction = |i: usize| -> Option<([f64; 3], [f64; 3])> {
         match frame {
-            Some(f) => Some(f.reaction_at(i)),
-            None => r.reaction.get(i).copied(),
+            Some(f) => Some((f.reaction_at(i), [0.0; 3])),
+            None => Some((r.reaction.get(i).copied()?, r.reaction_moment.get(i).copied().unwrap_or_default())),
         }
     };
     let mut per_set = Vec::with_capacity(sets.len());
@@ -985,8 +1027,48 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
         row["set"] = json!(name);
         per_set.push(row);
     }
-    let total = reaction_sum(s, r, &reaction, &mut r.nodes.iter().copied(), about);
+    // The supports held at a reference point: its reaction is its own, not its nodes'.
+    let mut points = Vec::with_capacity(r.reference_points.len());
+    for (k, p) in r.reference_points.iter().enumerate() {
+        let own = match frame {
+            Some(f) => f.reference_points.get(k).map(|p| p.reaction),
+            None => Some(p.reaction),
+        };
+        let Some(own @ [fx, fy, fz, mx, my, mz]) = own else { continue };
+        let Some(point) = s.model.reference_point(&p.name) else {
+            if own.iter().all(|v| *v == 0.0) {
+                continue;
+            }
+            return Err(EngineError::Params(format!(
+                "step `{step}` was solved with a reaction at the reference point `{}`, which the model no longer has: solve the step again",
+                p.name
+            )));
+        };
+        points.push((p.name.as_str(), [fx, fy, fz], turned([fx, fy, fz], [mx, my, mz], point.xyz, about)));
+    }
+    let mut total = reaction_sum(s, r, &reaction, &mut r.nodes.iter().copied(), about);
+    for (_, force, moment) in &points {
+        for (key, own) in [("force", force), ("moment", moment)] {
+            for (sum, v) in total[key].as_array_mut().into_iter().flatten().zip(own) {
+                *sum = json!(sum.as_f64().unwrap_or(0.0) + v);
+            }
+        }
+    }
+    let held = |name: &str| {
+        let at = |bc: &String| matches!(s.model.boundary_condition(bc).map(|b| b.target()), Some(fieldcraft_model::Target::ReferencePoint(n)) if n == name);
+        s.model.step(&step).is_some_and(|st| st.boundary_conditions.iter().any(at))
+    };
+    // One with a reaction and no support of its own is listed too: the total includes it.
+    let carried = |force: &[f64; 3], moment: &[f64; 3]| force.iter().chain(moment).any(|v| *v != 0.0);
+    let rows: Vec<Value> = points
+        .iter()
+        .filter(|(name, force, moment)| held(name) || carried(force, moment))
+        .map(|(name, force, moment)| json!({"name": name, "force": force, "moment": moment}))
+        .collect();
     let mut out = json!({"step": step, "stale": !current, "about": about, "sets": per_set, "total": total});
+    if !rows.is_empty() {
+        out["reference_points"] = json!(rows);
+    }
     match (frame_index, frame) {
         (Some(k), Some(f)) => {
             out["frame"] = json!(k);
@@ -1081,26 +1163,32 @@ pub(crate) fn reaction_sets(s: &Session, step: &str, p: &Value) -> Result<Vec<St
     })
 }
 
-/// Σ R and Σ (x − about) × R over `nodes` (undeformed positions), the reaction of the node of
-/// index `i` in the result's order being `reaction(i)`: {nodes, force, moment}.
+/// The moment about `about` of a force `f` and a moment `m` at `x`: (x − about) × f + m.
+fn turned(f: [f64; 3], m: [f64; 3], x: [f64; 3], about: [f64; 3]) -> [f64; 3] {
+    let d = [x[0] - about[0], x[1] - about[1], x[2] - about[2]];
+    [d[1] * f[2] - d[2] * f[1] + m[0], d[2] * f[0] - d[0] * f[2] + m[1], d[0] * f[1] - d[1] * f[0] + m[2]]
+}
+
+/// Σ R and Σ (x − about) × R + M over `nodes` (undeformed positions), the reaction force and
+/// moment of the node of index `i` in the result's order being `reaction(i)`: {nodes, force,
+/// moment}. M is what a held rotation of a shell or a beam carries.
 pub(crate) fn reaction_sum(
     s: &Session,
     r: &fieldcraft_solver::StaticResult,
-    reaction: &dyn Fn(usize) -> Option<[f64; 3]>,
+    reaction: &dyn Fn(usize) -> Option<([f64; 3], [f64; 3])>,
     nodes: &mut dyn Iterator<Item = u32>,
     about: [f64; 3],
 ) -> Value {
     let (mut force, mut moment, mut count) = ([0.0; 3], [0.0; 3], 0usize);
     for label in nodes {
         let (Ok(i), Some(node)) = (r.nodes.binary_search(&label), s.model.node(label)) else { continue };
-        let Some(f) = reaction(i) else { continue };
-        let d = [node.xyz[0] - about[0], node.xyz[1] - about[1], node.xyz[2] - about[2]];
-        for k in 0..3 {
-            force[k] += f[k];
+        let Some((f, own)) = reaction(i) else { continue };
+        for (sum, v) in force.iter_mut().zip(f) {
+            *sum += v;
         }
-        moment[0] += d[1] * f[2] - d[2] * f[1];
-        moment[1] += d[2] * f[0] - d[0] * f[2];
-        moment[2] += d[0] * f[1] - d[1] * f[0];
+        for (sum, v) in moment.iter_mut().zip(turned(f, own, node.xyz, about)) {
+            *sum += v;
+        }
         count += 1;
     }
     json!({"nodes": count, "force": force, "moment": moment})
@@ -1762,6 +1850,11 @@ fn reactions_table(r: &Value, display: &fieldcraft_model::DisplaySystem) -> Tabl
         .flatten()
         .map(|e| row(e.get("set").and_then(Value::as_str).unwrap_or_default(), e))
         .collect();
+    for p in r.get("reference_points").and_then(Value::as_array).into_iter().flatten() {
+        // A set can have the same name.
+        let name = format!("reference point {}", p.get("name").and_then(Value::as_str).unwrap_or_default());
+        rows.push(row(&name, p));
+    }
     rows.push(row("total", r.get("total").unwrap_or(&Value::Null)));
     if let Some(applied) = r.get("applied").filter(|a| a.is_array()) {
         rows.push(row("applied", &json!({"force": applied})));
@@ -2373,6 +2466,198 @@ mod tests {
         assert_eq!(empty["sets"][0]["set"], "root", "an empty list sums the step's boundary-condition sets: {empty}");
         assert!(s.execute("results.reactions", &json!({"step": "Modes"})).is_err());
         assert!(s.execute("results.reactions", &json!({"sets": ["nope"]})).is_err());
+    }
+
+    /// A beam 1000 long, clamped, with a force and a twist at its tip: the clamp carries the
+    /// moments itself. Beams have no stress at their nodes, nor has a node only a spring reaches:
+    /// no value, and not zero.
+    #[test]
+    fn a_beams_support_moments_are_summed_and_its_stress_is_no_value() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1000, 0, 0]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.node.add", "params": {"label": 9, "xyz": [0, 0, 900]}},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [2]}},
+            {"command": "model.set.create", "params": {"name": "sprung", "nodes": [9]}},
+            {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "sprung"}, "direction": {"dof": 1}, "stiffness": 400}},
+            {"command": "model.boundary_condition.create", "params": {"name": "guide", "type": "displacement", "target": {"set": "sprung"}, "values": [null, 0, 0, null, null, null]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.material.strength", "params": {"name": "Steel", "yield": 235}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 20, "height": 40}, "orientation": [0, 1, 0]}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 200, -500]}},
+            {"command": "model.load.create", "params": {"name": "twist", "type": "moment", "target": {"set": "tip"}, "vector": [70000, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["clamp", "guide"], "loads": ["push", "twist"]}}
+        ]))
+        .unwrap();
+        let solved = s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        assert!(solved["max_von_mises"].is_null(), "{solved}");
+        let near = |v: &Value, want: [f64; 3]| (0..3).all(|k| (v[k].as_f64().unwrap() - want[k]).abs() < 1e-6 * 500_000.0);
+        // About the origin −(r × F + M) of the loads; about the tip only the twist is left.
+        for (about, want) in [([0, 0, 0], [-70_000.0, -500_000.0, -200_000.0]), ([1000, 0, 0], [-70_000.0, 0.0, 0.0])] {
+            let r = s.execute("results.reactions", &json!({"step": "Bend", "about": about})).unwrap();
+            assert!(near(&r["sets"][0]["moment"], want) && near(&r["total"]["moment"], want), "{r}");
+        }
+        let beam = solved["max_beam_von_mises"]["value"].as_f64().unwrap();
+        assert!(beam > 1.0 && solved["max_beam_von_mises"]["element"] == 1, "{solved}");
+        // The first look is von Mises on the section, as is its contour; of the safety factor its inverse.
+        for (field, quantity) in [("", "von_mises"), ("von_mises", "von_mises"), ("safety_factor", "utilisation")] {
+            if !field.is_empty() {
+                s.execute("results.contour", &json!({"step": "Bend", "field": field})).unwrap();
+            }
+            assert_eq!(s.results_report()["beams"]["quantity"], quantity);
+        }
+        for field in ["max_principal", "stress_xx"] {
+            let e = s.execute("results.contour", &json!({"step": "Bend", "field": field})).unwrap_err().to_string();
+            assert!(e.contains("beams have section forces"), "{field}: {e}");
+        }
+        let probe = s.execute("solve.probe", &json!({"step": "Bend", "nodes": [1], "elements": [1]})).unwrap();
+        let node = &probe["nodes"][0];
+        assert!(node["von_mises"].is_null() && node["stress"].is_null() && node["reaction_moment"].is_array(), "{probe}");
+        assert!(probe["elements"][0]["ends"].is_array(), "{probe}");
+        assert_eq!(probe.get("max_von_mises"), Some(&Value::Null), "a peak that does not exist is said to be missing: {probe}");
+        // A rod off the tip has a stress: the node they share shows it, the root still none.
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [1000, 0, 500]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "rod2", "nodes": [2, 3]}},
+            {"command": "model.set.create", "params": {"name": "rod", "elements": [2]}},
+            {"command": "model.set.create", "params": {"name": "hook", "nodes": [3]}},
+            {"command": "model.section.create", "params": {"name": "rod", "set": "rod", "material": "Steel", "kind": {"type": "rod", "area": 10}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hang", "type": "displacement", "target": {"set": "hook"}, "values": [0, 0, 0, null, null, null]}},
+            {"command": "model.step.activate", "params": {"step": "Bend", "boundary_conditions": ["hang"], "active": true}}
+        ]))
+        .unwrap();
+        let solved = s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        assert!(solved["max_von_mises"]["value"].as_f64().unwrap() > 1.0, "{solved}");
+        // The largest stress is the rod's alone, and the solve says so, for as long as its result is kept.
+        assert!(solved["warnings"].to_string().contains("1 beam element is not in the largest stress"), "{solved}");
+        let Kind::Static(kept) = s.latest_result("Bend").unwrap().0.kind() else { panic!() };
+        assert!(kept.warnings.iter().any(|w| w.contains("section forces")));
+        let r = s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
+        assert!(r["contour"]["range"]["min"]["value"].as_f64().unwrap() > 1.0, "the root's missing stress is not a minimum of 0: {r}");
+        // Beside the nodes' numbers is the beam's own; of another stress it says that the beam's is not among them. A
+        // displacement is everybody's.
+        let own = r["contour"]["beams"]["max"]["value"].as_f64().unwrap();
+        assert!(r["contour"]["beams"]["min"]["value"].as_f64().unwrap() < own, "{r}");
+        assert!(r["contour"].get("left_out").is_none() && (own / solved["max_beam_von_mises"]["value"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{r}");
+        let other = s.execute("results.contour", &json!({"step": "Bend", "field": "max_principal"})).unwrap();
+        assert_eq!(other["contour"]["left_out"], "1 beam is not included", "{other}");
+        let moved = s.execute("results.contour", &json!({"step": "Bend", "field": "displacement"})).unwrap();
+        assert!(moved["contour"].get("left_out").is_none(), "{moved}");
+        s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
+        // The rod divided since the solve: its stress at the node it shared with the beam stays.
+        s.execute("mesh.member.subdivide", &json!({"element": 2, "divisions": 2})).unwrap();
+        let (result, current) = s.latest_result("Bend").unwrap();
+        let values = s.field_values(result, Field::VonMises, crate::results::Pick::default()).unwrap();
+        let at = |label: u32| values[result.nodes().binary_search(&label).unwrap()];
+        assert!(!current && at(1).is_nan() && at(9).is_nan() && at(2) > 1.0, "{values:?}");
+    }
+
+    /// A node only a spring reaches has no stress: not in a model of springs alone, and not in
+    /// the saved increments of a nonlinear step beside a stressed part.
+    #[test]
+    fn a_node_only_a_spring_reaches_has_no_stress() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 90, "xyz": [0, 0, 90]}},
+            {"command": "model.set.create", "params": {"name": "sprung", "nodes": [90]}},
+            {"command": "model.spring.create", "params": {"name": "k", "type": "spring", "first": {"set": "sprung"}, "direction": {"dof": 1}, "stiffness": 400}},
+            {"command": "model.boundary_condition.create", "params": {"name": "guide", "type": "displacement", "target": {"set": "sprung"}, "values": [null, 0, 0, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"set": "sprung"}, "vector": [20, 0, 0]}},
+            {"command": "model.step.create", "params": {"name": "Alone", "procedure": {"type": "static"}, "boundary_conditions": ["guide"], "loads": ["pull"]}}
+        ]))
+        .unwrap();
+        let solved = s.execute("solve.static", &json!({"step": "Alone"})).unwrap();
+        assert!(solved["max_von_mises"].is_null() && solved["max_displacement"]["value"].as_f64().unwrap() > 0.0, "{solved}");
+        let probe = s.execute("solve.probe", &json!({"step": "Alone", "nodes": [90]})).unwrap();
+        assert!(probe["nodes"][0]["von_mises"].is_null() && probe.get("max_von_mises") == Some(&Value::Null), "{probe}");
+        assert_eq!(s.results_view.as_ref().and_then(|v| v.contour), Some(Field::Displacement));
+        assert!(s.execute("results.contour", &json!({"step": "Alone", "field": "von_mises"})).is_err());
+        s.execute(
+            "model.step.create",
+            &json!({"name": "AloneNL", "procedure": {"type": "nonlinear_static"}, "boundary_conditions": ["guide"], "loads": ["pull"]}),
+        )
+        .unwrap();
+        let solved = s.execute("solve.nonlinear", &json!({"step": "AloneNL"})).unwrap();
+        assert!(solved["max_von_mises"].is_null() && solved["max_displacement"]["value"].as_f64().unwrap() > 0.0, "{solved}");
+
+        s.run_script(&json!([
+            {"command": "mesh.block", "params": {"body": "Bar", "kind": "hex8", "corners": [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,20],[10,0,20],[10,10,20],[0,10,20]], "divisions": [1, 1, 2], "faces": {"1": "low", "2": "top"}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Bar"}]}},
+            {"command": "model.set.create", "params": {"name": "low", "geometry": [{"body": "Bar", "face": "low"}]}},
+            {"command": "model.set.create", "params": {"name": "top", "geometry": [{"body": "Bar", "face": "top"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "bar", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "low"}}},
+            {"command": "model.load.create", "params": {"name": "stretch", "type": "force", "target": {"set": "top"}, "vector": [0, 0, 500]}},
+            {"command": "model.step.create", "params": {"name": "NL", "procedure": {"type": "nonlinear_static", "initial_increment": 0.5, "max_increment": 0.5}, "output": ["displacement", "stress"], "boundary_conditions": ["guide", "clamp"], "loads": ["pull", "stretch"]}}
+        ]))
+        .unwrap();
+        s.execute("solve.nonlinear", &json!({"step": "NL"})).unwrap();
+        let held = s.model.resolve_set("low").unwrap().nodes[0];
+        for ask in [json!({"step": "NL", "nodes": [90, held], "frame": 1}), json!({"step": "NL", "nodes": [90, held]})] {
+            let probe = s.execute("solve.probe", &ask).unwrap();
+            let (sprung, bar) = (&probe["nodes"][0], &probe["nodes"][1]);
+            assert!(sprung["stress"].is_null() && sprung["von_mises"].is_null() && sprung["displacement"].is_array(), "{probe}");
+            assert!(bar["von_mises"].as_f64().unwrap() > 1.0 && probe["max_von_mises"]["node"] == json!(held), "{probe}");
+        }
+    }
+
+    /// A block held through a reference point alone: the point's reaction has its own row and is
+    /// in the total, which balances the load.
+    #[test]
+    fn a_support_at_a_reference_point_is_in_the_reaction_sums() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.block", "params": {"body": "Post", "kind": "hex8", "corners": [[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,40],[10,0,40],[10,10,40],[0,10,40]], "divisions": [1, 1, 4], "faces": {"1": "low", "2": "top"}}},
+            {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Post"}]}},
+            {"command": "model.set.create", "params": {"name": "low", "geometry": [{"body": "Post", "face": "low"}]}},
+            {"command": "model.set.create", "params": {"name": "top", "geometry": [{"body": "Post", "face": "top"}]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "post", "set": "all", "material": "Steel", "kind": {"type": "solid"}}},
+            {"command": "model.boundary_condition.remote", "params": {"name": "Foot", "set": "low", "values": [0, 0, 0, 0, 0, 0]}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "top"}, "vector": [100, 0, -300]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["Foot"], "loads": ["push"]}}
+        ]))
+        .unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let r = s.execute("results.reactions", &json!({"step": "Load"})).unwrap();
+        let near = |v: &Value, want: [f64; 3]| (0..3).all(|k| (v[k].as_f64().unwrap() - want[k]).abs() < 1e-6);
+        // The load acts at (5, 5, 40): r × F = (−1500, 5500, −500) about the origin.
+        let foot = &r["reference_points"][0];
+        assert_eq!(foot["name"], "Foot", "{r}");
+        for row in [foot, &r["total"]] {
+            assert!(near(&row["force"], [-100.0, 0.0, 300.0]) && near(&row["moment"], [1500.0, -5500.0, 500.0]), "{r}");
+        }
+        let path = std::env::temp_dir().join(format!("fieldcraft-reactions-{}.csv", std::process::id()));
+        s.execute("results.export.csv", &json!({"what": "reactions", "step": "Load", "path": path})).unwrap();
+        let csv = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(csv.lines().any(|l| l.starts_with("reference point Foot,")), "{csv}");
+        // A point that only carries a load to the part has no reaction, and no row.
+        s.run_script(&json!([
+            {"command": "model.reference_point.create", "params": {"name": "Hook", "xyz": [5, 5, 50]}},
+            {"command": "model.coupling.create", "params": {"name": "Grip", "reference_point": "Hook", "set": "top", "kind": "distributing"}},
+            {"command": "model.load.create", "params": {"name": "lift", "type": "force", "target": {"reference_point": "Hook"}, "vector": [0, 0, 70]}},
+            {"command": "model.step.activate", "params": {"step": "Load", "loads": ["lift"], "active": true}}
+        ]))
+        .unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let r = s.execute("results.reactions", &json!({"step": "Load"})).unwrap();
+        assert_eq!(r["reference_points"].as_array().map(Vec::len), Some(1), "{r}");
+        assert!(near(&r["total"]["force"], [-100.0, 0.0, 230.0]), "{r}");
+        // Switched off since the solve, the support is still in what was solved.
+        s.execute("model.step.activate", &json!({"step": "Load", "boundary_conditions": ["Foot"], "active": false})).unwrap();
+        let r = s.execute("results.reactions", &json!({"step": "Load"})).unwrap();
+        assert!(r["stale"] == true && r["reference_points"][0]["force"] == r["total"]["force"], "{r}");
+        // Renamed since the solve, the point's reaction would be missing from the total.
+        s.execute("model.rename", &json!({"kind": "reference_point", "from": "Foot", "to": "Base"})).unwrap();
+        let e = s.execute("results.reactions", &json!({"step": "Load"})).unwrap_err().to_string();
+        assert!(e.contains("`Foot`") && e.contains("solve the step again"), "{e}");
     }
 
     #[test]

@@ -417,6 +417,7 @@ impl Def {
         match self {
             _ if !self.editable() => None,
             Def::Datum => m.datum(name).map(|d| fieldcraft_engine::cmd::datum_edit_params(name, d).0.to_string()),
+            Def::Section if m.section_outline(name).is_some() => Some(crate::outline_form::EDIT.into()),
             _ => self.exists(m, name).then(|| self.command("edit")),
         }
     }
@@ -430,6 +431,7 @@ impl Def {
                 let (command, params) = fieldcraft_engine::cmd::datum_edit_params(name, d);
                 (command.to_string(), params)
             })?,
+            Def::Section if m.section_outline(name).is_some() => (crate::outline_form::EDIT.into(), crate::outline_form::edit_params(m, name)?),
             _ => (self.command("edit"), definition(m, self, name)?),
         };
         let mut params = params;

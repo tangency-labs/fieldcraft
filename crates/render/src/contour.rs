@@ -21,16 +21,23 @@ pub struct Bands {
     /// The field extends below `min` (a clamped legend): a diverging map then gives those values an "under" band,
     /// [`Bands::under_band`], drawn in [`diverging_beyond`]. A sequential map keeps them in the bottom band.
     pub clipped_below: bool,
+    /// The colours run into each other ([`Bands::smoothed`]) over a legend of this many intervals; `None` draws each
+    /// band in one colour.
+    pub intervals: Option<u32>,
 }
+
+/// Steps of a smooth colour scale: the colours at their middles are mixed in between, so only the scale's bends are
+/// rounded, by half a step. Odd, for a signed field's zero to keep its colour.
+const SMOOTH_STEPS: u32 = 33;
 
 impl Bands {
     /// `count` bands over `[min, max]`; a range of one value (or none) is one band around it.
     pub fn new(min: f64, max: f64, count: u32) -> Bands {
         let count = count.max(1);
         if !(min.is_finite() && max.is_finite()) {
-            return Bands { min: 0.0, max: 0.0, count, over: false, diverging: false, clipped_below: false };
+            return Bands { min: 0.0, max: 0.0, count, over: false, diverging: false, clipped_below: false, intervals: None };
         }
-        Bands { min: min.min(max), max: max.max(min), count, over: false, diverging: false, clipped_below: false }
+        Bands { min: min.min(max), max: max.max(min), count, over: false, diverging: false, clipped_below: false, intervals: None }
     }
 
     /// The bands of a field ranging over `[min, max]` drawn over `[lo, hi]` where given (a
@@ -50,6 +57,38 @@ impl Bands {
         let symmetric = self.max > 0.0 && self.min == -self.max;
         let count = if symmetric && self.count.is_multiple_of(2) { self.count + 1 } else { self.count };
         Bands { count, diverging: true, ..self }
+    }
+
+    /// These bands with the colours running into each other: only how values are drawn changes, and the legend keeps
+    /// its intervals ([`Bands::legend`]).
+    pub fn smoothed(self) -> Bands {
+        Bands { count: SMOOTH_STEPS, intervals: Some(self.intervals.unwrap_or(self.count)), ..self }
+    }
+
+    /// The bands as the legend divides them: a smooth scale's intervals.
+    pub fn legend(&self) -> Bands {
+        Bands { count: self.intervals.unwrap_or(self.count), intervals: None, ..*self }
+    }
+
+    /// The colour of a value, `color` giving a band's: the band's own, or on a smooth scale the mix of the two bands
+    /// whose middles it lies between.
+    pub fn color_at(&self, v: f64, color: &impl Fn(Option<u32>) -> Rgb) -> Rgb {
+        let own = self.band(v);
+        let beyond = own.is_none_or(|k| self.is_over(k) || self.is_under(k));
+        if self.intervals.is_none() || beyond || !(self.max > self.min) {
+            return color(own);
+        }
+        // Halved, for a range wider than the largest number.
+        let share = (v * 0.5 - self.min * 0.5) / (self.max * 0.5 - self.min * 0.5);
+        let last = self.count.saturating_sub(1);
+        let x = (share * f64::from(self.count) - 0.5).clamp(0.0, f64::from(last));
+        let k = (x.floor() as u32).min(last);
+        color(Some(k)).mix(color(Some((k + 1).min(last))), x - f64::from(k))
+    }
+
+    /// The value at the middle of band `k`.
+    fn middle(&self, k: u32) -> f64 {
+        0.5 * self.level(k) + 0.5 * self.level(k + 1)
     }
 
     /// Whether band `k` is the "over" band (values above a clamped maximum).
@@ -214,21 +253,66 @@ pub fn split_triangle(p: [Vec3; 3], v: [f64; 3], bands: &Bands, out: &mut impl F
 }
 
 /// [`split_triangle`] with each piece fanned into scene triangles of `normal`, coloured by `color`
-/// of its band (`None`: a value that is not a number).
+/// of its band, or on a smooth scale ([`Bands::smoothed`]) by its corners' values (`None`: a value that is not a number, whose piece carries
+/// no result and is lit like the model).
 pub fn banded(p: [Vec3; 3], v: [f64; 3], normal: Vec3, bands: &Bands, color: &impl Fn(Option<u32>) -> Rgb, out: &mut Vec<SceneTri>) {
+    if bands.intervals.is_some() && bands.max > bands.min && !v.iter().any(|v| v.is_nan()) {
+        return blended(p, v, normal, bands, color, out);
+    }
     split_triangle(p, v, bands, &mut |piece, band| {
-        let color = color(band);
+        let (color, plain) = (color(band), band.is_none());
         for k in 1..piece.len().saturating_sub(1) {
             if let (Some(&a), Some(&b), Some(&c)) = (piece.first(), piece.get(k), piece.get(k + 1)) {
-                out.push(SceneTri::flat([a, b, c], normal, color));
+                out.push(SceneTri { plain, ..SceneTri::flat([a, b, c], normal, color) });
             }
         }
     });
 }
 
+/// [`banded`] on a smooth scale: cut where the colour's slope changes (the bands' middles) and at a clamped end, each
+/// piece with its corners' colours.
+fn blended(p: [Vec3; 3], v: [f64; 3], normal: Vec3, bands: &Bands, color: &impl Fn(Option<u32>) -> Rgb, out: &mut Vec<SceneTri>) {
+    let (low, high) = v.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    if low == high {
+        out.push(SceneTri::flat(p, normal, bands.color_at(low, color)));
+        return;
+    }
+    let poly: Vec<(Vec3, f64)> = p.into_iter().zip(v).collect();
+    let mut fan = |piece: &[(Vec3, f64)], flat: Option<Rgb>| {
+        for k in 1..piece.len().saturating_sub(1) {
+            if let (Some(&(a, va)), Some(&(b, vb)), Some(&(c, vc))) = (piece.first(), piece.get(k), piece.get(k + 1)) {
+                let own = flat.unwrap_or_else(|| bands.color_at((va + vb + vc) / 3.0, color));
+                let colors = flat.is_none().then(|| [va, vb, vc].map(|v| bands.color_at(v, color)));
+                out.push(SceneTri { colors, ..SceneTri::flat([a, b, c], normal, own) });
+            }
+        }
+    };
+    let under = bands.under_band();
+    if let Some(k) = under.filter(|_| low < bands.min) {
+        fan(&clip(&poly, bands.min, false), Some(color(Some(k))));
+    }
+    // Between the middles of bands k - 1 and k; before the first and after the last the colour stays.
+    let within = |v: f64| bands.band(v.clamp(bands.min, bands.max)).unwrap_or(0);
+    for k in within(low)..=(within(high) + 1).min(bands.count) {
+        let from = if k > 0 { bands.middle(k - 1) } else { under.map_or(f64::NEG_INFINITY, |_| bands.min) };
+        let to = if k < bands.count {
+            bands.middle(k)
+        } else if bands.over {
+            bands.max
+        } else {
+            f64::INFINITY
+        };
+        let end = if k == 0 { Some(color(Some(0))) } else { (k == bands.count).then(|| color(Some(k - 1))) };
+        fan(&clip(&clip(&poly, from, true), to, false), end);
+    }
+    if bands.over && high > bands.max {
+        fan(&clip(&poly, bands.max, true), Some(color(Some(bands.count))));
+    }
+}
+
 /// The part of a convex polygon where the value is at least (`keep_above`) or at most `level`
 /// (Sutherland–Hodgman against one level).
-fn clip(poly: &[(Vec3, f64)], level: f64, keep_above: bool) -> Vec<(Vec3, f64)> {
+pub fn clip(poly: &[(Vec3, f64)], level: f64, keep_above: bool) -> Vec<(Vec3, f64)> {
     if level.is_infinite() {
         return poly.to_vec();
     }
@@ -532,6 +616,11 @@ mod tests {
         // Fanned into scene triangles, keeping the area and the bands.
         let mut tris = Vec::new();
         banded(p, [0.0, 10.0, 0.0], Vec3::Z, &b, &|k| Rgb(k.map_or(0, |k| k as u8), 0, 0), &mut tris);
+        assert!(tris.iter().all(|t| !t.plain));
+        // A corner without a value: the whole face carries no result.
+        let mut none = Vec::new();
+        banded(p, [0.0, f64::NAN, 0.0], Vec3::Z, &b, &|k| Rgb(k.map_or(0, |k| k as u8), 0, 0), &mut none);
+        assert!(none.len() == 1 && none.iter().all(|t| t.plain), "{none:?}");
         assert!((tris.iter().map(|t| area(&t.p)).sum::<f64>() - 50.0).abs() < 1e-9);
         assert_eq!(tris.iter().map(|t| t.color.0).max(), Some(4));
         assert!(tris.iter().all(|t| t.normal == Vec3::Z));
@@ -590,5 +679,56 @@ mod tests {
         assert!(first.2 > 200 && last.0 > 200, "{first:?} {last:?}");
         assert_eq!(band_color(&[], 0, 3), Rgb(128, 128, 128));
         assert_eq!(band_color(&stops, 99, 3), band_color(&stops, 2, 3));
+    }
+
+    /// A smooth scale draws the same triangle: its corners keep their values' colours, neighbours meet in one colour,
+    /// the clamped ends stay marked and the area is whole. In bands nothing changes.
+    #[test]
+    fn a_smooth_scale_blends_between_the_bands() {
+        let stops = [Rgb(0, 0, 255), Rgb(0, 255, 0), Rgb(255, 0, 0)];
+        let over = Rgb(255, 0, 255);
+        let p = [Vec3::ZERO, Vec3::X * 3.0, Vec3::new(1.0, 2.0, 0.0)];
+        let area = |t: &SceneTri| (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).len() / 2.0;
+        // The value the corners' values give at a point of the triangle.
+        let at = |v: [f64; 3], q: Vec3| {
+            let y = q.y / 2.0;
+            let x = (q.x - y) / 3.0;
+            v[0] + (v[1] - v[0]) * x + (v[2] - v[0]) * y
+        };
+        for (bands, v) in [
+            (Bands::new(0.0, 10.0, 12), [0.0, 10.0, 4.0]),
+            (Bands::new(0.0, 10.0, 12), [5.0, 5.1, 5.05]),
+            (Bands::new(0.0, 10.0, 12), [2.0, 2.0, 2.0]),
+            (Bands::clamped(0.0, 20.0, None, Some(10.0), 4), [0.0, 20.0, 15.0]),
+            (Bands::clamped(-20.0, 20.0, Some(-5.0), Some(5.0), 5).centred(), [-20.0, 20.0, 0.0]),
+        ] {
+            let smooth = bands.smoothed();
+            assert_eq!((smooth.legend(), smooth.smoothed()), (bands, smooth));
+            let color = |k: Option<u32>| k.map_or(Rgb(1, 1, 1), |k| bands_color(&stops, over, &smooth, k));
+            let mut tris = Vec::new();
+            banded(p, v, Vec3::Z, &smooth, &color, &mut tris);
+            assert!((tris.iter().map(area).sum::<f64>() - 3.0).abs() < 1e-9, "{v:?}");
+            for t in &tris {
+                let centre = (t.p[0] + t.p[1] + t.p[2]) * (1.0 / 3.0);
+                let (drawn, want) = (t.color_at(centre), smooth.color_at(at(v, centre), &color));
+                let off = [(drawn.0, want.0), (drawn.1, want.1), (drawn.2, want.2)].map(|(a, b)| a.abs_diff(b)).into_iter().max();
+                assert!(off <= Some(2), "{v:?}: {drawn:?}, not {want:?}");
+            }
+        }
+        // The ends keep their bands' colours, a signed field's zero its own, and there are no steps between.
+        let b = Bands::new(0.0, 10.0, 2).smoothed();
+        let color = |k: Option<u32>| k.map_or(Rgb(1, 1, 1), |k| bands_color(&stops, over, &b, k));
+        assert_eq!((b.color_at(0.0, &color), b.color_at(99.0, &color)), (color(Some(0)), color(Some(SMOOTH_STEPS - 1))));
+        assert_eq!(b.color_at(f64::NAN, &color), Rgb(1, 1, 1));
+        let ramp: Vec<Rgb> = (0..=1000).map(|k| b.color_at(f64::from(k) * 0.01, &color)).collect();
+        assert!(ramp.windows(2).all(|w| w[0].0.abs_diff(w[1].0) <= 2 && w[0].1.abs_diff(w[1].1) <= 2 && w[0].2.abs_diff(w[1].2) <= 2));
+        let signed = Bands::new(-1.0, 1.0, 12).centred().smoothed();
+        assert_eq!(signed.color_at(0.0, &|k| bands_color(&stops, over, &signed, k.unwrap())), Rgb(255, 255, 255));
+        // Hostile values draw something finite, or nothing.
+        for v in [[f64::NAN, 1.0, 2.0], [f64::NEG_INFINITY, 1.0, 2.0], [-f64::MAX, f64::MAX, 0.0]] {
+            let mut tris = Vec::new();
+            banded(p, v, Vec3::Z, &Bands::new(-f64::MAX, f64::MAX, 3).smoothed(), &color, &mut tris);
+            assert!(tris.len() < 500);
+        }
     }
 }

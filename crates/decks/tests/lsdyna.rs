@@ -820,6 +820,29 @@ fn what_lsdyna_cannot_take_is_named() {
         .unwrap();
         unsupported(&m, &format!("section `girder`: {what}"));
     }
+    // A square outline's two shear areas are solved one by one: only what is more than their error is a difference.
+    for (apart, writes) in [(1e-6, true), (1e-3, false)] {
+        let mut m = frame();
+        let p = BeamProfile::Rectangle { width: 20.0, height: 20.0 }.properties(0.0);
+        let shear = [1.2, 0.0, 0.1];
+        let shear_z = shear.map(|c| c * (1.0 + apart));
+        let profile = BeamProfile::Outline { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: shear, shear_z, asymmetry: None };
+        let loops = vec![vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]];
+        let outline = SectionOutline { loops, size: 4.0, shear_centre: [0.0; 2] };
+        let section = Section {
+            set: "girder".into(),
+            material: "Steel".into(),
+            kind: beam(profile),
+            formulation: Formulation::default(),
+            reference_point: None,
+        };
+        m.replace_outline_section("girder", section, outline).unwrap();
+        if writes {
+            lsdyna::write(&m).unwrap();
+        } else {
+            unsupported(&m, "section `girder`: its `outline` profile's shear areas differ by direction");
+        }
+    }
     // The resultant beam always takes a shear area: no Euler–Bernoulli counterpart.
     let mut m = frame();
     let shear_rigid = Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() };

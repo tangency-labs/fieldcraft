@@ -393,7 +393,7 @@ pub fn fitting_section_kind(s: &Session, set: &Set) -> Option<&'static str> {
 pub const SECTION_COMPUTE: CommandSpec = CommandSpec {
     id: "model.section.compute",
     label: "Section Properties",
-    params: r#"{"outline": [[y, z], ...], "holes": [[[y, z], ...], ...], "size": 1.0, "max_elements": 400000} — the properties of a beam section given by its outline, in the section's local axes (y along local 1, the profile's width; z along local 2, its height): the outer loop and optional holes, each three or more points in order round it (either way; a last point repeating the first is dropped). Exact by Green's theorem: `area`, `centroid`, the second moments about the centroid `iy` = ∫ z² dA, `iz` = ∫ y² dA and `iyz` = ∫ y z dA, and `principal` {`angle` from local 1 to the major axis, `i11` ≥ `i22`}. From Saint-Venant's warping function, solved on quadratic triangles of about `size`: the torsion constant `torsion` (J, from above), the `shear_centre` (Trefftz) and the warping constant `warping` (I_w, about the shear centre). `mesh` is the mesh solved; `convergence` is how much a solve on twice the size differs (`torsion` relative, `warping` and `shear_centre` absolute). A doubly symmetric section's numbers are a `general` profile's (its shear areas are not computed yet). Changes nothing in the model. Refusals name loop 0 (the outline) or loop k (hole k) and the point: fewer than three points, a crossing, touching or overlapping edge, a repeated point, a hole outside the outline or inside another hole; `max_elements` caps the finer mesh (4..=4000000)"#,
+    params: r#"{"outline": [[y, z], ...], "holes": [[[y, z], ...], ...], "size": 1.0, "max_elements": 400000} — the properties of a beam section given by its outline, in the section's local axes (y along local 1, the profile's width; z along local 2, its height): the outer loop and optional holes, each three or more points in order round it (either way; a last point repeating the first is dropped). Exact by Green's theorem: `area`, `centroid`, the second moments about the centroid `iy` = ∫ z² dA, `iz` = ∫ y² dA and `iyz` = ∫ y z dA, and `principal` {`angle` from local 1 to the major axis, `i11` ≥ `i22`}. From Saint-Venant's warping function, solved on quadratic triangles of about `size`: the torsion constant `torsion` (J, from above), the `shear_centre` (Trefftz) and the warping constant `warping` (I_w, about the shear centre). From Saint-Venant's flexure: `shear_flexibility`, the area over the shear area of equal strain energy for a force along local 1 (`y`) and local 2 (`z`), and their coupling (`yz`), each as [c0, c1, c2] with A/A_s = c0 + c1 n + c2 n², n = ν/(2(1 + ν)). `mesh` is the mesh solved; `convergence` is how much a solve on twice the size differs (`torsion` relative, `warping` and `shear_centre` absolute). model.section.outline.create makes a beam section of the same outline. Changes nothing in the model. Refusals name loop 0 (the outline) or loop k (hole k) and the point: fewer than three points, a crossing, touching or overlapping edge, a repeated point, a hole outside the outline or inside another hole; `max_elements` caps the finer mesh (4..=4000000)"#,
     form: Some(super::forms::SECTION_COMPUTE),
     kind: CommandKind::Model,
     requires: &[],
@@ -456,7 +456,8 @@ fn section_loop(v: &Value, what: &str) -> Result<Vec<[f64; 2]>> {
     Ok(points)
 }
 
-fn section_compute(s: &mut Session, p: &Value) -> Result<Value> {
+/// The loops of a section from its `outline` and `holes`: the outer one, then the holes.
+pub(super) fn section_loops(p: &Value) -> Result<Vec<Vec<[f64; 2]>>> {
     use fieldcraft_solver::section;
 
     let mut loops = vec![section_loop(p.get("outline").ok_or_else(|| EngineError::Params("give the section's `outline`".into()))?, "outline")?];
@@ -484,14 +485,46 @@ fn section_compute(s: &mut Session, p: &Value) -> Result<Value> {
             loops.push(hole);
         }
     }
-    let size: f64 = req(p, "size")?;
+    // The mesher takes the largest loop as the outer one, whichever it is.
+    let area = |l: &Vec<[f64; 2]>| fieldcraft_model::outline::signed_area(l).abs();
+    let outer = loops.first().map_or(0.0, area);
+    if let Some(k) = loops.iter().skip(1).position(|l| area(l) > outer) {
+        return Err(EngineError::Params(format!("hole {} is larger than the outline: `outline` is the outer loop, `holes` are inside it", k + 1)));
+    }
+    Ok(loops)
+}
+
+pub(super) fn section_error(e: fieldcraft_solver::section::Error) -> EngineError {
+    match e {
+        fieldcraft_solver::section::Error::Mesh(e) => EngineError::Mesh(e),
+        fieldcraft_solver::section::Error::Solve(e) => EngineError::Solver(e),
+    }
+}
+
+/// The section bounded by `loops`, solved on elements of `size` within the command's `max_elements`.
+pub(super) fn solve_section(s: &Session, loops: &[Vec<[f64; 2]>], size: f64, p: &Value) -> Result<fieldcraft_solver::section::SectionProperties> {
     let max_elements = super::mesh::optional_count(p, "max_elements", 400_000, 4..=4_000_000)?;
+    solve_section_within(s, loops, size, max_elements)
+}
+
+/// The section bounded by `loops`, solved on elements of `size`, at most `max_elements` of them.
+pub(super) fn solve_section_within(
+    s: &Session,
+    loops: &[Vec<[f64; 2]>],
+    size: f64,
+    max_elements: usize,
+) -> Result<fieldcraft_solver::section::SectionProperties> {
+    use fieldcraft_solver::section;
+
     let opts = section::Options { size, max_elements, max_factor_entries: fieldcraft_solver::Limits::default().max_factor_entries };
     let threads = s.limits.threads.clamp(1, fieldcraft_parallel::MAX_THREADS);
-    let r = super::solve::with_threads(threads, || section::compute(&loops, &opts)).map_err(|e| match e {
-        section::Error::Mesh(e) => EngineError::Mesh(e),
-        section::Error::Solve(e) => EngineError::Solver(e),
-    })?;
+    super::solve::with_threads(threads, || section::compute(loops, &opts)).map_err(section_error)
+}
+
+fn section_compute(s: &mut Session, p: &Value) -> Result<Value> {
+    let loops = section_loops(p)?;
+    let size: f64 = req(p, "size")?;
+    let r = solve_section(s, &loops, size, p)?;
     let g = r.geometric;
     let (angle, i11, i22) = g.principal();
     Ok(json!({
@@ -504,6 +537,7 @@ fn section_compute(s: &mut Session, p: &Value) -> Result<Value> {
         "torsion": r.fine.torsion,
         "shear_centre": r.fine.shear_centre,
         "warping": r.fine.warping,
+        "shear_flexibility": {"y": r.fine.shear.y, "z": r.fine.shear.z, "yz": r.fine.shear.yz},
         "mesh": {"size": size, "elements": r.fine.elements, "nodes": r.fine.nodes},
         "convergence": {
             "elements": r.coarse.elements,
@@ -1863,6 +1897,7 @@ pub(crate) mod tests {
             (json!({"outline": [[0, 0], [1, 0], [1, 0], [0, 1]], "size": 1}), "zero-length edge"),
             (json!({"outline": square, "holes": [[[20, 20], [21, 20], [21, 21]]], "size": 1}), "outside the outer loop"),
             (json!({"outline": square, "holes": [[[1, 1], [12, 1], [1, 5]]], "size": 1}), "cross"),
+            (json!({"outline": [[1, 1], [2, 1], [2, 2], [1, 2]], "holes": [square], "size": 1}), "hole 1 is larger than the outline"),
             (json!({"outline": [[0, 0], [1e308, 0], [0, 1]], "size": 1}), "loop 0 point 1"),
             (json!({"outline": [[0, 0], ["NaN", 0], [0, 1]], "size": 1}), "outline"),
             (json!({"outline": many, "size": 1}), "100000"),

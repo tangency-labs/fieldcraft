@@ -472,6 +472,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The Midsurface form: the walls of its solid, looked up once per model and form state.
     let mid = app.dialog.as_ref().is_some_and(|d| d.command == crate::midsurface_form::COMMAND);
     let proposed = if mid { app.midsurface_proposal() } else { None };
+    // The Outline Section form: the shape it would make, solved once per model and form state.
+    let outlined = app.outline_preview();
     // Forms that show picked faces name them in words.
     let named = app.dialog.as_ref().is_some_and(|d| {
         matches!(
@@ -506,7 +508,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     };
     let spec_id = spec.id;
     let browse_path = match spec_id {
-        "deck.read" => Some(can_open),
+        "deck.read" | crate::outline_form::CREATE | crate::outline_form::EDIT => Some(can_open),
         "mesh.export.vol" => Some(can_save),
         _ => None,
     };
@@ -790,6 +792,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                             merge(&mut out, under);
                         }
                     }
+                    if let Some(previewed) = &outlined {
+                        crate::outline_form::show(ui, t, previewed, &units);
+                    }
                     invalid = out.invalid;
                     create = out.create;
                     hover_body = out.hover_body;
@@ -941,6 +946,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         match spec_id {
             "mesh.export.vol" => app.browse_vol_path(),
             "deck.read" => app.browse_deck_path(),
+            crate::outline_form::CREATE | crate::outline_form::EDIT => app.browse_dxf_path(),
             _ => {}
         }
     } else if !editing && let Some((collection, path)) = create {

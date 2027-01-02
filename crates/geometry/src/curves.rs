@@ -59,6 +59,10 @@ pub struct SketchCurves {
     /// The sketch feature's id (`F<id>` in persistent names).
     pub sketch: u64,
     pub name: String,
+    /// The sketch plane in the world: its origin (mm) and its unit x and y axes.
+    pub origin: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub y_axis: [f64; 3],
     pub curves: Vec<SketchCurve>,
     /// Curves left out, each with why (a point, no length, a curve the kernel refuses).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -378,6 +382,61 @@ impl SketchCurve {
         .map_err(Error::from)
     }
 
+    /// Points from the curve's start to its end whose chords stay within about `tolerance` mm of
+    /// it: a line's two ends, an arc divided evenly (the sagitta r (1 − cos(Δ/2)) of each part),
+    /// a sampled curve's own samples, and a free-form curve halved until the middle of every part
+    /// lies that close to its chord.
+    pub fn flattened(&self, tolerance: f64) -> Result<Vec<[f64; 3]>> {
+        if !(tolerance > 0.0 && tolerance.is_finite()) {
+            return Err(Error::Invalid(format!("curve `{}`: the chord tolerance must be a positive number", self.id)));
+        }
+        let mut at = vec![0.0];
+        let mut start = 0.0;
+        for piece in &self.pieces {
+            let length = piece.length();
+            let mut even = |n: usize| at.extend((1..=n).map(|k| start + length * k as f64 / n as f64));
+            match piece {
+                Piece::Line { .. } => even(1),
+                Piece::Arc { radius, sweep, .. } => {
+                    let part = 2.0 * libm::acos((1.0 - tolerance / radius).clamp(0.0, 1.0));
+                    even(divisions_for(sweep / part));
+                }
+                Piece::Polyline { points } => {
+                    let mut s = start;
+                    for w in points.windows(2) {
+                        if let [a, b] = w {
+                            s += norm(sub(*b, *a));
+                            at.push(s);
+                        }
+                    }
+                }
+                Piece::FreeForm { .. } => {
+                    let mut n = 8;
+                    while n < MAX_FLAT && !self.parts_within(start, length, n, tolerance)? {
+                        n *= 2;
+                    }
+                    even(n);
+                }
+            }
+            start += length;
+            if at.len() > MAX_DIVISIONS {
+                return Err(Error::Invalid(format!("curve `{}`: more than {MAX_DIVISIONS} points at this chord tolerance", self.id)));
+            }
+        }
+        self.points_at(&at)
+    }
+
+    /// Whether the middle of each of `n` even parts of the stretch from `start` lies within
+    /// `tolerance` of its chord.
+    fn parts_within(&self, start: f64, length: f64, n: usize, tolerance: f64) -> Result<bool> {
+        let halves: Vec<f64> = (0..=2 * n).map(|k| start + length * k as f64 / (2 * n) as f64).collect();
+        let points = self.points_at(&halves)?;
+        Ok(points.windows(3).step_by(2).all(|w| match w {
+            [a, m, b] => norm(sub(*m, scale(add(*a, *b), 0.5))) <= tolerance,
+            _ => true,
+        }))
+    }
+
     /// The curve divided into `divisions` pieces of equal arc length: `divisions + 1` points from
     /// its start to its end (a closed curve's last point is its first). The ends are the curve's
     /// own end points, not evaluated again.
@@ -403,6 +462,14 @@ impl SketchCurve {
         out.push(if self.closed { first } else { last });
         Ok(out)
     }
+}
+
+/// Most parts one free-form piece is halved into, and most parts of one arc.
+const MAX_FLAT: usize = 4096;
+
+/// At least `parts` whole divisions, within 1 to [`MAX_FLAT`] (an arc of no tolerance takes the most).
+fn divisions_for(parts: f64) -> usize {
+    if parts.is_finite() { (libm::ceil(parts) as usize).clamp(1, MAX_FLAT) } else { MAX_FLAT }
 }
 
 impl Design {
@@ -457,16 +524,29 @@ fn drawn(c: &solidcraft_doc::sketch::Curve) -> bool {
 }
 
 fn sketch_curves(ss: &SolvedSketch) -> SketchCurves {
-    let mut out = SketchCurves { sketch: ss.feature, name: ss.name.clone(), curves: Vec::new(), skipped: Vec::new() };
+    curves_of(ss.feature, &ss.name, &ss.sketch, &ss.plane)
+}
+
+/// The curves of `sketch` on `plane`, as sketch `feature` called `name`.
+pub(crate) fn curves_of(feature: u64, name: &str, sketch: &solidcraft_doc::sketch::Sketch, plane: &Plane) -> SketchCurves {
+    let mut out = SketchCurves {
+        sketch: feature,
+        name: name.to_string(),
+        origin: xyz(plane.origin),
+        x_axis: xyz(plane.x),
+        y_axis: xyz(plane.y),
+        curves: Vec::new(),
+        skipped: Vec::new(),
+    };
     let mut found: Vec<(String, std::result::Result<(Vec<Piece>, bool, bool), String>)> = Vec::new();
-    for (ci, c) in ss.sketch.curves.iter().enumerate() {
+    for (ci, c) in sketch.curves.iter().enumerate() {
         if !drawn(c) {
             continue;
         }
         // A free-form curve with no exact pieces comes back as its polyline's lines.
-        let exact = !c.kind.is_freeform() || ss.sketch.exact_segs(ci).is_some();
+        let exact = !c.kind.is_freeform() || sketch.exact_segs(ci).is_some();
         let closed = c.kind.ends().is_none();
-        let mut pieces = ss.sketch.exact_pieces(ci).iter().map(|seg| plane_piece(seg, &ss.plane)).collect::<std::result::Result<Vec<_>, _>>();
+        let mut pieces = sketch.exact_pieces(ci).iter().map(|seg| plane_piece(seg, plane)).collect::<std::result::Result<Vec<_>, _>>();
         // An arc drawn clockwise is stored counter-clockwise, its start and end swapped
         // (`Curve::reversed`): walk it the way it was drawn.
         if c.reversed
@@ -477,7 +557,7 @@ fn sketch_curves(ss: &SolvedSketch) -> SketchCurves {
         found.push((c.id.clone(), pieces.map(|p| (p, exact, closed))));
     }
     let planar = found.len();
-    for w in &ss.sketch.wires {
+    for w in &sketch.wires {
         if w.ink_diameter.is_some() {
             continue;
         }
@@ -1234,5 +1314,24 @@ mod tests {
                 assert!((c.point_at(0.5 * c.length).unwrap()[2] - z).abs() < 1e-9, "{}", c.id);
             }
         }
+    }
+
+    /// A line keeps its two ends; an arc's chords stray no farther than the tolerance, and not
+    /// needlessly less.
+    #[test]
+    fn a_flattened_curve_stays_within_its_chord_tolerance() {
+        let arc = Piece::Arc { center: [0.0; 3], x_axis: [1.0, 0.0, 0.0], y_axis: [0.0, 1.0, 0.0], radius: 10.0, sweep: PI };
+        let line = Piece::Line { a: [-10.0, 0.0, 0.0], b: [-10.0, -5.0, 0.0] };
+        let length = 10.0 * PI + 5.0;
+        let curve = SketchCurve { id: "a1".into(), three_d: false, exact: true, closed: false, length, pieces: vec![arc, line] };
+        let points = curve.flattened(0.01).unwrap();
+        // 2 acos(1 − 0.01/10) = 0.08945 rad a part: 36 over the half turn.
+        assert_eq!(points.len(), 1 + 36 + 1);
+        for w in points[..37].windows(2) {
+            let middle = scale(add(w[0], w[1]), 0.5);
+            assert!((0.0..=0.01).contains(&(10.0 - norm(middle))), "{middle:?}");
+        }
+        assert!(close(norm(sub(points[37], [-10.0, -5.0, 0.0])), 0.0, 1e-9));
+        assert!(curve.flattened(0.0).is_err() && curve.flattened(f64::NAN).is_err());
     }
 }

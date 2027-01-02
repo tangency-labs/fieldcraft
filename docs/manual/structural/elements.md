@@ -13,7 +13,7 @@ from the published literature, and the deck writers map each element to each sol
 
 | | |
 |---|---|
-| **Commands** | `model.section.create`, `model.section.edit`; `model.section.compute` (a beam section's properties from its outline); `model.mass.create`, `model.spring.create` (discrete elements) |
+| **Commands** | `model.section.create`, `model.section.edit`; `model.section.compute` (a beam section's properties from its outline); `model.section.outline.create`, `model.section.outline.edit`, `model.section.outline.preview` (a beam section of any shape); `model.mass.create`, `model.spring.create` (discrete elements) |
 | **Step procedure** | every structural procedure; which elements each accepts is in [Availability by procedure](#availability-by-procedure) |
 | **Solver** | `crates/fem` kernels, assembled by `crates/solver` (implicit, CPU, f64) and `crates/explicit` |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000), incompatible modes (Wilson et al. 1973; Taylor, Beresford & Wilson 1976), mixed u–p (Hughes 2000 §4.3–4.5), MITC shells (Dvorkin & Bathe 1984; Lee & Bathe 2004), the shear-deformable axisymmetric shell frustum (Zienkiewicz, Bauer, Morgan & Oñate 1977), interdependent Timoshenko beam (Friedman & Kosmatka 1993), three-node curved Timoshenko beam with assumed strains (Bathe 2014 §5.4.1; MacNeal 1978; Stolarski & Belytschko 1982), pipes under pressure (Lamé in Timoshenko & Goodier 1970; Sparks 1984), beam section properties from an outline (Green's theorem; Saint-Venant's warping function, Herrmann 1965, Pilkey 2002; Trefftz 1935) |
@@ -460,8 +460,8 @@ z = x × y (its `height` direction).
 
 `model.section.compute` gives the properties of any section drawn as polygons (an outer loop and
 holes) in the section's local axes, y along local 1 (the width) and z along local 2 (the height).
-It changes nothing in the model; a doubly symmetric section's numbers can be entered as a
-`general` profile.
+It changes nothing in the model; `model.section.outline.create` below makes a beam section of the
+same outline.
 
 ```json
 {"command": "model.section.compute", "params": {"outline": [[0, 0], [20, 0], [20, 60], [0, 60]],
@@ -490,6 +490,16 @@ It changes nothing in the model; a doubly symmetric section's numbers can be ent
   I_ωz = ∫ z ω dA about the centroid, y_s = (I_yz I_ωy − I_z I_ωz)/D and
   z_s = (I_y I_ωy − I_yz I_ωz)/D, D = I_y I_z − I_yz².
 - **Warping constant** I_w = ∫ ω_s² dA, referred to the shear centre with ∫ ω_s dA = 0.
+- **Shear areas.** A shear force's stresses come from Saint-Venant's flexure (Timoshenko & Goodier
+  1970, ch. 12), on the same mesh and matrix as ω: with the bending gradient p y + q z of a unit
+  force, τ = ∇φ₀ + n (∇φ₁ − h), n = ν/(2(1 + ν)), h = (p (y² − z²)/2 + q y z, p y z + q (z² − y²)/2),
+  ∫ ∇v · ∇φ₀ dA = ∫ v (p y + q z) dA and ∫ ∇v · ∇φ₁ dA = ∫ ∇v · h dA. Neither function depends on
+  the material. The shear area has the same strain energy, 1/A_s = ∫ τ · τ dA (Gruttmann & Wagner
+  2001), so A/A_s = c₀ + c₁ n + c₂ n²: `shear_flexibility` gives the three coefficients along local
+  1 (`y`), local 2 (`z`) and for their coupling (`yz`). A rectangle has c₀ = 6/5 both ways; a circle
+  7/6 + 2n²/3. This is another definition than Cowper's, which the `rectangle`, `circle` and
+  `pipe` profiles use, so the same bar typed as a rectangle and as an outline differs slightly
+  in its shear stiffness.
 - **Convergence.** The section is solved on the mesh of twice `size` and again on that mesh split
   uniformly (each triangle into four), and the finer solution is reported. `convergence` gives the
   change between the two: J relative, I_w and the shear centre absolute (an angle's I_w is nearly
@@ -499,10 +509,61 @@ It changes nothing in the model; a doubly symmetric section's numbers can be ent
   coordinates beyond the model limit, a repeated point or zero-length edge, crossing, touching or
   overlapping edges, a loop with no area, a hole outside the outline or inside another hole; more
   than 100 000 points; a mesh that would exceed `max_elements` (the finer one, default 400 000).
-- Not yet: shear areas and shear-stress coefficients (they wait for one definition of the shear
-  coefficient for the closed-form and computed profiles alike), curved boundaries (a circle is
+- Not yet: shear stresses over the section, curved boundaries (a circle is
   entered as a polygon, so its numbers are the polygon's), plastic moduli, several materials in one
-  section, and an `outline` profile that stores the result in a section.
+  section.
+
+### Beam sections of any shape
+
+`model.section.outline.create` makes a beam section from an outline: typed points, a closed
+sketch of the open design, or a DXF drawing (`dxf`, its file). The largest loop of a sketch or a drawing is the
+outer one, the others holes; arcs, ellipses and splines become straight sides within `chord_tolerance`.
+
+```json
+{"command": "model.section.outline.create", "params": {"name": "rail", "set": "rails", "material": "Steel",
+  "orientation": [0, 1, 0], "sketch": "Profile"}}
+```
+
+- The form draws the section as it is typed or picked: its outline to scale with its size, area, centroid, shear
+  centre and principal axes. Nothing is made until OK. `model.section.outline.preview` replies the same to a script.
+  The area, the centroid and the axes are exact. The shear centre is solved on a coarse mesh of about 2000 elements,
+  so the finished section's may differ a little; an outline of more than 1000 points is previewed without it.
+- Edit in the browser opens the same form on the outline kept in the model, measured from its centroid. A section made
+  from a sketch or a drawing is edited as its points; choose the sketch or the file again in their place to read a changed one.
+- The beams' nodes are at the centroid, wherever the outline is drawn. A sketch's or a drawing's x is local 1, its
+  y local 2.
+- **DXF.** SolidCraft reads the file, ASCII or binary, blocks included, in the unit the file names (`$INSUNITS`) or in
+  millimetres when it names none: check the size the form shows. Text, dimensions, hatches and points are left out and
+  listed in `skipped`. Every other curve must be part of a closed loop: a centre line, or a gap between two ends (over
+  10⁻⁶ of the section's extent), is refused, with where it is. A closed frame round the section would be taken as its
+  outline. So save the section alone, or name its curves with `curves`. A section takes at most 4000 curves, from a
+  drawing of at most 5000 in a file of at most 64 MB. The file is read once; the model keeps the outline.
+- The outline and its solved properties, but for the warping constant, are kept in the model (an
+  `outline` profile). Neither a later change of the design nor a later version of the solver changes
+  a saved section; edit it to read the sketch again. Changing its material changes its shear areas with Poisson's ratio.
+- **Angles, channels and tees** bend sideways or twist under a load, as the real ones do. The two bending
+  planes are coupled by the product of inertia I_yz and the shear flexibility across them, and bending is
+  coupled with torsion by the distance from the centroid to the shear centre (`crate::beam::asymmetric`).
+  The nodes are at the centroid, and a force on them acts there. A channel carried by its web, or a load on
+  a flange, needs the torque of its distance from the centroid as a moment. N, M_y and M_z are given about
+  the centroid, T about the shear centre, where it is the torque that twists the beam. **Restrained
+  warping is not included** (Pilkey 2002, ch. 7). Where an end is held against warping, the real beam twists
+  less than computed, and a normal stress is missing that dies away over √(E I_w/(G J)). It is not small: a
+  cantilever 1 m long of a channel with a 100 mm web, 50 mm flanges and 2 mm walls, loaded through its web,
+  has 1.19 MPa of it at the flange tips for 10 N, beside 0.75 MPa of bending and
+  1.22 MPa (√3 τ) of torsion. The reply's `warnings` say so for a section that any force at its centroid twists and whose warping reaches
+  further than its own size: a channel, but not an ordinary angle or tee.
+- A section counts as symmetric when I_yz deflects it sideways by less than 10⁻⁶ of its deflection and its shear
+  centre is within 10⁻³ of the walls' thickness √(3J/A) from the centroid, along each local axis: room for
+  rounded coordinates and for the error of the solved shear centre. The torque left out changes the shear
+  stress by at most 0.3 %.
+  Its shear along one axis must not shear it along the other either, by more than 10⁻⁴ of the two shear
+  flexibilities' mean.
+- An asymmetric section is taken by two-node beams in linear steps. Three-node beams, explicit steps, all three
+  decks, and 2D models it is not symmetric in refuse it by name.
+- Decks: Abaqus (`*BEAM GENERAL SECTION`) and Nastran (`PBEAM`, `PBAR`) carry the properties, not the
+  shape. LS-DYNA's resultant beam takes one shear area, so an outline whose two differ
+  by more than the solution's error (10⁻⁴) is refused.
 
 ### Three-node beams
 
@@ -907,6 +968,9 @@ four: equilibrium does not depend on the formulation.
 | Beam section: equilateral triangle, J = √3 a⁴/80, shear centre at the centroid | theory (Timoshenko & Goodier 1970, §110) | J 8·10⁻⁸, shear centre 10⁻⁸ mm | 10⁻⁶ | `equilateral_triangle_torsion`, `section-triangle-torsion` (oracle) |
 | Beam section, thin-walled limits as t/b → 0: channel shear centre 3b²t_f/(h t_w + 6 b t_f), I-section I_w = t_f b³ h²/24, equal angle shear centre at the legs' corner and I_w → b³t³/18 | theory (Pilkey 2002; Trahair 1993; Vlasov 1961) | second order in t/b: 6.5·10⁻⁴, 2.5·10⁻⁴, 0.010 t and 1.1·10⁻³ at t/b = 1/40 | 2·10⁻³, 10⁻³, 0.05 mm, 3·10⁻³ | `thin_walled_*`, `section-thin-walled` (oracle) |
 | Beam section: a moved and turned section, the same outline on 1 and 8 threads | theory | centres move with it, J and I_w within 10⁻⁴; bit-identical | as stated | `moving_and_turning_a_section_moves_its_centres_only`, `sections_are_deterministic` |
+| Asymmetric beam: tip displacements with I_yz, coupled shear and the shear centre off the centroid, all at once | theory (virtual work) | one element exact | 10⁻¹⁰ | `end_loads_are_exact_with_everything_coupled` |
+| Asymmetric beam: channel loaded in its web, twist P e L/(G J), e = 3b²/(h + 6b); equal angle out of the load's plane by −I_yz/I_z | theory (Timoshenko 1955, ch. VII; Pilkey 2002, ch. 1) | one element exact | 10⁻¹⁰ | `a_channel_loaded_in_its_web_twists`, `an_angle_bends_out_of_the_loads_plane` |
+| Unequal angle, channel and tee from their outlines as cantilevers: tip displacements and twist | theory | as the solved properties | 10⁻³ | `asymmetric_outlines_bend_sideways_and_twist_by_their_closed_forms` |
 | Beam section properties computed for a 256-sided tube, entered as a general profile: cantilever tip deflections and twist | theory (Timoshenko & Gere 1972) | within the polygon's 3·10⁻⁴ of the circular tube | 10⁻³ | `computed_section_properties_give_a_cantilever_its_closed_form_deflections` |
 | Shape functions, every family | theory | Kronecker delta, partition of unity, monomial reproduction to `degree()` with gradients and Hessians, derivatives against central differences, physical Hessians on affine and curved maps | round-off | `basis::tests`, `dof::tests`, `jet::tests` |
 

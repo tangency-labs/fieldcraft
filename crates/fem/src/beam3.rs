@@ -85,6 +85,13 @@ fn station(xyz: &[[f64; 3]; NODES], orientation: Vec3, xi: f64) -> Result<Statio
     Ok(Station { n, ds: dn.map(|v| v / jacobian), axes: section_axes(t, orientation)?, jacobian })
 }
 
+/// The three shape functions at the fraction `t` from end to end, ξ = 2t − 1: nodal positions,
+/// displacements and rotations are all interpolated with them (ends, then middle).
+pub fn shape(t: f64) -> [f64; NODES] {
+    let xi = 2.0 * t - 1.0;
+    [0.5 * xi * (xi - 1.0), 0.5 * xi * (xi + 1.0), 1.0 - xi * xi]
+}
+
 /// Rows of the strains Γ₁, Γ₂, Γ₃ (along e₁, e₂, e₃) over the element's unknowns:
 /// Γ = Σᵢ (∂Nᵢ/∂s uᵢ + Nᵢ t × θᵢ), with eₐ · (t × θ) = θ · (eₐ × t): 0, −e₃ · θ, e₂ · θ.
 fn strain_rows(p: &Station) -> [[f64; DOFS]; 3] {
@@ -146,6 +153,9 @@ impl Beam3 {
     pub fn new(xyz: &[[f64; 3]], orientation: Vec3, section: BeamSection) -> Result<Beam3> {
         if section.theory != BeamTheory::Timoshenko {
             return Err(Error::NotSupported("the Euler–Bernoulli theory on three-node beams (beam3 is a Timoshenko beam)".into()));
+        }
+        if section.properties.asymmetry.is_some() {
+            return Err(Error::NotSupported(format!("{} on three-node beams: use beam2", fieldcraft_model::ASYMMETRIC)));
         }
         let xyz: &[[f64; 3]; NODES] =
             xyz.try_into().map_err(|_| Error::Invalid(format!("a three-node beam has {NODES} nodes, got {}", xyz.len())))?;
