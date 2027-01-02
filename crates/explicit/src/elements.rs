@@ -79,13 +79,14 @@
 //! its nodes keep their mass and momentum, and its internal energy at that moment is reported.
 
 use fieldcraft_fem::beam::BeamForces;
-use fieldcraft_fem::constitutive::MaterialModel;
+use fieldcraft_fem::constitutive::{MaterialModel, PAIRS, Tangent, push_forward, sandwich};
 use fieldcraft_fem::material::stress;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::{Increment, PointState};
 use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
 use fieldcraft_fem::shell::{ExplicitShellResponse, ShellStress};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
+use fieldcraft_model::linalg::symmetric_eigen;
 use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
 
 use crate::system::{Material, System};
@@ -328,6 +329,12 @@ impl<const N: usize> Nodal<N> {
 
 fn inverted(label: u32, time: f64) -> Error {
     Error::Unstable(format!("element {label} turned inside out at time {time:.6e} (its volume is no longer positive)"))
+}
+
+/// Why a hyperelastic element at deformation gradient `f` has no stress: inverted, or what its
+/// material says (a Gent material stretched past its limit).
+fn lost(e: Error, f: &Mat3, label: u32, time: f64) -> Error {
+    if fieldcraft_fem::dense::det3(f) > 0.0 { Error::Unstable(format!("element {label} at time {time:.6e}: {e}")) } else { inverted(label, time) }
 }
 
 /// The rotation of an increment for an element's state, advancing its polar decomposition when
@@ -628,8 +635,8 @@ fn solve_plane_stress_lambda(model: &MaterialModel, f: &mut Mat3, det2: f64, lam
 /// gives the stress of the nodal forces τ/`j` (`j` the element's own volume ratio, so the forces
 /// are ∫ τ ∇ₓN dV₀), the logarithmic strain is kept for output, and the stress work over the
 /// increment `d` (on the midpoint volume `volume`) is added to the element's energy. Returns the
-/// ratio of the tangent's largest normal stiffness (with the stress) to the material's
-/// small-strain one, at least 1, which scales the element's frequency bound.
+/// ratio of the stretched material's energy bound ([`stretched_modulus`]) to its small-strain one, at least 1, which
+/// scales the element's frequency bound.
 #[allow(clippy::too_many_arguments)]
 fn hyperelastic(
     model: &MaterialModel,
@@ -664,15 +671,45 @@ fn hyperelastic(
     if let Some(e) = fieldcraft_fem::constitutive::logarithmic_strain(f) {
         es.strain = e;
     }
-    let normal = (0..3).map(|k| r.tangent[k][k]).fold(0.0, f64::max) / j;
-    let stress = es.point.stress.iter().fold(0.0f64, |m, s| m.max(s.abs()));
-    Ok(((normal + stress) / mat.stiffest).max(1.0))
+    Ok((stretched_modulus(f, &r.tangent, &es.point.stress, j, &[0, 1, 2])? / mat.modulus).max(1.0))
+}
+
+/// The most strain energy a stretched material takes per squared displacement gradient G over its present shape, as
+/// [`fieldcraft_fem::uniform::modulus_bound`] is for one at rest: sym G : c : sym G + σ : GᵀG ≤ k ‖G‖², with
+/// c = `tangent`/`j` the spatial tangent and σ the Cauchy stress `stress`. It holds for every mode of an element, normal
+/// strains together included, which a stiffness along one direction does not: an isotropic material at rest has
+/// 3λ + 2μ. Each part is bounded by its largest absolute row sum, c's over the strains εᵢᵢ and √2 εᵢⱼ, whose squares
+/// sum to ‖sym G‖² ≤ ‖G‖². The rows are taken in the principal axes of B = F Fᵀ, which turn with the material, so the
+/// same stretch in another direction has the same bound. `axes` are the directions the element strains in (in a
+/// plane, x and y: B's third axis is then z; in plane stress the free thickness only takes energy away).
+fn stretched_modulus(f: &Mat3, tangent: &Tangent, stress: &[f64; 6], j: f64, axes: &[usize]) -> Result<f64> {
+    let b: Mat3 = std::array::from_fn(|a| std::array::from_fn(|c| (0..3).map(|k| f[a][k] * f[c][k]).sum()));
+    // Of order one, so that the squares of a large stretch do not overflow.
+    let scale = b[0][0].max(b[1][1]).max(b[2][2]);
+    let (_, v) = symmetric_eigen(&b.map(|row| row.map(|x| x / scale)))
+        .ok_or_else(|| Error::Unstable("the principal axes of the stretch were not found".into()))?;
+    let turn: Mat3 = std::array::from_fn(|a| std::array::from_fn(|c| v[c][a]));
+    let c = sandwich(&push_forward(&turn), tangent);
+    let s = rotation::rotate(&turn, stress);
+    let inside = |(a, b): (usize, usize)| axes.contains(&a) && axes.contains(&b);
+    let weight = |(a, b): (usize, usize)| if a == b { 1.0 } else { std::f64::consts::SQRT_2 };
+    let mut strain = 0.0f64;
+    let mut pull = [0.0f64; 3];
+    for (k, &row) in PAIRS.iter().enumerate().filter(|(_, p)| inside(**p)) {
+        let sum: f64 = PAIRS.iter().enumerate().filter(|(_, p)| inside(**p)).map(|(l, p)| weight(*p) * c[k][l].abs()).sum();
+        strain = strain.max(weight(row) * sum);
+        pull[row.0] += s[k].abs();
+        if row.0 != row.1 {
+            pull[row.1] += s[k].abs();
+        }
+    }
+    Ok(strain / j + pull.into_iter().fold(0.0, f64::max))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn hyperelastic_plane(
     model: &MaterialModel,
-    stiffest: f64,
+    modulus: f64,
     plane_stress: bool,
     axisym: bool,
     es: &mut ElementState,
@@ -696,9 +733,8 @@ fn hyperelastic_plane(
     if let Some(e) = fieldcraft_fem::constitutive::logarithmic_strain(f) {
         es.strain = e;
     }
-    let normal = if axisym { r.tangent[0][0].max(r.tangent[1][1]).max(r.tangent[2][2]) } else { r.tangent[0][0].max(r.tangent[1][1]) } / j;
-    let stress = es.point.stress.iter().fold(0.0f64, |m, s| m.max(s.abs()));
-    Ok(((normal + stress) / stiffest).max(1.0))
+    let axes: &[usize] = if axisym { &[0, 1, 2] } else { &[0, 1] };
+    Ok((stretched_modulus(f, &r.tangent, &es.point.stress, j, axes)? / modulus).max(1.0))
 }
 
 /// The mechanical part of a strain increment: less the thermal strain increment `thermal` in
@@ -972,7 +1008,7 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
                 f[k][k] += 1.0;
             }
             let j = fieldcraft_fem::dense::det3(&f);
-            hyperelastic(model, mat, es, &f, j, None, &d, mid.volume).map_err(|_| inverted(h.label, m.time))?
+            hyperelastic(model, mat, es, &f, j, None, &d, mid.volume).map_err(|e| lost(e, &f, h.label, m.time))?
         }
         None => {
             update(mat, es, &q, &d, d[0] + d[1] + d[2], m.dt, rho, mid.volume);
@@ -1075,7 +1111,7 @@ fn tetrahedron(
             } else {
                 None
             };
-            hyperelastic(model, mat, es, &f, j, pressure, &d, inc.mid.volume).map_err(|_| inverted(t.label, m.time))?
+            hyperelastic(model, mat, es, &f, j, pressure, &d, inc.mid.volume).map_err(|e| lost(e, &f, t.label, m.time))?
         }
         None => {
             update(mat, es, &q, &d, averaged - 3.0 * thermal, m.dt, rho, inc.mid.volume);
@@ -1172,7 +1208,7 @@ fn plane_step<const N: usize>(
                 es.thickness = t_now;
             }
             let d = mechanical(d, thermal);
-            let s = hyperelastic_plane(model, stiffest, plane_stress, axisym, es, &f, j, &d, mid.volume)
+            let s = hyperelastic_plane(model, mat.plane_modulus(p.theory), plane_stress, axisym, es, &f, j, &d, mid.volume)
                 .map_err(|e| Error::Unstable(format!("element {} at time {:.6e}: {e}", p.label, m.time)))?;
             (s, t_now)
         }
@@ -1745,13 +1781,79 @@ impl<const N: usize> Element<'_, N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, orthonormalize, spring_displacements, update_rotational_triads};
+    use super::{State, orthonormalize, spring_displacements, stretched_modulus, update_rotational_triads};
     use crate::Error;
     use crate::system::System;
-    use fieldcraft_fem::rotation::{self, IDENTITY};
+    use fieldcraft_fem::constitutive::MaterialModel;
+    use fieldcraft_fem::rotation::{self, IDENTITY, Mat3};
     use fieldcraft_model::{
-        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Material, Model, Procedure, Section, SectionKind, Set, Step,
+        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Hyperelastic, Material, Model, Procedure, Section, SectionKind, Set, Step,
     };
+
+    /// The stable increment of a stretched material does not depend on how the part is turned: a foam pressed to half
+    /// its length, along x and then along directions between the axes, and the stiffness holds in every direction.
+    #[test]
+    fn a_turned_stretch_is_as_stiff() {
+        let foam = Hyperelastic::Foam { exponent: -8.0, second: None, third: None };
+        let model = MaterialModel::from_model(&Elastic::Isotropic { young: 2.0, poisson: 0.0 }, Some(&foam)).unwrap();
+        let stretch: Mat3 = [[0.5, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let bound = |f: &Mat3, axes: &[usize]| {
+            let r = model.response(f, None, &[], &mut []).unwrap();
+            let stiffness = stretched_modulus(f, &r.tangent, &r.stress.map(|t| t / 0.5), 0.5, axes).unwrap();
+            (r, stiffness)
+        };
+        let space: &[usize] = &[0, 1, 2];
+        let eighth = std::f64::consts::FRAC_PI_4;
+        for (axes, angles) in
+            [(space, [0.3, -0.7, 0.4]), (space, [0.0, 0.0, eighth]), (&space[..2], [0.0, 0.0, eighth]), (&space[..2], [0.0, 0.0, 1.1])]
+        {
+            let (along, straight) = bound(&stretch, axes);
+            assert!(straight >= along.tangent[0][0] / 0.5 + 2.0 * along.stress[0].abs(), "{straight}");
+            let (r, turned) = bound(&rotation::mul(&rotation::exp_so3(angles), &stretch), axes);
+            assert!((turned / straight - 1.0).abs() < 1e-9, "{angles:?}: {turned} vs {straight}");
+            for k in 0..40 {
+                let (s, c) = (0.1 * f64::from(k)).sin_cos();
+                let e = [c * c, s * s, 0.0, 2.0 * s * c, 0.0, 0.0];
+                let along: f64 = (0..6).map(|a| (0..6).map(|b| e[a] * r.tangent[a][b] * e[b]).sum::<f64>()).sum();
+                assert!(along / 0.5 <= turned * (1.0 + 1e-12), "{angles:?}: {along}");
+            }
+        }
+    }
+
+    /// The bound holds for normal strains together, not only along one direction: a foam pressed evenly to 0.8 is stiffest
+    /// against more of the same. At rest it is the material's own 3λ + 2μ, or 2λ + 2μ in a plane.
+    #[test]
+    fn an_evenly_pressed_foam_is_bounded_in_every_mode() {
+        let foam = Hyperelastic::Foam { exponent: 20.0, second: None, third: None };
+        // λ = μ = 1.
+        let model = MaterialModel::from_model(&Elastic::Isotropic { young: 2.5, poisson: 0.25 }, Some(&foam)).unwrap();
+        let space: &[usize] = &[0, 1, 2];
+        for (axes, rest) in [(space, 5.0), (&space[..2], 4.0)] {
+            for stretch in [1.0f64, 0.8, 1.1] {
+                let j = stretch.powi(3);
+                let f: Mat3 = [[stretch, 0.0, 0.0], [0.0, stretch, 0.0], [0.0, 0.0, stretch]];
+                let r = model.response(&f, None, &[], &mut []).unwrap();
+                let stress = r.stress.map(|t| t / j);
+                let bound = stretched_modulus(&f, &r.tangent, &stress, j, axes).unwrap();
+                if stretch == 1.0 {
+                    assert!((bound - rest).abs() < 1e-9, "{bound}");
+                }
+                // ε : c : ε + σ : GᵀG of symmetric gradients of length one; the stress is the same in every direction.
+                let energy = |e: [f64; 6]| {
+                    let length: f64 = (0..6).map(|a| if a < 3 { e[a] * e[a] } else { 0.5 * e[a] * e[a] }).sum();
+                    let strain: f64 = (0..6).map(|a| (0..6).map(|b| e[a] * r.tangent[a][b] * e[b]).sum::<f64>()).sum();
+                    strain / j / length + stress[0]
+                };
+                let mut modes = vec![[1.0, 1.0, 0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0, 0.0], [1.0, -1.0, 0.0, 1.0, 0.0, 0.0]];
+                if axes.len() == 3 {
+                    modes.extend([[1.0, 1.0, 1.0, 0.0, 0.0, 0.0], [0.5, 1.0, 0.7, 0.2, -0.4, 0.3]]);
+                }
+                for e in modes {
+                    assert!(energy(e) <= bound * (1.0 + 1e-12), "{stretch} {e:?}: {} over {bound}", energy(e));
+                }
+            }
+        }
+    }
 
     #[test]
     fn orthonormalize_returns_none_on_degenerate_or_non_finite_matrix() {

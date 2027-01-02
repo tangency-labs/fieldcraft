@@ -988,8 +988,29 @@ impl Model {
                     }
                 }
                 Procedure::NonlinearStatic(n) => {
-                    if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
+                    // A muscle activates, and a gel swells, with the load factor: that drives the model without loads.
+                    // One that no section has does nothing.
+                    let muscle = self
+                        .sections
+                        .values()
+                        .filter_map(|s| self.materials.get(&s.material))
+                        .any(|m| matches!(m.hyperelastic, Some(crate::Hyperelastic::Holzapfel { active_stress, .. }) if active_stress > 0.0));
+                    let gel = self
+                        .sections
+                        .values()
+                        .filter_map(|s| self.materials.get(&s.material))
+                        .any(|m| matches!(m.hyperelastic, Some(crate::Hyperelastic::Gel { .. })));
+                    if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() && !muscle && !gel {
                         d.warning(&subject, "nothing loads the model in this step");
+                    }
+                    // A root step's activation is its load factor, which must stay in 0 to 1 (the solver refuses
+                    // it otherwise, at the increment that leaves it): refuse the path here.
+                    if let Some(path) = &n.load_path
+                        && n.continues_from.is_none()
+                        && muscle
+                        && path.iter().any(|p| !(0.0..=1.0).contains(&p[1]))
+                    {
+                        d.error(&subject, "a muscle activates by the load factor, so a root step's load path must stay within 0 to 1");
                     }
                 }
                 Procedure::Frequency { .. } => {
