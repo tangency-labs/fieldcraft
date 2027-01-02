@@ -11,7 +11,7 @@ fields for contours, probes and path plots, and a summary of where the life is l
 
 | | |
 |---|---|
-| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
+| **Commands** | `model.material.fatigue` (S-N data), `model.material.strength` (the strengths it reads), `model.fatigue.set` and `model.fatigue.delete` (the loading), `results.fatigue` (summary), `results.fatigue.spectral` (damage of a random stress from its spectrum); fields `fatigue_log_life`, `fatigue_damage`, `fatigue_safety_factor` in `results.contour`, `solve.probe` and `results.path` |
 | **Step procedure** | `static` (linear) |
 | **Solver** | post-processing in `crates/fem/src/fatigue.rs` (the method) and `crates/engine/src/fatigue.rs` (the fields), from the step's stored nodal stresses |
 | **Method** | Basquin's S-N relation (Basquin 1910; Dowling 2013, ch. 9); Goodman (1899), Gerber (1874), Soderberg (1930) and Smith–Watson–Topper (1970) mean stress corrections (Dowling 2013, ch. 9; Shigley); rainflow counting (Matsuishi & Endo 1968; ASTM E1049-85; Downing & Socie 1982); Palmgren–Miner damage (Miner 1945) |
@@ -96,6 +96,55 @@ resolves already has its stress concentration in the solved stress: do not count
 |---|---|---|---|
 | `step` | a solved step with an assessment | the step shown | |
 | `set` | set name | every node | summarise over the set's nodes only, for example to leave out the singular stress at a point support |
+
+### `results.fatigue.spectral`
+
+The damage a random stress does over an exposure time, from its power spectral density. It reads no
+solved step: you give the spectrum of one signed stress component at the place of interest, from a
+strain gauge or another analysis.
+
+```json
+{"command": "results.fatigue.spectral", "params": {"material": "Steel",
+  "psd": [[9, 50], [11, 50]], "exposure": 100, "min_irregularity": 0.95}}
+```
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `material` | a material with fatigue data | — | its S-N curve, in stress amplitude |
+| `psd` | 2 to 10 000 rows `[frequency, density]`, frequencies rising from 0 or more | — | the one-sided spectrum in stress² per hertz, zero outside the table; a bare density is in the model's display units (MPa²/Hz in the default system, Pa²/Hz in SI), and one typed with its unit, such as `"50 MPa²/Hz"`, is read as it says |
+| `interpolation` | `log_log`, `linear` | `log_log` | between two points; log–log is linear where it touches zero |
+| `exposure` | time of at least 0 | — | how long the stress acts |
+| `min_irregularity` | above 0, at most 1 | — | the least irregularity factor γ you accept as narrow-band; required, since theory gives no limit |
+| `mean_stress` | 0 | 0 | any other value is refused |
+
+A spectrum per rad/s must be converted first: S(f) = 2π S(ω) at f = ω/2π. The input of `solve.psd`
+is an acceleration spectrum and its output RMS stresses; neither is a stress spectrum, and an
+acceleration unit in `psd` is refused.
+
+With the moments m_k = ∫ f^k S(f) df, the reply gives `rms_stress` √m₀, `moments` (with their
+units), `crossing_rate` ν₀ = √(m₂/m₀) and `peak_rate` √(m₄/m₂) (Rice 1944), and `irregularity`
+γ = m₂/√(m₀ m₄) (Cartwright & Longuet-Higgins 1956). When γ is below `min_irregularity` the stress is
+broad-band: `narrow_band` is false, a warning says so, and the damage is `null`.
+
+Otherwise each positive zero crossing is one fully reversed cycle whose amplitude has the Rayleigh
+density (Miles 1954). `cycles` is ν₀ times the exposure, `damage_per_cycle` the mean of 1/N(a) over
+that density, `damage` their product (failure at 1), and `time_to_failure` 1/(ν₀ · `damage_per_cycle`).
+The mean is evaluated with incomplete gamma functions on each power-law piece of the curve, above
+the endurance limit when there is one; for Basquin's relation alone, with m = −1/b, it is
+
+    2 (√(2 m₀)/σf′)^m Γ(1 + m/2)
+
+What to know about the estimate:
+
+- It is a narrow-band estimate. On a broad-band stress it is conservative against rainflow counting
+  (Rychlik 1993), by an amount it does not tell.
+- The stress is taken as stationary, Gaussian and zero-mean; nothing checks that.
+- With an endurance limit the cycles at or below it do no damage. In a random load the larger cycles
+  usually make the smaller ones count too, so the damage is then too low, by more the higher the limit
+  is above the RMS stress. Leave the limit out to keep the curve falling at every life.
+- The Rayleigh density has no largest amplitude. `cycles_beyond_curve` is the expected number of
+  cycles above the curve's short-life end; from one cycle on, a warning says to check the static
+  strength. `extended_share` is the share of the damage read beyond a tabulated curve's points.
 
 ## Theory
 
@@ -298,6 +347,9 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | Rainflow of ASTM E1049-85's example history −2, 1, −3, 5, −1, 3, −4, 4, −2: ½ cycle of range 3, 1½ of 4, ½ of 6, 1 of 8, ½ of 9, each mean by hand | the example history as widely reproduced from ASTM E1049-85 (the standard itself was not read; the count redone by hand with the three-point procedure) | exact | exact | `rainflow_counts_the_astm_e1049_example` |
 | The same history repeated (Downing and Socie's method, counted by hand from 5): full cycles of 3, 4, 7 and 9 | Downing & Socie 1982 | exact | exact | `rainflow_counts_the_astm_e1049_example` |
 | Rainflow invariants: sign and scale of the history, plateaus and non-reversals, rotation of a repeated block, half a cycle per range | theory | exact | exact | `rainflow_is_invariant_and_counts_every_reversal` |
+| Spectral moments of flat, ramp and f⁻³ spectra, on linear and log–log axes | theory (their integrals) | exact to 10⁻¹³ | 10⁻¹³ | `moments_match_their_integrals` |
+| 10 MPa RMS at 10 and 20 Hz for 100 s: 1000 and 2000 crossings, the same from the spectrum per rad/s | theory (Rice 1944) | within the band's width | 10⁻⁸ | `crossings_agree_in_hertz_and_in_radians`, `twice_the_frequency_does_twice_the_damage` |
+| Narrow-band damage: Basquin with m = 10; m = 4 above an endurance limit; a kinked table against direct integration | theory (Miles 1954; Γ(3, u) in closed form) | the closed forms | 10⁻¹¹; 10⁻⁵ for the direct integration | `basquin_damage_is_its_closed_form`, `an_endurance_limit_leaves_the_upper_tail`, `a_table_integrates_the_life_it_reads` |
 | Miner's sum of a two-block history, 3 cycles at ±1 and 5 at ±0.5 of 400 MPa | hand calculation (Miner 1945) | exact to 10⁻¹² | 10⁻¹² | `miner_sums_a_two_block_history` |
 | Uniform bar, 10 hex8, σ = 200 MPa, at R = −1 and R = 0 (none, Goodman, Gerber, Soderberg) and a cycle from −0.5 to 1.5: every node's life Basquin's at the formula's σ_ar | theory | equal to 10⁻⁹ in log₁₀ N at all 44 nodes | log₁₀ N to 10⁻⁹ | `a_uniform_bar_reproduces_the_basquin_curve_and_the_mean_stress_corrections` |
 | Uniform bar, S_e = 150 MPa: n = 0.75 at σa = 200; at σa = 100 n = 1.5, infinite life, no damage | theory | exact to 10⁻⁹ | 10⁻⁹ | `the_endurance_limit_gives_infinite_life_and_the_safety_factor` |
@@ -353,6 +405,8 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 | `crates/model/src/fatigue.rs` | `FatigueAssessment`, `Loading`, `Counting`, `StressMeasure`, `MeanStress`; `Model::set_fatigue` |
 | `crates/model/src/steps.rs` | `StepInputs`: materials without their fatigue data, so results stay current |
 | `crates/fem/src/fatigue.rs` | `Properties` (a material's S-N data and its `strength`), `measure`, `reversals`, `rainflow`, `rainflow_repeated`, `life`, `equivalent_amplitude`, `safety_factor`, `assess` |
+| `crates/fem/src/spectral_fatigue.rs` | `moments`, `damage`: the narrow-band damage of a stress spectrum |
+| `crates/engine/src/cmd/spectral_fatigue.rs` | `results.fatigue.spectral` |
 | `crates/engine/src/fatigue.rs` | `evaluate` over a result, the nodes' materials, the fields |
 | `crates/engine/src/cmd/fatigue.rs` | `model.fatigue.set`, `model.fatigue.delete`, `results.fatigue`; the probe entries |
 | `crates/engine/src/cmd/define.rs` | `model.material.fatigue` |
@@ -361,6 +415,11 @@ them: they assess the load as the assessment gives it, not the illustrative defo
 
 - O. H. Basquin. *The exponential law of endurance tests.* Proc. ASTM 10:625–630, 1910.
 - M. A. Miner. *Cumulative damage in fatigue.* J. Appl. Mech. 12:A159–A164, 1945.
+- S. O. Rice. *Mathematical analysis of random noise.* Bell Syst. Tech. J. 23:282–332, 1944, and 24:46–156, 1945.
+- J. W. Miles. *On structural fatigue under random loading.* J. Aeronaut. Sci. 21(11):753–762, 1954.
+- D. E. Cartwright, M. S. Longuet-Higgins. *The statistical distribution of the maxima of a random function.* Proc. R. Soc. Lond. A 237:212–232, 1956.
+- I. Rychlik. *On the "narrow-band" approximation for expected fatigue damage.* Probabilistic Engineering Mechanics 8:1–4, 1993.
+- M. Abramowitz, I. A. Stegun. *Handbook of Mathematical Functions.* National Bureau of Standards, 1964 (§6.5, incomplete gamma function).
 - W. Gerber. *Bestimmung der zulässigen Spannungen in Eisenconstructionen.* Z. Bayer. Architekten- u. Ingenieur-Vereins 6:101–110, 1874.
 - J. Goodman. *Mechanics Applied to Engineering.* Longmans, Green, London, 1899.
 - C. R. Soderberg. *Factor of safety and working stress.* Trans. ASME 52 (APM-52-2):13–28, 1930.

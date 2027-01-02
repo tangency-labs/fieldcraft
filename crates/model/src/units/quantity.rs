@@ -69,6 +69,7 @@ quantities! {
     InverseVelocity = "inverse_velocity", d(-1, 0, 1, 0), "s/m";
     Acceleration = "acceleration", d(1, 0, -2, 0), "m/s²";
     AccelerationPsd = "acceleration_psd", d(2, 0, -3, 0), "(m/s²)²/Hz";
+    StressPsd = "stress_psd", d(-2, 2, -3, 0), "Pa²/Hz";
     VolumeFlow = "volume_flow", d(3, 0, -1, 0), "m³/s";
     MassFlow = "mass_flow", d(0, 1, -1, 0), "kg/s";
     Momentum = "momentum", d(1, 1, -1, 0), "N·s";
@@ -343,5 +344,7 @@ mod tests {
         assert!((g2 - g0 * g0).abs() < 1e-12 * g0 * g0);
         assert_eq!(Typed::new(1.0, "gn^2/Hz").si(Quantity::AccelerationPsd), Ok(g2));
         assert_eq!(Typed::new(1e6, "(mm/s^2)^2/Hz").si(Quantity::AccelerationPsd), Ok(1.0));
+        assert_eq!(Typed::new(1.0, "MPa²/Hz").si(Quantity::StressPsd), Ok(1e12));
+        assert!(Typed::new(1.0, "G²/Hz").si(Quantity::StressPsd).is_err());
     }
 }

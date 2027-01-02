@@ -734,6 +734,16 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "results.fatigue.spectral",
+        &[
+            ("/rms_stress", Dim::Stress),
+            ("/crossing_rate", Dim::Of(Quantity::Frequency)),
+            ("/peak_rate", Dim::Of(Quantity::Frequency)),
+            ("/exposure", Dim::Time),
+            ("/time_to_failure", Dim::Time),
+        ],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),

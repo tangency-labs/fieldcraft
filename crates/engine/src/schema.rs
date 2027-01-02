@@ -511,6 +511,8 @@ pub enum Dim {
     FanCurve,
     /// A base-acceleration PSD table's `[frequency, spectral density]` rows.
     PsdCurve,
+    /// A stress spectrum's `[frequency, spectral density]` rows.
+    StressPsdCurve,
     /// A property's `[temperature, value]` rows.
     AgainstTemperature(Quantity),
     /// A mass-normalised mode's participation factors `[Γ_x, Γ_y, Γ_z, Γ_rx, Γ_ry, Γ_rz]`: √mass for
@@ -538,6 +540,7 @@ impl Dim {
             | Dim::DofDisplacement
             | Dim::FanCurve
             | Dim::PsdCurve
+            | Dim::StressPsdCurve
             | Dim::AgainstTemperature(_)
             | Dim::Participation
             | Dim::Finding => {
@@ -606,6 +609,7 @@ impl Dim {
             }
             Dim::FanCurve => Some(if index == 0 { Q::VolumeFlow } else { Q::Pressure }),
             Dim::PsdCurve => Some(if index == 0 { Q::Frequency } else { Q::AccelerationPsd }),
+            Dim::StressPsdCurve => Some(if index == 0 { Q::Frequency } else { Q::StressPsd }),
             Dim::AgainstTemperature(q) => Some(if index == 0 { Q::Temperature } else { q }),
             Dim::Finding => Some(if parent.and_then(|p| p.get("kind")).and_then(Value::as_str) == Some("small_face") { Q::Area } else { Q::Length }),
             d => d.quantity(),
@@ -625,6 +629,7 @@ impl Dim {
             Dim::DofDisplacement => "displacement",
             Dim::FanCurve => "volume flow and pressure",
             Dim::PsdCurve => "frequency and acceleration PSD",
+            Dim::StressPsdCurve => "frequency and stress PSD",
             Dim::AgainstTemperature(_) => "temperature and property",
             Dim::Participation => "participation factor",
             Dim::Finding => "length",
