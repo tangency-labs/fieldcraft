@@ -291,3 +291,14 @@ pub fn sections(g: &mut Grid, material: impl Fn([f64; 3]) -> (f64, f64)) {
             .unwrap();
     }
 }
+
+/// The faces on the grid's six sides.
+pub fn box_faces(g: &Grid) -> Vec<ElementFace> {
+    (0..3).flat_map(|k| [0.0, 1.0].map(|s| (k, s))).flat_map(|(k, s)| g.faces_where(|p| p[k] == s)).collect()
+}
+
+/// The mean of an element's nodes, in the grid's parametric coordinates.
+pub fn centre(g: &Grid, element: u32) -> [f64; 3] {
+    let nodes = &g.model.elements()[&element].nodes;
+    [0, 1, 2].map(|k| nodes.iter().map(|n| g.param[n][k]).sum::<f64>() / nodes.len() as f64)
+}

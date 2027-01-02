@@ -22,11 +22,6 @@ const F: f64 = SPEED_OF_LIGHT;
 /// The dipoles' moment, A·m.
 const IL: f64 = 1e-3;
 
-/// The faces on the grid's six sides.
-fn box_faces(g: &Grid) -> Vec<ElementFace> {
-    (0..3).flat_map(|k| [0.0, 1.0].map(|s| (k, s))).flat_map(|(k, s)| g.faces_where(|p| p[k] == s)).collect()
-}
-
 /// The elements whose centre (on the grid, before any map) lies beyond ±`inner` along an axis,
 /// as the step's matched layer, on a perfect conductor over the grid's sides.
 fn layer_on_conductor(g: &mut Grid, half: f64, inner: f64) {

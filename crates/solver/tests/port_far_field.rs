@@ -313,3 +313,90 @@ fn half_wave_dipole_pattern_and_power_balance_converge() {
     let [large, small] = [0.01, 0.005].map(|rod| against_theory(&dipole(0.1, 2.0 * rod, rod, 1), short).1);
     assert!(large < small && small < 1.0, "{large} {small}");
 }
+
+/// Two strips in a shield that opens into a cube of vacuum 1 m across with absorbing faces, fed at its foot by a port
+/// of two modes. One strip reaches the shield's mouth and the other ends halfway, so each mode turns partly into the
+/// other. With `closed`, a perfect conductor shuts the mouth and nothing leaves but through the port.
+fn coupled_line_into_space(closed: bool) -> Model {
+    let n = [9, 6, 7];
+    let mut g = grid(n, ElementKind::Tet4, |p| p);
+    // In cells: x from 2 to 7, y from 2 to 4, and along z the port's back from 2 to 3 and the shield from 3 to 5.
+    let cells = move |p: [f64; 3]| -> [f64; 3] { std::array::from_fn(|k| p[k] * n[k] as f64) };
+    let between = |x: f64, lo: f64, hi: f64| x > lo - 1e-9 && x < hi + 1e-9;
+    let in_guide = move |c: [f64; 3]| between(c[0], 2.0, 7.0) && between(c[1], 2.0, 4.0);
+    let behind = |label: &u32| {
+        let c = cells(centre(&g, *label));
+        in_guide(c) && between(c[2], 2.0, 3.0)
+    };
+    let removed: Vec<u32> = g.model.elements().keys().copied().filter(behind).collect();
+    for label in removed {
+        g.model.remove_element(label).unwrap();
+    }
+    let elements: Vec<u32> = g.model.elements().keys().copied().collect();
+    vacuum(&mut g, elements);
+
+    // k₀ = 3 / m, below the shield's first cutoff of π / (5/9 m).
+    let f = 3.0 * SPEED_OF_LIGHT / std::f64::consts::TAU;
+    g.model.add_step(Step::new("Step", Procedure::Driven { start_hz: f, stop_hz: f, points: 1, order: 2 }), None).unwrap();
+    let on = |x: f64, at: f64| (x - at).abs() < 1e-9;
+    let mut metal = Vec::new();
+    for (axis, at) in [(0, 2.0), (0, 7.0), (1, 2.0), (1, 4.0)] {
+        metal.extend(g.faces_where(move |p| in_guide(cells(p)) && between(cells(p)[2], 2.0, 5.0) && on(cells(p)[axis], at)));
+    }
+    metal.extend(g.faces_where(move |p| in_guide(cells(p)) && on(cells(p)[2], 2.0)));
+    for (x, top) in [(3.0, 5.0), (5.0, 4.0)] {
+        metal.extend(g.faces_where(move |p| {
+            let c = cells(p);
+            on(c[1], 3.0) && between(c[0], x, x + 1.0) && between(c[2], 3.0, top)
+        }));
+    }
+    if closed {
+        metal.extend(g.faces_where(move |p| in_guide(cells(p)) && on(cells(p)[2], 5.0)));
+    }
+    metal.sort_unstable_by_key(|f| (f.element, f.face));
+    metal.dedup();
+    let port = g.faces_where(move |p| in_guide(cells(p)) && on(cells(p)[2], 3.0));
+    let outside = box_faces(&g);
+    let target = |name: &str| Target::Set(name.into());
+    for (name, faces, condition) in [
+        ("metal", metal, BoundaryCondition::PerfectConductor { target: target("metal") }),
+        ("feed", port, BoundaryCondition::WaveguidePort { target: target("feed"), port: 1 }),
+        ("outside", outside, BoundaryCondition::Absorbing { target: target("outside") }),
+    ] {
+        g.model.add_set(name, Set { faces, ..Set::default() }).unwrap();
+        g.bc(name, condition);
+    }
+    g.model
+}
+
+/// What one mode of a port sends back in the other is not accepted: P_acc = 1 − Σ |S_qp|² over the port's modes. A
+/// closed line returns all of it, so neither mode has a gain, though 1 − |S_pp|² alone is far from zero.
+#[test]
+fn a_ports_other_mode_takes_back_power_that_is_not_accepted() {
+    let request =
+        FarFieldRequest { min: [0.1; 3], max: [0.9; 3], panels: [3; 3], points: 3, angles: vec![[0.0, 0.0], [std::f64::consts::FRAC_PI_2, 0.0]] };
+    for closed in [false, true] {
+        let result = solve_driven_with(&coupled_line_into_space(closed), None, &Limits::default(), Some(&request)).unwrap();
+        assert_eq!((result.modes_of(1), result.modes_of(2), result.mode_numbers()), (vec![0, 1], vec![], Some(vec![1, 2])));
+        let point = &result.points[0];
+        let power = |q: usize, p: usize| point.s[q][p][0].powi(2) + point.s[q][p][1].powi(2);
+        let fields = point.port_far_fields.as_ref().unwrap();
+        assert_eq!(fields.iter().map(|f| f.port).collect::<Vec<_>>(), [1, 1]);
+        for (p, field) in fields.iter().enumerate() {
+            let far_field = field.far_field.as_ref().unwrap();
+            let (converted, accepted) = (power(1 - p, p), 1.0 - power(0, p) - power(1, p));
+            assert!(converted > 0.01, "closed {closed}, mode {p}: {:?}", point.s);
+            if closed {
+                assert!(accepted.abs() < 1e-9, "{accepted:e}");
+                assert!(far_field.pattern.iter().all(|d| d.gain.is_none()), "{far_field:?}");
+                continue;
+            }
+            // The odd mode, its strips' fields opposed, radiates little: about 0.009 of it.
+            assert!(accepted > 1e-3, "mode {p}: {:?}", point.s);
+            for d in &far_field.pattern {
+                let (gain, realized) = (d.gain.unwrap(), d.realized_gain.unwrap());
+                assert!((gain * accepted - realized).abs() <= 1e-12 * realized.max(1e-6), "{gain} {accepted} {realized}");
+            }
+        }
+    }
+}

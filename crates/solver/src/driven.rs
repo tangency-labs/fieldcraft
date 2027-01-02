@@ -144,6 +144,11 @@
 //! which adds Im(xᴴ r) / g to the right side: rounding alone, up to Σ |xᵢ| |rᵢ| / g. Forming S_pp = cᵀ x − 1
 //! and its square rounds too. An accepted power within the bound on both ([`accepted_rounding`]) cannot be
 //! told from none, and has no gain.
+//!
+//! A port of several modes takes back what leaves through any of them: with mode p driven, P_acc =
+//! 1 − Σ |S_qp|² over the modes q of p's port. L then holds their terms g_q c_q c_qᵀ, and xᴴ c_q c_qᵀ x =
+//! |c_qᵀ x|² with c_qᵀ x = S_qp for q ≠ p, all in unit power, so the identity stands with those terms
+//! moved to the left side.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -250,12 +255,12 @@ pub struct PatternPoint {
     pub realized_gain: Option<f64>,
 }
 
-/// One driven port's far field at a frequency. The field is absent below cutoff.
+/// One driven port mode's far field at a frequency, in [`DrivenResult::ports`]' order. The field is absent below cutoff.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PortFarField {
     /// The port number, as in [`DrivenResult::ports`].
     pub port: u32,
-    /// The field when this port alone is driven with 1 W incident power.
+    /// The field when this mode of the port alone is driven with 1 W incident power.
     pub far_field: Option<FarFieldPoint>,
 }
 
@@ -333,6 +338,30 @@ pub struct DrivenResult {
     pub order: u8,
     pub stats: Stats,
     pub warnings: Vec<String>,
+}
+
+impl DrivenResult {
+    /// The places in [`DrivenResult::ports`], and so the rows of S, of port `number`'s modes, in order:
+    /// mode number k, from 1, is the k-th. Empty when there is no such port.
+    pub fn modes_of(&self, number: u32) -> Vec<usize> {
+        self.ports.iter().enumerate().filter(|(_, p)| p.port == number).map(|(row, _)| row).collect()
+    }
+
+    /// The mode number of each place in [`DrivenResult::ports`], from 1 within its port; `None` when every
+    /// port has one mode, which its number alone names.
+    pub fn mode_numbers(&self) -> Option<Vec<u32>> {
+        let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
+        let numbers: Vec<u32> = self
+            .ports
+            .iter()
+            .map(|p| {
+                let n = seen.entry(p.port).or_insert(0);
+                *n = n.saturating_add(1);
+                *n
+            })
+            .collect();
+        numbers.iter().any(|n| *n > 1).then_some(numbers)
+    }
 }
 
 /// What a port's dense entry weighs against the factor's cap, which counts entries of 8 bytes.
@@ -1043,9 +1072,9 @@ fn drive(n: usize, c: &[(usize, f64)], source: Complex64) -> Vec<Complex64> {
     b
 }
 
-/// A bound on the rounding in the accepted power 1 − |S_pp|² of a port driven by `source` = 2 j g times
-/// its projection `c`, from the computed solution `x` of A x = 2 j g c and |S_pp| = `reflection` (N. J.
-/// Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002, §3.1, §3.6; ε = 2u):
+/// A bound on the rounding in the accepted power 1 − Σ |S_qp|² of a port driven by `source` = 2 j g times
+/// its projection `c`, from the computed solution `x` of A x = 2 j g c and, for each mode q of the port, its
+/// projection and S_qp in `returned`; a port of one mode has S_pp alone (N. J. Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., SIAM 2002, §3.1, §3.6; ε = 2u):
 ///
 /// - of the solve, Σ |xᵢ| |rᵢ| / g (the module docs, "Far field"), with |rᵢ| at most the computed residual
 ///   and its own rounding, (m + 4) ε (|A| |x| + |b|)ᵢ for rows of at most m entries, ε leaving the factor
@@ -1056,8 +1085,10 @@ fn drive(n: usize, c: &[(usize, f64)], source: Complex64) -> Vec<Complex64> {
 /// - of |S_pp|² itself, 2 u |S_pp|². 1 − |S_pp|² is then exact for |S_pp|² from ½ to 2 (Sterbenz, §2.5),
 ///   which holds wherever little power is accepted.
 ///
-/// The last two come to ε |S_pp| (n Σ |cᵢ| |xᵢ| + 7 |S_pp|); 8 in place of 7 covers the terms in u².
-fn accepted_rounding(a: &Csr<Complex64>, c: &[(usize, f64)], source: Complex64, x: &[Complex64], reflection: f64) -> f64 {
+/// The last two come to ε |S_pp| (n Σ |cᵢ| |xᵢ| + 7 |S_pp|). Another mode's S_qp = c_qᵀ x rounds no more than
+/// that, and adding up m squares takes m − 1 sums more, each u of the total: 7 + m in place of 7 covers them
+/// and the terms in u².
+fn accepted_rounding(a: &Csr<Complex64>, c: &[(usize, f64)], source: Complex64, x: &[Complex64], returned: &[(&[(usize, f64)], [f64; 2])]) -> f64 {
     let b = drive(a.n, c, source);
     let mut bound = 0.0;
     for (row, (b, xr)) in b.iter().zip(x).enumerate() {
@@ -1069,8 +1100,15 @@ fn accepted_rounding(a: &Csr<Complex64>, c: &[(usize, f64)], source: Complex64, 
         }
         bound += xr.norm() * (residual.norm() + (columns.len() + 4) as f64 * f64::EPSILON * size);
     }
-    let projected: f64 = c.iter().filter_map(|(r, v)| Some(v.abs() * x.get(*r)?.norm())).sum();
-    bound / (0.5 * source.norm()) + f64::EPSILON * reflection * (c.len() as f64 * projected + 8.0 * reflection)
+    let of_s: f64 = returned
+        .iter()
+        .map(|(c, [re, im])| {
+            let s = libm::hypot(*re, *im);
+            let projected: f64 = c.iter().filter_map(|(r, v)| Some(v.abs() * x.get(*r)?.norm())).sum();
+            f64::EPSILON * s * (c.len() as f64 * projected + (7 + returned.len()) as f64 * s)
+        })
+        .sum();
+    bound / (0.5 * source.norm()) + of_s
 }
 
 /// The bistatic cross-section 4π |F|² / |E₀|² of far field `f` under a plane wave of amplitude
@@ -1626,18 +1664,25 @@ fn sweep(
                                 return Err(Error::Invalid(format!("port {} has no positive finite incident impedance at {f} Hz", port.number)));
                             }
                             let scale = std::f64::consts::SQRT_2 * z.sqrt();
-                            let reflection = s
-                                .get(pi)
-                                .and_then(|row| row.get(pi))
-                                .ok_or_else(|| Error::Internal(format!("port {} has no reflection coefficient", port.number)))?;
-                            let accepted = 1.0 - (reflection[0] * reflection[0] + reflection[1] * reflection[1]);
+                            // What leaves through any of the port's modes is not accepted.
+                            let returned: Vec<(&[(usize, f64)], [f64; 2])> = ports
+                                .iter()
+                                .zip(&projections)
+                                .zip(&s)
+                                .filter(|((q, _), _)| q.number == port.number)
+                                .filter_map(|((_, c), row)| Some((c.as_slice(), *row.get(pi)?)))
+                                .collect();
+                            if returned.is_empty() {
+                                return Err(Error::Internal(format!("port {} has no reflection coefficient", port.number)));
+                            }
+                            let accepted = 1.0 - returned.iter().map(|(_, [re, im])| re * re + im * im).sum::<f64>();
                             if !accepted.is_finite() {
                                 return Err(Error::Invalid(format!("port {}'s accepted power at {f} Hz is not finite", port.number)));
                             }
                             let (Some(source), Some(c), Some(x)) = (sources_of.get(pi), projections.get(pi), rhs.get(pi)) else {
                                 return Err(Error::Internal(format!("port {} has no drive", port.number)));
                             };
-                            let rounding = accepted_rounding(&a, c, *source, x, libm::hypot(reflection[0], reflection[1]));
+                            let rounding = accepted_rounding(&a, c, *source, x, &returned);
                             let mut field = whole(x);
                             field.iter_mut().for_each(|v| *v *= scale);
                             Some(sampling.far_field(f, &field, None, (accepted > rounding).then_some(accepted), Some(1.0))?)
@@ -1763,7 +1808,7 @@ mod tests {
             let x = [source / a.val[0]];
             let s = x[0] - 1.0;
             let accepted = 1.0 - (s.re * s.re + s.im * s.im);
-            let bound = accepted_rounding(&a, &c, source, &x, s.norm());
+            let bound = accepted_rounding(&a, &c, source, &x, &[(&c, [s.re, s.im])]);
             assert!(accepted <= bound && bound < 1e-13, "{k}: {accepted:e} {bound:e}");
         }
     }

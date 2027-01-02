@@ -74,12 +74,6 @@ fn line(cells: [usize; 3], order: u8, eps: f64, resistances: [f64; 2], sweep: (f
     g
 }
 
-/// An element's centroid, as shares of the block's sides.
-fn centre(g: &Grid, element: u32) -> [f64; 3] {
-    let nodes = &g.model.elements()[&element].nodes;
-    [0, 1, 2].map(|k| nodes.iter().map(|n| g.param[n][k]).sum::<f64>() / nodes.len() as f64)
-}
-
 /// Fills the elements `inside` picks by their centroid with εᵣ, their set and material `name`.
 fn fill(g: &mut Grid, name: &str, eps: f64, inside: impl Fn([f64; 3]) -> bool) {
     let (filled, rest): (Vec<u32>, Vec<u32>) = g.model.elements().keys().partition(|e| inside(centre(g, **e)));
