@@ -27,6 +27,7 @@ impl Quantities for Material {
             elastic,
             strength,
             hyperelastic,
+            eos,
             electromagnetic,
             density,
             fluid,
@@ -60,6 +61,41 @@ impl Quantities for Material {
                 f(Q::Pressure, c20);
                 f(Q::Pressure, c30);
             }
+        }
+        match eos {
+            // The slope and the Grüneisen coefficient are ratios.
+            Some(Eos::MieGruneisen { sound_speed, slope: _, gruneisen: _, tension_limit }) => {
+                f(Q::Velocity, sound_speed);
+                if let Some(t) = tension_limit {
+                    f(Q::Pressure, t);
+                }
+            }
+            // C₄ to C₆ multiply an energy per volume, itself a pressure.
+            Some(Eos::Polynomial { c0, c1, c2, c3, c4: _, c5: _, c6: _, initial_energy, tension_limit }) => {
+                for p in [c0, c1, c2, c3, initial_energy] {
+                    f(Q::Pressure, p);
+                }
+                if let Some(t) = tension_limit {
+                    f(Q::Pressure, t);
+                }
+            }
+            Some(Eos::IdealGas { gamma: _, initial_pressure }) => f(Q::Pressure, initial_pressure),
+            // R₁, R₂ and ω go with the volume ratio.
+            Some(Eos::Jwl { a, b, r1: _, r2: _, omega: _, initial_energy }) => {
+                for p in [a, b, initial_energy] {
+                    f(Q::Pressure, p);
+                }
+            }
+            Some(Eos::Table { points, initial_energy, tension_limit }) => {
+                for EosPoint { volume: _, pressure, energy_factor: _ } in points {
+                    f(Q::Pressure, pressure);
+                }
+                f(Q::Pressure, initial_energy);
+                if let Some(t) = tension_limit {
+                    f(Q::Pressure, t);
+                }
+            }
+            None => {}
         }
         if let Some(em) = electromagnetic {
             // The permittivity and permeability are ratios.
@@ -596,6 +632,7 @@ impl Quantities for Step {
                     history_nodes: _,
                     initial_velocities,
                     rigid_walls,
+                    detonations,
                     hourglass: _,
                     bulk_viscosity: _,
                     nonlinear_geometry: _,
@@ -612,6 +649,10 @@ impl Quantities for Step {
                 for RigidWall { set: _, point, normal: _, friction } in rigid_walls {
                     each(point, Q::Length, f);
                     friction.quantities(f);
+                }
+                for Detonation { point, time } in detonations {
+                    each(point, Q::Length, f);
+                    f(Q::Time, time);
                 }
                 if let Some(MassScaling { target_increment, set: _ }) = mass_scaling {
                     f(Q::Time, target_increment);

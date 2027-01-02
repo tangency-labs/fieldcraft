@@ -73,6 +73,21 @@
 //! increment is 2/ω_max (Belytschko et al. 2014, §6.3). The elastic moduli bound the tangent
 //! moduli of plastic flow, so the bound holds for the inelastic materials too.
 //!
+//! **Equation of state** ([`fieldcraft_model::Eos`]): the pressure of a solid, plane strain or
+//! axisymmetric element comes from its volume and its internal energy, solved together at each
+//! increment, with the deviatoric stress from the hypoelastic(–plastic) law above. The work of
+//! the bulk viscosity heats the element, so the state behind a shock is the one of the
+//! Rankine–Hugoniot conditions. The wave speed and the critical increment follow the isentropic
+//! bulk modulus where it is above the one at the start.
+//!
+//! **Programmed burn** ([`crate::system::Burn`]): in a step that lights its explosives, the
+//! pressure of the detonation products is multiplied by the burnt share of the element, the larger
+//! of the part the front has swept (between the times it reaches the element's first and last
+//! node) and (1 − V)/(1 − V_CJ) (M. L. Wilkins, *Computer Simulation of Dynamic Phenomena*, Springer
+//! 1999, on burning by time and by volume). The second lets the front advance under the pressure
+//! behind it: with the first alone the pressure piles up in the cells ahead. It is not kept when
+//! the element expands again before the front is there, so noise cannot light an explosive.
+//!
 //! **Erosion** (G. R. Johnson, R. A. Stryk, Int. J. Impact Eng. 5:411–421, 1987; T. Belytschko,
 //! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (damage 1) or
 //! reaches its material's erosion plastic strain is removed: it carries no stress from then on,
@@ -86,9 +101,9 @@ use fieldcraft_fem::plasticity::{Increment, PointState};
 use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
 use fieldcraft_fem::shell::{ExplicitShellResponse, ShellStress};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
-use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
+use fieldcraft_model::{BulkViscosity, Eos, EosTerms, Hourglass, HourglassKind, StressRate};
 
-use crate::system::{Material, System};
+use crate::system::{Burn, Material, System};
 use crate::{Error, Result};
 
 /// Scratch vectors of one evaluation.
@@ -104,8 +119,8 @@ pub struct Workspace {
     /// volume.
     theta: Vec<f64>,
     tet_volume: Vec<f64>,
-    /// Per node, for hyperelastic tetrahedra: the current and the rest volume of its
-    /// tetrahedra, then their ratio.
+    /// Per node, for tetrahedra of a hyperelastic material or an equation of state: the current
+    /// and the rest volume of its tetrahedra, then their ratio.
     tet_ratio: Vec<f64>,
     tet_rest: Vec<f64>,
     /// Per tetrahedron (in [`System::tets`] order): its increment between the two passes.
@@ -116,7 +131,7 @@ impl Workspace {
     pub fn new(sys: &System) -> Workspace {
         let n = sys.labels.len();
         let dofs = sys.dofs();
-        let hyper_tets = sys.tets.iter().any(|t| sys.materials.get(t.material).is_some_and(|m| m.hyperelastic.is_some()));
+        let hyper_tets = sys.tets.iter().any(|t| sys.materials.get(t.material).is_some_and(|m| m.hyperelastic.is_some() || m.eos.is_some()));
         Workspace {
             stress_force: vec![0.0; dofs],
             hourglass_force: vec![0.0; dofs],
@@ -141,6 +156,21 @@ pub enum Failure {
     PlasticStrain,
 }
 
+/// What an equation of state follows in an element.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EosState {
+    /// The volume over the rest volume.
+    pub volume: f64,
+    /// Its latest change.
+    change: f64,
+    /// Internal energy per rest volume.
+    pub energy: f64,
+    /// The bulk viscosity pressure of the latest evaluation, whose work heats the material.
+    viscous: f64,
+    /// Whether its pressure stopped at the tension limit in the latest increment.
+    limited: bool,
+}
+
 /// The state of one element (its single material point).
 #[derive(Debug, Clone)]
 pub struct ElementState {
@@ -162,6 +192,8 @@ pub struct ElementState {
     /// Whether its material follows a temperature (Johnson–Cook): the others have none to
     /// report (their point's temperature is a placeholder the flow law never reads).
     pub has_temperature: bool,
+    /// With an equation of state only.
+    pub eos: Option<EosState>,
 }
 
 /// The element states and the erosions of a run.
@@ -197,12 +229,25 @@ impl State {
         }
         let elements = info
             .into_iter()
-            .map(|(m, thickness)| {
-                let j2 = sys.materials.get(m).and_then(|m| m.j2.as_ref());
+            .enumerate()
+            .map(|(i, (m, thickness))| {
+                let material = sys.materials.get(m);
+                let j2 = material.and_then(|m| m.j2.as_ref());
                 let temperature = j2.map_or(0.0, |j| j.initial_temperature());
+                let mut point = PointState::new(temperature);
+                // It starts under the pressure of its reference density and starting energy; an
+                // explosive still to be lit has none.
+                let eos = material.and_then(|m| m.eos.as_ref().map(|e| (e, m.density)));
+                let unlit = sys.burns.get(i).is_some_and(Option::is_some);
+                if !unlit && let Some((p, _)) = eos.and_then(|(e, density)| e.initial_state(density)) {
+                    for s in point.stress.iter_mut().take(3) {
+                        *s = -p;
+                    }
+                }
                 ElementState {
+                    eos: eos.map(|(e, _)| EosState { volume: 1.0, change: 0.0, energy: e.initial_energy(), viscous: 0.0, limited: false }),
                     has_temperature: j2.is_some_and(|j| j.is_temperature_dependent()),
-                    point: PointState::new(temperature),
+                    point,
                     strain: [0.0; 6],
                     polar: Polar::default(),
                     hourglass: [[0.0; 3]; 4],
@@ -398,18 +443,164 @@ fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f6
             Increment::default()
         }
     };
-    // Stress work over the increment, ½(σ_n + σ_{n+1}) : Δε, with the volumetric strain the
-    // stress took.
+    accumulate(mat, es, &before, d, vol, &inc, volume);
+}
+
+/// The stress work over an increment that took the stress from `before` to the point's,
+/// ½(σ_n + σ_{n+1}) : Δε, with the volumetric strain `vol` the stress took; the strain and the
+/// plastic work; then erosion.
+fn accumulate(mat: &Material, es: &mut ElementState, before: &[f64; 6], d: &[f64; 6], vol: f64, inc: &Increment, volume: f64) {
     let shift = (d[0] + d[1] + d[2] - vol) / 3.0;
     let mut work = 0.0;
     for k in 0..6 {
         let dk = if k < 3 { d[k] - shift } else { d[k] };
-        work += 0.5 * (before[k] + p.stress[k]) * dk;
+        work += 0.5 * (before[k] + es.point.stress[k]) * dk;
         es.strain[k] += dk;
     }
     es.energy += work * volume;
     es.plastic_work += inc.plastic_work * volume;
     check_erosion(mat, es);
+}
+
+/// An equation of state at one volume, as far as an explosive has burnt.
+struct Pushing {
+    /// What the whole material would push with, and what it pushes with.
+    products: EosTerms,
+    terms: EosTerms,
+    /// The relative volume at which the explosive has burnt, while its compression burns it.
+    pressed: Option<f64>,
+}
+
+impl Pushing {
+    fn at(eos: &Eos, density: f64, ratio: f64, burn: Option<(&Burn, f64)>) -> Option<Pushing> {
+        let products = eos.terms(density, ratio)?;
+        let (terms, pressed) = match burn {
+            Some((burn, time)) => {
+                let (share, pressed) = burn.share(time, ratio);
+                (products.scaled(share), pressed.then_some(burn.volume))
+            }
+            None => (products, None),
+        };
+        Some(Pushing { products, terms, pressed })
+    }
+
+    fn bulk_modulus(&self, ratio: f64, energy: f64, pressure: f64) -> f64 {
+        // The burnt share grows with the compression too.
+        let burning = self.pressed.map_or(0.0, |volume| ratio * self.products.pressure(energy) / (1.0 - volume));
+        self.terms.bulk_modulus(energy, pressure) + burning
+    }
+}
+
+/// [`update`] for a material whose pressure comes from an equation of state, now at `ratio` times
+/// its rest volume. The energy per rest volume takes the work of the deviatoric stress and of the
+/// pressure, E₁ = E₀ + w_dev − ½(p₀ + p₁) ΔV, and p = f(V) + g(V) E is linear in it, so both are
+/// solved in closed form (M. L. Wilkins, *Computer Simulation of Dynamic Phenomena*, Springer 1999;
+/// docs/solvers/literature.md, B6). The bulk viscosity's work follows once it is known
+/// ([`viscous_heating`]). The J2 update runs with the volumetric strain that gives p₁, so damage
+/// sees the equation's triaxiality. `halfway` is the element's volume halfway through the increment, over its rest
+/// volume: the strain increment is measured on it. `own_change` is the element's own volume change over its rest volume,
+/// where `ratio` is an average over its neighbours: the forces work on the element's own.
+/// `burn` holds how much of an explosive pushes yet.
+///
+/// Returns how much stiffer the element is than its material at the start: the ratio of the
+/// isentropic bulk moduli, at least 1 (it bounds the ratio of the moduli with shear too). `None`
+/// where the equation of state has no pressure.
+#[allow(clippy::too_many_arguments)]
+fn update_with_eos(
+    mat: &Material,
+    eos: &Eos,
+    burn: Option<(&Burn, f64)>,
+    es: &mut ElementState,
+    q: &Mat3,
+    d: &[f64; 6],
+    vol: f64,
+    ratio: f64,
+    own_change: Option<f64>,
+    halfway: f64,
+    dt: f64,
+    density: f64,
+    volume: f64,
+) -> Option<f64> {
+    let j2 = mat.j2.as_ref()?;
+    let state = es.eos?;
+    let pushing = Pushing::at(eos, mat.density, ratio, burn)?;
+    let terms = &pushing.terms;
+    rotate_state(es, q);
+    let before = es.point.stress;
+    let old = -(before[0] + before[1] + before[2]) / 3.0;
+    // The work of the deviatoric stress, which the pressure does not change.
+    let mut trial = es.point;
+    j2.update(&mut trial, d, 0.0, dt, density);
+    let mean = (d[0] + d[1] + d[2]) / 3.0;
+    let deviator = [d[0] - mean, d[1] - mean, d[2] - mean, d[3], d[4], d[5]];
+    let shear_work: f64 = before.iter().zip(&trial.stress).zip(&deviator).map(|((a, b), dk)| 0.5 * (a + b) * dk).sum();
+    let change = own_change.unwrap_or(ratio - state.volume);
+    let given = state.energy + shear_work * halfway - 0.5 * old * change;
+    // The limit holds where the pressure at the energy it leaves would be below it, whether or not the equation without
+    // a limit has a solution.
+    let divisor = 1.0 + 0.5 * terms.thermal * change;
+    let at_limit = eos.tension_limit().filter(|limit| stops_at_limit(terms.pressure(given + 0.5 * limit * change), *limit, divisor));
+    let limited = at_limit.is_some();
+    let pressure = match at_limit {
+        Some(limit) => -limit,
+        None => {
+            if !(divisor > 0.0 && divisor.is_finite()) {
+                return None;
+            }
+            terms.pressure(given) / divisor
+        }
+    };
+    let energy = given - 0.5 * pressure * change;
+    // A capped pressure does not change with the volume: its tangent is zero, and the element keeps its starting stiffness.
+    let modulus = if limited { 0.0 } else { pushing.bulk_modulus(ratio, energy, pressure) };
+    // A negative modulus is a state the material cannot be in: refused, not stiffened. At zero, where the pressure does
+    // not change with the volume or an explosive has expanded before it burns, the element keeps its starting stiffness too.
+    if !(pressure.is_finite() && energy.is_finite() && (limited || (modulus.is_finite() && modulus >= 0.0))) {
+        return None;
+    }
+    let inc = j2.update(&mut es.point, d, (old - pressure) / j2.bulk, dt, density);
+    accumulate(mat, es, &before, d, vol, &inc, volume);
+    es.eos = Some(EosState { volume: ratio, change, energy, viscous: state.viscous, limited });
+    Some((modulus / j2.bulk).max(1.0))
+}
+
+/// Whether the pressure stops at the tension limit: `candidate` is the one at the energy the limit leaves, and `divisor`
+/// that of the equation without a limit, which has no solution unless it is positive. On the limit itself both give the
+/// same pressure where there are two.
+fn stops_at_limit(candidate: f64, limit: f64, divisor: f64) -> bool {
+    candidate < -limit || (candidate == -limit && !(divisor > 0.0))
+}
+
+/// The work of the bulk viscosity pressure over the latest increment, which heats a material with
+/// an equation of state (the shock heating of the Rankine–Hugoniot conditions). The viscosity's forces work on the
+/// element's own volume change: `own`, over its rest volume, where the material's is an average over the neighbours.
+fn viscous_heating(es: &mut ElementState, viscous: f64, own: Option<f64>) {
+    if let Some(state) = &mut es.eos {
+        state.energy -= 0.5 * (state.viscous + viscous) * own.unwrap_or(state.change);
+        state.viscous = viscous;
+    }
+}
+
+/// Refuses a state that the viscosity's heat took out of the equation of state, as [`update_with_eos`] does
+/// before it: a run may end on this increment.
+fn check_heated(mat: &Material, burn: Option<(&Burn, f64)>, es: &ElementState, label: u32, time: f64) -> Result<()> {
+    let (Some(eos), Some(state)) = (&mat.eos, es.eos) else { return Ok(()) };
+    let holds = Pushing::at(eos, mat.density, state.volume, burn).is_some_and(|pushing| {
+        let pressure = pushing.terms.pressure(state.energy);
+        let modulus = pushing.bulk_modulus(state.volume, state.energy, pressure);
+        // On the limit itself too where the increment stopped there: the equation without it may have no solution.
+        let limited = eos.tension_limit().is_some_and(|limit| pressure < -limit || (state.limited && pressure == -limit));
+        pressure.is_finite() && (limited || (modulus.is_finite() && modulus >= 0.0))
+    });
+    if holds { Ok(()) } else { Err(beyond_eos(label, time, mat, state.volume)) }
+}
+
+/// An element of a material with an equation of state that has no pressure at its volume.
+fn beyond_eos(label: u32, time: f64, mat: &Material, ratio: f64) -> Error {
+    Error::Unstable(format!(
+        "element {label} at time {time:.6e}: material `{}` was brought to {ratio:.3} of its volume, beyond its equation of state",
+        mat.name
+    ))
 }
 
 /// Relative stress residual tolerance for scalar plane-stress root finding (`~1e3 * f64::EPSILON`).
@@ -964,9 +1155,9 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
     let d = mechanical(d, h.thermal_rate * m.dt);
     let (rho, c) = current(mat, h.kinematics.volume, now.volume);
     // Mass scaling raises the density the dynamics see (not the one adiabatic heating uses).
-    let (rho_s, c_s) = (rho * h.mass_factor, c / h.mass_factor.sqrt());
-    let stiffer = match &mat.hyperelastic {
-        Some(model) => {
+    let (rho_s, mut c_s) = (rho * h.mass_factor, c / h.mass_factor.sqrt());
+    let stiffer = match (&mat.hyperelastic, &mat.eos) {
+        (Some(model), _) => {
             let mut f = h.kinematics.gradient(&e.u);
             for k in 0..3 {
                 f[k][k] += 1.0;
@@ -974,7 +1165,15 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
             let j = fieldcraft_fem::dense::det3(&f);
             hyperelastic(model, mat, es, &f, j, None, &d, mid.volume).map_err(|_| inverted(h.label, m.time))?
         }
-        None => {
+        (None, Some(eos)) => {
+            let (ratio, halfway) = (now.volume / h.kinematics.volume, mid.volume / h.kinematics.volume);
+            let stiffer =
+                update_with_eos(mat, eos, sys.burn(h.index, m.time), es, &q, &d, d[0] + d[1] + d[2], ratio, None, halfway, m.dt, rho, mid.volume)
+                    .ok_or_else(|| beyond_eos(h.label, m.time, mat, ratio))?;
+            c_s *= stiffer.sqrt();
+            stiffer
+        }
+        (None, None) => {
             update(mat, es, &q, &d, d[0] + d[1] + d[2], m.dt, rho, mid.volume);
             1.0
         }
@@ -1017,9 +1216,17 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
             }
         }
     }
-    let element =
-        Element { now: &now, mid: &mid, density: rho_s, wave_speed: c_s, length: 2.0 * c_s / (stiffer * scales.omega2).sqrt(), axisym: false };
-    let mut forces = element.finish(&es.point.stress, &e.v, m.bulk);
+    let element = Element {
+        now: &now,
+        mid: &mid,
+        density: rho_s,
+        wave_speed: c_s,
+        length: 2.0 * c_s / (stiffer * scales.omega2).sqrt(),
+        axisym: false,
+        own_change: None,
+    };
+    let mut forces = element.finish(es, &e.v, m.bulk);
+    check_heated(mat, sys.burn(h.index, m.time), es, h.label, m.time)?;
     forces.hourglass = Some(f);
     Ok(Outcome::Forces(forces))
 }
@@ -1057,12 +1264,15 @@ fn tetrahedron(
     let thermal = t.thermal_rate * m.dt;
     let d = mechanical(d, thermal);
     let (rho, c) = current(mat, t.kinematics.volume, inc.now.volume);
-    let (rho_s, c_s) = (rho * t.mass_factor, c / t.mass_factor.sqrt());
-    let stiffer = match &mat.hyperelastic {
+    let (rho_s, mut c_s) = (rho * t.mass_factor, c / t.mass_factor.sqrt());
+    // Its own volume change and its volume halfway, over its rest volume: what its forces work on.
+    let halfway = inc.mid.volume / t.kinematics.volume;
+    let own_change = (inc.g[0][0] + inc.g[1][1] + inc.g[2][2]) * halfway;
+    let stiffer = match (&mat.hyperelastic, &mat.eos) {
         // The average nodal pressure of a decoupled material (Bonet & Burton 1998, at finite
         // strain): each node's pressure U′(J_a) from its tetrahedra's volume ratio, the element's
         // the mean of its nodes', with the isochoric stress of its own F.
-        Some(model) => {
+        (Some(model), _) => {
             let u = gather(m.u, &sys.node_offset, &t.nodes);
             let mut f = t.kinematics.gradient(&u);
             for k in 0..3 {
@@ -1077,7 +1287,29 @@ fn tetrahedron(
             };
             hyperelastic(model, mat, es, &f, j, pressure, &d, inc.mid.volume).map_err(|_| inverted(t.label, m.time))?
         }
-        None => {
+        // The volume ratio is averaged at the nodes as the volumetric strain is.
+        (None, Some(eos)) => {
+            let ratio = t.nodes.iter().map(|n| ratio.get(*n).copied().unwrap_or(1.0)).sum::<f64>() / 4.0;
+            let stiffer = update_with_eos(
+                mat,
+                eos,
+                sys.burn(t.index, m.time),
+                es,
+                &q,
+                &d,
+                averaged,
+                ratio,
+                Some(own_change),
+                halfway,
+                m.dt,
+                rho,
+                inc.mid.volume,
+            )
+            .ok_or_else(|| beyond_eos(t.label, m.time, mat, ratio))?;
+            c_s *= stiffer.sqrt();
+            stiffer
+        }
+        (None, None) => {
             update(mat, es, &q, &d, averaged - 3.0 * thermal, m.dt, rho, inc.mid.volume);
             1.0
         }
@@ -1086,12 +1318,23 @@ fn tetrahedron(
         return Ok(Outcome::Eroded(failure));
     }
     let omega2 = stiffer * if sys.nonlinear { frequency_bound(&inc.now, inc.now.gradient_norm(), mat.modulus, &t.mass) } else { t.omega2 };
-    let element = Element { now: &inc.now, mid: &inc.mid, density: rho_s, wave_speed: c_s, length: 2.0 * c_s / omega2.sqrt(), axisym: false };
-    Ok(Outcome::Forces(element.finish(&es.point.stress, &inc.v, m.bulk)))
+    let element = Element {
+        now: &inc.now,
+        mid: &inc.mid,
+        density: rho_s,
+        wave_speed: c_s,
+        length: 2.0 * c_s / omega2.sqrt(),
+        axisym: false,
+        own_change: Some(own_change),
+    };
+    let forces = element.finish(es, &inc.v, m.bulk);
+    check_heated(mat, sys.burn(t.index, m.time), es, t.label, m.time)?;
+    Ok(Outcome::Forces(forces))
 }
 
 struct PlaneParams<'a, const N: usize> {
     label: u32,
+    index: usize,
     material: usize,
     theory: Theory,
     rest_thickness: f64,
@@ -1137,8 +1380,8 @@ fn plane_step<const N: usize>(
     let stiffest = mat.plane_stiffest(p.theory);
     let plane_stress = matches!(p.theory, Theory::PlaneStress { .. });
     let (rho, _) = current_with(mat.density, stiffest, p.rest.volume, now.volume);
-    let (stiffer, t_now) = match &mat.hyperelastic {
-        Some(model) => {
+    let (stiffer, t_now) = match (&mat.hyperelastic, &mat.eos) {
+        (Some(model), _) => {
             if q != IDENTITY && es.hourglass != [[0.0; 3]; 4] {
                 for h in &mut es.hourglass {
                     *h = rotation::apply(&q, h);
@@ -1176,7 +1419,15 @@ fn plane_step<const N: usize>(
                 .map_err(|e| Error::Unstable(format!("element {} at time {:.6e}: {e}", p.label, m.time)))?;
             (s, t_now)
         }
-        None => {
+        (None, Some(eos)) => {
+            let d = mechanical(d, thermal);
+            let (ratio, halfway) = (now.volume / p.rest.volume, mid.volume / p.rest.volume);
+            let stiffer =
+                update_with_eos(mat, eos, sys.burn(p.index, m.time), es, &q, &d, d[0] + d[1] + d[2], ratio, None, halfway, m.dt, rho, mid.volume)
+                    .ok_or_else(|| beyond_eos(p.label, m.time, mat, ratio))?;
+            (stiffer, p.rest_thickness)
+        }
+        (None, None) => {
             let t_now = if plane_stress {
                 let mid_area = mid.volume / t_prev;
                 let (t_mid, t_next) = plane_stress_update(mat, es, &q, &d, thermal, m.dt, rho, mid_area, t_prev, sys.nonlinear)
@@ -1197,6 +1448,7 @@ fn plane_step<const N: usize>(
     };
     let (rho, c) = current_with(mat.density, stiffest, p.rest.volume, now.volume);
     // Mass scaling raises the density the dynamics see (not the one adiabatic heating uses).
+    let c = if mat.eos.is_some() { c * stiffer.sqrt() } else { c };
     let (rho_s, c_s) = (rho * p.mass_factor, c / p.mass_factor.sqrt());
     Ok(Some(PlaneUpdate { e, mid, now, density: rho_s, wave_speed: c_s, thickness: t_now, stiffer }))
 }
@@ -1206,6 +1458,7 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
     let axisym = q.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: q.label,
+        index: q.index,
         material: q.material,
         theory: q.theory,
         rest_thickness: q.thickness,
@@ -1260,8 +1513,10 @@ fn quadrilateral(sys: &System, q: &crate::system::Quad, m: &Motion, es: &mut Ele
         wave_speed: step.wave_speed,
         length: 2.0 * step.wave_speed / (step.stiffer * scales.omega2).sqrt(),
         axisym,
+        own_change: None,
     };
-    let mut forces = element.finish(&es.point.stress, &step.e.v, m.bulk);
+    let mut forces = element.finish(es, &step.e.v, m.bulk);
+    check_heated(mat, sys.burn(q.index, m.time), es, q.label, m.time)?;
     forces.hourglass = Some(f);
     Ok(Outcome::Forces(forces))
 }
@@ -1271,6 +1526,7 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
     let axisym = t.theory == Theory::Axisymmetric;
     let params = PlaneParams {
         label: t.label,
+        index: t.index,
         material: t.material,
         theory: t.theory,
         rest_thickness: t.thickness,
@@ -1303,8 +1559,11 @@ fn triangle(sys: &System, t: &crate::system::Tri, m: &Motion, es: &mut ElementSt
         wave_speed: step.wave_speed,
         length: 2.0 * step.wave_speed / omega2.sqrt(),
         axisym,
+        own_change: None,
     };
-    Ok(Outcome::Forces(element.finish(&es.point.stress, &step.e.v, m.bulk)))
+    let forces = element.finish(es, &step.e.v, m.bulk);
+    check_heated(mat, sys.burn(t.index, m.time), es, t.label, m.time)?;
+    Ok(Outcome::Forces(forces))
 }
 
 /// Minimum residual norm kept when projecting the second row onto the complement of the first in
@@ -1727,13 +1986,18 @@ struct Element<'a, const N: usize> {
     wave_speed: f64,
     length: f64,
     axisym: bool,
+    /// Its own volume change in the increment over its rest volume, where its material follows an averaged one.
+    own_change: Option<f64>,
 }
 
 impl<const N: usize> Element<'_, N> {
-    /// The stress and bulk viscosity forces and the critical increment.
-    fn finish(&self, sigma: &[f64; 6], v: &[[f64; 3]; N], bulk: &BulkViscosity) -> Forces<N> {
+    /// The stress and bulk viscosity forces and the critical increment; the viscosity heats an
+    /// equation of state.
+    fn finish(&self, es: &mut ElementState, v: &[[f64; 3]; N], bulk: &BulkViscosity) -> Forces<N> {
         let rate = if self.axisym { self.mid.axisym_divergence(v) } else { self.mid.divergence(v) };
         let q = bulk_pressure(rate, self.density, self.length, self.wave_speed, bulk);
+        viscous_heating(es, q, self.own_change);
+        let sigma = &es.point.stress;
         Forces {
             hourglass: None,
             stress: if self.axisym { self.now.axisym_forces(sigma) } else { self.now.forces(sigma) },
@@ -1745,13 +2009,139 @@ impl<const N: usize> Element<'_, N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, orthonormalize, spring_displacements, update_rotational_triads};
+    use super::{
+        ElementState, EosState, Motion, Pushing, State, check_heated, hexahedron, orthonormalize, spring_displacements, stops_at_limit,
+        update_rotational_triads, viscous_heating,
+    };
     use crate::Error;
-    use crate::system::System;
+    use crate::system::{Burn, System};
     use fieldcraft_fem::rotation::{self, IDENTITY};
     use fieldcraft_model::{
-        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Material, Model, Procedure, Section, SectionKind, Set, Step,
+        BeamProfile, BeamTheory, BulkViscosity, Elastic, ElementKind, Eos, ExplicitDynamic, Material, Model, Procedure, Section, SectionKind, Set,
+        Step,
     };
+
+    /// From V = 1 to 2 in one increment the pressure and the energy of this fluid both stay zero, which is its limit, and
+    /// the equation without the limit has no solution there (its divisor is −1).
+    #[test]
+    fn a_state_on_the_tension_limit_needs_no_other_solution() {
+        let fluid = Eos::Polynomial { c0: 0.0, c1: 1e6, c2: 4e6, c3: 4e6, c4: -4.0, c5: 0.0, c6: 0.0, initial_energy: 0.0, tension_limit: Some(0.0) };
+        let terms = fluid.terms(1.0, 2.0).unwrap();
+        let divisor = 1.0 + 0.5 * terms.thermal;
+        assert_eq!((terms.pressure(0.0), divisor), (0.0, -1.0));
+        assert!(stops_at_limit(terms.pressure(0.0), 0.0, divisor));
+        // Where the equation has a solution it gives the same pressure, and its modulus.
+        assert!(!stops_at_limit(0.0, 0.0, 1.0) && stops_at_limit(-1.0, 0.0, 1.0) && !stops_at_limit(1.0, 0.0, -1.0));
+    }
+
+    /// The step of a unit cube of `eos`, of density 1 and shear modulus `shear`, without viscosity.
+    fn cube(eos: Eos, shear: f64) -> System {
+        let mut m = Model::default();
+        for (label, xyz) in (1u32..).zip([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]]) {
+            m.set_node(label, xyz.map(f64::from)).unwrap();
+        }
+        m.set_element(1, ElementKind::Hex8, (1..=8).collect()).unwrap();
+        m.add_set("all", Set { elements: vec![1], ..Set::default() }).unwrap();
+        let elastic = (shear > 0.0).then_some(Elastic::Isotropic { young: 2.0 * shear, poisson: 0.0 });
+        m.add_material("Stuff", Material { elastic, eos: Some(eos), density: Some(1.0), ..Material::default() }).unwrap();
+        let formulation = fieldcraft_model::Formulation { integration: fieldcraft_model::Integration::Reduced, ..Default::default() };
+        let section = Section { set: "all".into(), material: "Stuff".into(), kind: SectionKind::Solid {}, formulation, reference_point: None };
+        m.add_section("Solid", section).unwrap();
+        let mut ed = ExplicitDynamic::new(1.0);
+        ed.nonlinear_geometry = true;
+        m.add_step(Step::new("Run", Procedure::ExplicitDynamic(ed.clone())), None).unwrap();
+        System::new(&m, &m.resolve().unwrap(), m.step("Run").unwrap(), &ed, &crate::Limits::default()).unwrap()
+    }
+
+    /// The cube's state once its edges are `stretch` times as long, after one increment.
+    fn stretched(sys: &System, stretch: [f64; 3]) -> crate::Result<ElementState> {
+        let mut u = vec![0.0; sys.dofs()];
+        for (x, at) in sys.xyz.iter().zip(&sys.node_offset) {
+            for k in 0..3 {
+                u[at + k] = x[k] * (stretch[k] - 1.0);
+            }
+        }
+        let motion = Motion { u: &u, du: &u, v: &u, dt: 1.0, time: 1.0, bulk: &BulkViscosity { linear: 0.0, quadratic: 0.0 } };
+        let mut state = State::new(sys).elements.remove(0);
+        hexahedron(sys, &sys.hexes[0], &motion, &mut state).map(|_| state)
+    }
+
+    fn fluid(c1: f64, c2: f64, c4: f64, tension_limit: Option<f64>) -> Eos {
+        Eos::Polynomial { c0: 0.0, c1, c2, c3: 0.0, c4, c5: 0.0, c6: 0.0, initial_energy: 0.0, tension_limit }
+    }
+
+    /// Edges of 2, ½ and 1 leave the volume, which is 1.125 halfway, where the strain increments are ±⅔ and the
+    /// stresses end at ±4/3 for a shear modulus of 1: the deviatoric work is 1.125 · 8/9 = 1, and is all the energy.
+    #[test]
+    fn the_equation_takes_the_shear_work_at_the_volume_halfway() {
+        let state = stretched(&cube(fluid(1.0, 0.0, 1.0, None), 1.0), [2.0, 0.5, 1.0]).unwrap();
+        let energy = state.eos.unwrap().energy;
+        assert!((energy - 1.0).abs() < 1e-12 && (state.energy - 1.0).abs() < 1e-12, "{energy} {}", state.energy);
+    }
+
+    /// From V = 1 to 2 in one increment the pressure stays at its limit, 0, where the equation without the limit has no
+    /// solution and a negative modulus: the element's check after the viscosity takes the limit too.
+    #[test]
+    fn an_element_on_the_tension_limit_is_not_refused_after_its_heating() {
+        let state = stretched(&cube(fluid(1e6, 1.9e6, -4.0, Some(0.0)), 0.0), [2.0, 1.0, 1.0]).unwrap();
+        assert_eq!((state.point.stress[0], state.eos.unwrap().energy), (0.0, 0.0));
+    }
+
+    /// The viscosity heats an element by its own volume change, −½ (q₀ + q₁) ΔV: one that is pressed beside a neighbour that
+    /// grows gains energy, though the volume their material takes, the average of the two, grows.
+    #[test]
+    fn the_viscosity_heats_an_element_by_its_own_volume_change() {
+        let sys = cube(fluid(1e6, 0.0, 0.0, None), 0.0);
+        for (own, energy) in [(Some(-0.2), 0.4), (Some(0.3), -0.6), (None, -0.2)] {
+            let mut state = State::new(&sys).elements.remove(0);
+            state.eos = Some(EosState { volume: 1.1, change: 0.1, energy: 0.0, viscous: 1.0, limited: false });
+            viscous_heating(&mut state, 3.0, own);
+            let after = state.eos.unwrap();
+            assert!((after.energy - energy).abs() < 1e-15 && after.viscous == 3.0, "{own:?}: {after:?}");
+        }
+    }
+
+    /// With a C₂ of 2·10⁶ the pressure at twice the volume is the limit itself. An element's volume is that only to
+    /// round-off, so the state is given: it holds where the increment stopped at the limit, and not by its modulus, −5·10⁵.
+    #[test]
+    fn a_state_on_the_tension_limit_itself_holds_where_the_increment_stopped_there() {
+        let sys = cube(fluid(1e6, 2e6, -4.0, Some(0.0)), 0.0);
+        let mut state = State::new(&sys).elements.remove(0);
+        for limited in [true, false] {
+            state.eos = Some(EosState { volume: 2.0, change: 1.0, energy: 0.0, viscous: 0.0, limited });
+            assert_eq!(check_heated(&sys.materials[0], None, &state, 1, 1.0).is_ok(), limited);
+        }
+    }
+
+    /// Products of a constant γ of 3 (p = 2E/V, 1/8 at V = 1) that burn as they are pressed to V = 3/4. Ahead of the front
+    /// the least compression burns (1 − V)/(1/4) of them, a modulus of 4/8; an expanded explosive has none, and a burnt
+    /// one the products' γp alone.
+    #[test]
+    fn an_explosive_at_rest_has_the_modulus_of_its_first_compression() {
+        let eos = Eos::Jwl { a: 0.0, b: 0.0, r1: 1.0, r2: 1.0, omega: 2.0, initial_energy: 0.0625 };
+        let burn = Burn { start: 1.0, end: 2.0, volume: 0.75 };
+        let modulus = |time: f64, ratio: f64| {
+            let pushing = Pushing::at(&eos, 1.0, ratio, Some((&burn, time))).unwrap();
+            pushing.bulk_modulus(ratio, 0.0625, pushing.terms.pressure(0.0625))
+        };
+        assert!((modulus(0.0, 1.0) - 0.5).abs() < 1e-12 && (modulus(0.0, 1.0 - 1e-7) - 0.5).abs() < 1e-5);
+        assert_eq!(modulus(0.0, 1.01), 0.0);
+        assert!((modulus(3.0, 1.0) - 0.375).abs() < 1e-12 && (modulus(3.0, 0.75) - 0.5).abs() < 1e-12);
+    }
+
+    /// The check after the viscosity's heat reads what an explosive pushes with yet: products without energy have no
+    /// stable state once burnt, and hold nothing back before the front comes.
+    #[test]
+    fn an_explosive_the_front_has_not_reached_is_checked_without_its_products() {
+        let mut sys = cube(fluid(1.0, 0.0, 0.0, None), 0.0);
+        sys.materials[0].eos = Some(Eos::Jwl { a: 0.0, b: 0.0, r1: 1.0, r2: 1.0, omega: 2.0, initial_energy: 0.0625 });
+        let burn = Burn { start: 1.0, end: 2.0, volume: 0.75 };
+        let mut state = State::new(&sys).elements.remove(0);
+        state.eos = Some(EosState { volume: 1.01, change: 0.01, energy: -0.01, viscous: 0.0, limited: false });
+        for (time, holds) in [(0.0, true), (3.0, false)] {
+            assert_eq!(check_heated(&sys.materials[0], Some((&burn, time)), &state, 1, time).is_ok(), holds, "{time}");
+        }
+    }
 
     #[test]
     fn orthonormalize_returns_none_on_degenerate_or_non_finite_matrix() {
