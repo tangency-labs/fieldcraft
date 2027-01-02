@@ -656,7 +656,15 @@ impl Field {
         if self == Field::SafetyFactor && matches!(r.kind(), Kind::Static(s) if s.nonlinear.is_some()) {
             return "Factor of safety (von Mises, initial yield)".into();
         }
-        with_unit(self.label(), self.unit(r, display).as_deref())
+        with_unit(&self.label_in(r), self.unit(r, display).as_deref())
+    }
+
+    /// [`Field::label`], and what it leaves open in `r`: a harmonic step's displacement is that of one
+    /// moment, when the load at phase 0 is largest, and near resonance a small part of the amplitude.
+    pub fn label_in(self, r: &StepResult) -> String {
+        let moment = matches!(r.kind(), Kind::Harmonic(_))
+            && matches!(self, Field::Displacement | Field::DisplacementX | Field::DisplacementY | Field::DisplacementZ);
+        if moment { format!("{} at phase 0, not the amplitude", self.label()) } else { self.label().into() }
     }
 
     /// A value of this field over `r`, stored in SI, as `display` shows it (a mode shape
@@ -757,6 +765,24 @@ impl Field {
         matches!(self, Field::ContactPressure | Field::ContactGap | Field::ContactStatus | Field::ContactShear | Field::ContactSlip)
     }
 
+    /// Whether a beam has it at its nodes: a motion or a temperature. A stress differs over a
+    /// beam's section, so the nodal value there is of the other elements at the node, or of none.
+    pub fn on_beams(self) -> bool {
+        matches!(
+            self,
+            Field::Displacement
+                | Field::DisplacementX
+                | Field::DisplacementY
+                | Field::DisplacementZ
+                | Field::Velocity
+                | Field::VelocityX
+                | Field::VelocityY
+                | Field::VelocityZ
+                | Field::Harmonic(_)
+                | Field::Temperature
+        )
+    }
+
     /// Whether it is a heat transfer quantity.
     pub fn is_thermal(self) -> bool {
         matches!(self, Field::Temperature | Field::HeatFlux)
@@ -786,7 +812,7 @@ impl Field {
             _ => false,
         };
         let (stress, velocity, temperature, flux) = match r.kind() {
-            Kind::Static(s) => (true, false, s.temperature.is_some(), false),
+            Kind::Static(s) => (r.grid().is_some() || has_nodal_stress(s), false, s.temperature.is_some(), false),
             Kind::Frequency(_) | Kind::Buckling(_) => (false, false, false, false),
             Kind::Explicit(e) => {
                 e.frames.last().map_or((false, false, false, false), |f| (!f.stress.is_empty(), !f.velocity.is_empty(), false, false))
@@ -824,7 +850,7 @@ impl Field {
             .filter(move |f| match f {
                 f if f.is_fatigue() => false,
                 Field::Velocity => velocity,
-                Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if !s.stress.is_empty()) && r.grid().is_none(),
+                Field::SafetyFactor => matches!(r.kind(), Kind::Static(s) if has_nodal_stress(s)) && r.grid().is_none(),
                 Field::Pressure => false,
                 f if f.is_finite_volume() => false,
                 Field::WallHeatFlux => false,
@@ -923,11 +949,12 @@ pub fn deformation_unit(r: &StepResult, display: &DisplaySystem) -> f64 {
 
 /// The deformation scale `view` draws `r` with, as it is shown (the view's, or the automatic
 /// one, [`auto_scale`], for a model `size` across in metres): the displacement drawn is the SI
-/// one times this and [`deformation_unit`].
-pub fn shown_scale(view: &ResultsView, r: &StepResult, pick: Pick, size: f64, display: &DisplaySystem) -> f64 {
+/// one times this and [`deformation_unit`]. `model` has the beams, which can move most between their nodes: `None`
+/// for a stale result, whose beams are drawn straight.
+pub fn shown_scale(view: &ResultsView, model: Option<&Model>, r: &StepResult, pick: Pick, size: f64, display: &DisplaySystem) -> f64 {
     view.scale.unwrap_or_else(|| {
         let unit = deformation_unit(r, display);
-        if unit > 0.0 { auto_scale(r, pick, size) / unit } else { 0.0 }
+        if unit > 0.0 { auto_scale(r, pick, size, model.map_or(0.0, |m| crate::beam_shape::largest(m, r, pick))) / unit } else { 0.0 }
     })
 }
 
@@ -975,6 +1002,9 @@ pub struct ResultsView {
     /// A fluid step's slice, surface colours and streamlines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<crate::flow::FlowView>,
+    /// A static step's beam diagrams, in place of a contour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub beams: Option<crate::beam_plot::BeamView>,
 }
 
 /// A finite-volume step's saved vorticity range, from the model's step: its multiple of U/D and the bound it gives,
@@ -1030,6 +1060,8 @@ impl ResultsView {
             Field::Displacement
         };
         let true_scale = true_scale(r);
+        // Beams alone show von Mises too, on their sections.
+        let beams = (!true_scale && beams_alone(r, model)).then(crate::beam_plot::BeamView::von_mises);
         // A signed field's bands are symmetric about zero, over the nodes off the wall layer when there are any (the wall's
         // shear would flatten the wake).
         let largest = match r.kind() {
@@ -1045,7 +1077,7 @@ impl ResultsView {
             deformed: true_scale || r.kind().modal().is_some() || harmonic,
             scale: true_scale.then_some(1.0),
             // None for a result without the field (a driven step has no nodal field at all).
-            contour: Field::available(r).any(|f| f == contour).then_some(contour),
+            contour: Field::available(r).any(|f| f == contour).then_some(contour).filter(|_| beams.is_none()),
             bands: DEFAULT_BANDS,
             range_min: largest.map(|m| -m),
             range_max: largest,
@@ -1053,6 +1085,7 @@ impl ResultsView {
             frame: None,
             animate: false,
             flow,
+            beams,
         }
     }
 
@@ -1094,8 +1127,9 @@ pub fn true_scale(r: &StepResult) -> bool {
 
 /// The automatic deformation scale of `r` at `pick` on a model `size` across (its bounding box
 /// diagonal): 1 for a [`true_scale`] result, else the factor that draws the largest
-/// displacement [`AUTO_FRACTION`] of the size; 0 when nothing moves.
-pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
+/// displacement [`AUTO_FRACTION`] of the size; 0 when nothing moves. `between` is the largest between
+/// the nodes ([`crate::beam_shape::largest`]).
+pub fn auto_scale(r: &StepResult, pick: Pick, size: f64, between: f64) -> f64 {
     if true_scale(r) {
         return 1.0;
     }
@@ -1105,6 +1139,7 @@ pub fn auto_scale(r: &StepResult, pick: Pick, size: f64) -> f64 {
         }
         _ => displacements(r, pick).map_or(0.0, |u| u.iter().map(|v| magnitude(*v)).filter(|m| m.is_finite()).fold(0.0, f64::max)),
     };
+    let largest = largest.max(between);
     if largest > 0.0 && size.is_finite() && size > 0.0 { AUTO_FRACTION * size / largest } else { 0.0 }
 }
 
@@ -1177,7 +1212,60 @@ fn saved_frame(r: &StepResult, field: Field, pick: Pick) -> Result<Option<&field
     Ok(frame_fields)
 }
 
-/// The stress at every node of a static or explicit result, from `frame_fields` when given.
+/// Whether a static result on a mesh has stress anywhere: a model of beams and springs alone has
+/// section forces (per element, `solve.probe`), and its saved nodal stresses are zeros that say
+/// nothing. A grid solve's result has stress and no elements: ask [`StepResult::grid`] first.
+pub(crate) fn has_nodal_stress(r: &StaticResult) -> bool {
+    !r.stress.is_empty() && !(r.elements.is_empty() && r.shells.is_empty())
+}
+
+/// Whether a static result has beams with section forces and, for a `stress`, the model a beam section to draw it on.
+pub(crate) fn has_beams(r: &StepResult, model: &Model, stress: bool) -> bool {
+    let Kind::Static(s) = r.kind() else { return false };
+    let drawn = |k: &fieldcraft_model::SectionKind| matches!(k, fieldcraft_model::SectionKind::Beam { profile, .. } if !matches!(profile, fieldcraft_model::BeamProfile::General { .. }));
+    !s.beams.is_empty() && (!stress || model.sections().values().any(|x| drawn(&x.kind)))
+}
+
+/// Whether a static result is of beams with sections to draw a stress on, and of nothing with a stress at its nodes.
+pub(crate) fn beams_alone(r: &StepResult, model: &Model) -> bool {
+    r.grid().is_none() && has_beams(r, model, true) && !matches!(r.kind(), Kind::Static(s) if has_nodal_stress(s))
+}
+
+/// What a contour of a stress, a factor of safety or a fatigue field says of the beams, whose stress no node has: how
+/// many there are. `None` for another field, for the von Mises stress, which the beams' sections are drawn with
+/// ([`crate::beam_plot::BeamPlot::beside`]), and without beams.
+pub fn beams_left_out(r: &StepResult, field: Field) -> Option<String> {
+    let Kind::Static(r) = r.kind() else { return None };
+    let count = Some(r.beams.len())
+        .filter(|n| *n > 0 && field != Field::VonMises && (field.is_stress() || field == Field::SafetyFactor || field.is_fatigue()))?;
+    Some(if count == 1 { "1 beam is not included".into() } else { format!("{count} beams are not included") })
+}
+
+/// The nodes (positions in the order of a result on a mesh) no element with a stress reaches, only beams or
+/// springs: the zero saved there is no value. The elements are the model's as it is now: a node
+/// whose saved stress is not zero had an element with stress when it was solved, whatever was
+/// edited since, and is not one of them.
+pub(crate) fn nodes_without_stress(model: &Model, r: &StaticResult) -> std::collections::BTreeSet<usize> {
+    // Without beams and springs every node of the result has a stress, and nothing is looked for.
+    if r.beams.is_empty() && model.springs().is_empty() && model.connectors().is_empty() && model.masses().is_empty() {
+        return Default::default();
+    }
+    let zero = r.stress.iter().enumerate().filter(|(_, t)| t.iter().all(|v| *v == 0.0));
+    let mut without: std::collections::BTreeSet<usize> = zero.map(|(i, _)| i).collect();
+    if without.is_empty() {
+        return without;
+    }
+    let stressed = r.elements.iter().map(|e| e.label).chain(r.shells.iter().map(|e| e.label));
+    for n in stressed.filter_map(|l| model.element(l)).flat_map(|e| &e.nodes) {
+        if let Ok(i) = r.nodes.binary_search(n) {
+            without.remove(&i);
+        }
+    }
+    without
+}
+
+/// The stress at every node of a static or explicit result, from `frame_fields` when given;
+/// NaN at the nodes only beams or springs reach.
 fn nodal_stresses<'a>(
     model: &Model,
     r: &'a StepResult,
@@ -1187,7 +1275,16 @@ fn nodal_stresses<'a>(
 ) -> Result<std::borrow::Cow<'a, [[f64; 6]]>> {
     let unavailable = || EngineError::Params(format!("{} is not available for step `{}`", field.label(), r.step()));
     match r.kind() {
-        Kind::Static(s) => Ok(std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()))),
+        Kind::Static(s) => {
+            let mut stress = std::borrow::Cow::Borrowed(frame_fields.map_or(s.stress.as_slice(), |f| f.stress.as_slice()));
+            let without = if r.grid().is_some() { Default::default() } else { nodes_without_stress(model, s) };
+            for i in without {
+                if let Some(t) = stress.to_mut().get_mut(i) {
+                    *t = [f64::NAN; 6];
+                }
+            }
+            Ok(stress)
+        }
         Kind::Frequency(_)
         | Kind::Buckling(_)
         | Kind::Fluid(_)
@@ -1571,7 +1668,17 @@ impl Session {
                         json!({"node": node, "value": value})
                     };
                     let ends = extrema.map(|(lo, hi)| json!({"min": endpoint(lo), "max": endpoint(hi)}));
-                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label().into() }, "unit": f.unit(r, display), "range": ends});
+                    out["contour"] = json!({"field": f, "label": if f == Field::SafetyFactor { f.title(r, display) } else { f.label_in(r) }, "unit": f.unit(r, display), "range": ends});
+                    // The beams' own largest, beside the nodes'.
+                    if let (Field::VonMises, Kind::Static(solved)) = (f, r.kind())
+                        && let Some(plot) = crate::beam_plot::BeamPlot::beside(self, solved, v.bands, display)
+                    {
+                        let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element});
+                        out["contour"]["beams"] = json!({"min": end(&plot.min), "max": end(&plot.max), "notes": plot.notes});
+                    }
+                    if let Some(left_out) = beams_left_out(r, f) {
+                        out["contour"]["left_out"] = json!(left_out);
+                    }
                     if let Kind::FluidFv(fv) = r.kind()
                         && let Some((multiple, bound)) = saved_vorticity(&self.model, fv)
                         && f == Field::Vorticity
@@ -1584,6 +1691,22 @@ impl Session {
                     }
                 }
                 Err(error) => out["contour_unavailable"] = json!(error.to_string()),
+            }
+        }
+        if let (Some(view), Kind::Static(solved)) = (&v.beams, r.kind()) {
+            match crate::beam_plot::BeamPlot::new(self, solved, view, v.bands, display).map(|p| p.in_view(v, display)) {
+                Ok(plot) => {
+                    let legend = &plot.bands;
+                    let end = |p: &crate::beam_plot::Peak| json!({"value": p.value, "element": p.element, "node": p.node});
+                    out["beams"] = json!({"quantity": view.quantity, "label": view.quantity.label(), "unit": plot.unit, "convention": view.quantity.convention(view.diagram).join("; "), "range": {"min": end(&plot.min), "max": end(&plot.max)}, "legend": {"min": legend.min, "max": legend.max}});
+                    if !plot.notes.is_empty() {
+                        out["beams"]["notes"] = json!(plot.notes);
+                    }
+                    if let Some(factor) = plot.safety_factor {
+                        out["beams"]["safety_factor"] = if factor.is_finite() { json!(factor) } else { json!("infinity") };
+                    }
+                }
+                Err(e) => out["beams_unavailable"] = json!(e.to_string()),
             }
         }
         let time = |t: f64| shown(Quantity::Time, t, display);
@@ -1908,6 +2031,7 @@ mod tests {
             frame: None,
             animate: false,
             flow: None,
+            beams: None,
         };
         assert_eq!(view.bands(-5.0, 5.0).count, 13);
         view.contour = Some(Field::Velocity);

@@ -17,7 +17,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const SAVE: CommandSpec = CommandSpec {
     id: "view.image.save",
     label: "Save Image",
-    params: r#"{"path": "view.png", "size"?: [1600, 1000], "camera"?: {"yaw": -70, "pitch": 18, "distance"?: 300, "target"?: [x, y, z] | {"center_of": "mass" | "bbox", "bodies"?}, "fit"?: true, "fov"?: 0, "roll"?: 0}} — writes a PNG picture of the model as the viewport shows it: the geometry or mesh, the analysis symbols and the results display, with the session's camera (the app's viewport, or the last MCP picture's; `camera` takes ui.camera's parameters instead, in the display units). `size` is [width, height] in pixels, each 16 to 4096. Needs no solved step. Replies {path, size, renderer}"#,
+    params: r#"{"path": "view.png", "size"?: [1600, 1000], "camera"?: {"yaw": -70, "pitch": 18, "distance"?: 300, "target"?: [x, y, z] | {"center_of": "mass" | "bbox", "bodies"?}, "fit"?: true, "fov"?: 0, "roll"?: 0}} — writes a PNG picture of the model as the viewport shows it: the geometry or mesh, the analysis symbols and the results display, with the session's camera (the app's viewport, or the last MCP picture's; `camera` takes ui.camera's parameters instead, in the display units). `size` is [width, height] in pixels, each 16 to 4096. Needs no solved step. Replies {path, size, renderer}, with `warnings` when the picture shows a result the model has changed since"#,
     form: Some(super::forms::IMAGE_SAVE),
     kind: CommandKind::Session,
     requires: &[],
@@ -45,7 +45,16 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let png = fieldcraft_render::png(w as usize, h as usize, &rgba)
         .ok_or_else(|| EngineError::Params("view.image.save: the picture could not be encoded".into()))?;
     fieldcraft_io::fs::write_output(std::path::Path::new(&path), &png)?;
-    Ok(json!({"path": path, "size": [w, h], "renderer": renderer}))
+    let mut out = json!({"path": path, "size": [w, h], "renderer": renderer});
+    // The picture leaves the window that marks an old result as stale, and draws today's loads on it.
+    if let Some(step) = &framed.shown.step
+        && s.latest_result(step).is_some_and(|(_, current)| !current)
+    {
+        out["warnings"] = json!([format!(
+            "the picture shows an old result: the model changed since step `{step}` was solved. Solve it again and save the picture anew"
+        )]);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -114,6 +123,29 @@ mod tests {
             json!({"yaw": 30, "pitch": 20, "distance": format!("{distance_m} m"), "target": target_m.map(|x| json!({"value": x, "unit": "m"}))}),
         );
         assert_eq!(bare, with_units, "the same camera ({shown} bare, metres with their unit)");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A picture of a result says so when the model changed since; not of the model alone, and not
+    /// once the step is solved again.
+    #[test]
+    fn a_picture_of_an_old_result_says_so() {
+        let d = dir("stale");
+        let mut s = Session::default();
+        crate::cmd::solve::tests::cantilever(&mut s);
+        let warned = |s: &mut Session| s.execute("view.image.save", &json!({"path": d.join("x.png"), "size": [64, 48]})).unwrap()["warnings"].clone();
+        s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        s.execute("results.contour", &json!({"step": "Bend", "field": "von_mises"})).unwrap();
+        assert!(warned(&mut s).is_null());
+        s.execute("model.load.edit", &json!({"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -9]})).unwrap();
+        let old = warned(&mut s);
+        assert!(old[0].as_str().is_some_and(|w| w.contains("since step `Bend` was solved")), "{old}");
+        assert!(d.join("x.png").exists());
+        s.execute("solve.static", &json!({"step": "Bend"})).unwrap();
+        assert!(warned(&mut s).is_null());
+        s.execute("model.load.edit", &json!({"name": "push", "type": "force", "target": {"set": "tip"}, "vector": [0, 0, -1]})).unwrap();
+        s.execute("results.clear", &json!({})).unwrap();
+        assert!(warned(&mut s).is_null());
         let _ = std::fs::remove_dir_all(&d);
     }
 
