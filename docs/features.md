@@ -210,7 +210,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Files | Export VTU — Write a solved step as VTK unstructured grids for ParaView | ready | `results.export.vtu` |
+| Files | Export VTU — Write a solved step as VTK unstructured grids for ParaView, or a frame of the imported results as it came | ready | `results.export.vtu`, `results.external.export` |
 | Files | Export Results (CSV) — Write probe or reaction results as a CSV file | ready | `results.export.csv` |
 | Files | OpenFOAM Results — Read the results of an OpenFOAM case written from a fluid step, as the step's results for viewing | ready | `results.openfoam` |
 | Files | Import VTU — Open an external result grid or PVD time series and keep it with the model | ready | `results.import.vtu`, `results.external.view` |

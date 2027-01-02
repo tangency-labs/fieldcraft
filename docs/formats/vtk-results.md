@@ -23,6 +23,21 @@ This script selects the second frame and saves the project.
 ]
 ```
 
+## Write an imported frame back
+
+`results.external.export` (**Results → Files → VTU**, in its menu) writes one frame of the imported results as a serial `.vtu` file. It needs no solved step and not the source files either: the frames saved in the project are enough.
+
+```json
+{"command":"results.external.export","params":{"path":"handoff.vtu","frame":1}}
+```
+
+- The file holds the frame's own grid. Coincident points stay separate, cells keep their order, and point and cell arrays stay where they were: no cell value is averaged onto points.
+- Coordinates are written in the length unit chosen at import, which the reply gives as `unit`. Import the file in that unit to get the frame back; coordinates in a unit other than meters can differ in the last digit.
+- Every array is written as `Float64`, whatever its type in the source: the import keeps numbers, not their types. `vtkGhostType` alone is written as `UInt8`, the only type VTK takes ghost marks from, and is refused when it holds anything but whole numbers from 0 to 255. Label arrays keep their values. The units of the arrays are not known, and the file does not state any.
+- The frame's time is written as the field data `TimeValue`. The importer takes times from a PVD only.
+
+`results.export.vtu` still writes solved steps, and only those.
+
 ## Try the included time series
 
 Open `docs/recipes/vtu-bending-strip/bending.pvd`. Select frame 1 and choose `displacement` for both the contour and the displacement. At the free end of the two-meter strip, the prescribed vertical displacement is 0.08 m. At a scale of 8 the tip moves 0.64 m on screen. Returning to frame 0 restores the straight strip. [Bending strip collection](../recipes/vtu-bending-strip/bending.pvd)

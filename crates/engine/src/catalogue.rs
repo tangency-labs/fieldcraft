@@ -1083,8 +1083,8 @@ pub static CATALOGUE: &[Capability] = &[
         "Export VTU",
         Export,
         "Files",
-        "Write a solved step as VTK unstructured grids for ParaView",
-        &[],
+        "Write a solved step as VTK unstructured grids for ParaView, or a frame of the imported results as it came",
+        &["results.external.export"],
     ).short("VTU"),
     ready("results.export.csv", "Export Results (CSV)", Export, "Files", "Write probe or reaction results as a CSV file"),
     ready(

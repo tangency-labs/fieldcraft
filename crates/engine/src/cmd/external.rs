@@ -32,6 +32,47 @@ pub const VIEW: CommandSpec = CommandSpec {
     run: view,
 };
 
+pub const EXPORT: CommandSpec = CommandSpec {
+    id: "results.external.export",
+    label: "Export Imported Frame (VTU)",
+    params: r#"{"path":"frame.vtu","frame"?:0,"encoding"?:"ascii"|"binary"} — write one frame of the imported results as a serial VTU file, with no solved step: its own points (coincident ones stay separate), cells, point arrays and cell arrays, none moved between points and cells. frame defaults to the one shown. Coordinates are written in the length unit chosen at import, so importing the file in that unit gives the frame back; array values are written as they were read. Replies the file's unit, points, cells and arrays (each a Float64 array, for the import keeps no other number type; vtkGhostType alone is UInt8, as VTK needs it; no field units). Solved steps are written by results.export.vtu."#,
+    form: Some(super::forms::EXTERNAL_EXPORT),
+    kind: CommandKind::Session,
+    requires: &[Requirement::ExternalResults],
+    run: export,
+};
+
+fn export(s: &mut Session, p: &Value) -> Result<Value> {
+    use fieldcraft_io::vtk::{self, Encoding};
+    let encoding = match super::opt::<String>(p, "encoding")?.as_deref() {
+        None | Some("ascii") => Encoding::Ascii,
+        Some("binary") => Encoding::Base64,
+        Some(_) => return Err(EngineError::invalid("encoding", "must be \"ascii\" or \"binary\"")),
+    };
+    let path = super::file_param(s, p, "path", Access::Write)?;
+    if !extension(Path::new(&path), "vtu") {
+        return Err(EngineError::invalid("path", "must end in .vtu"));
+    }
+    let series = s.external_results().ok_or_else(|| EngineError::Params("import a VTU or PVD result first".into()))?;
+    let index = super::opt(p, "frame")?.unwrap_or_else(|| s.external_view.as_ref().map_or(0, |v| v.frame));
+    let frame = series.frames.get(index).ok_or_else(|| EngineError::invalid("frame", "outside the imported time series"))?;
+    // Built in full first: a frame that cannot be written leaves an existing file as it was.
+    let text = vtk::write_frame(frame, encoding, super::results::MAX_VTU_BYTES)?;
+    fieldcraft_io::fs::write_output(Path::new(&path), text.as_bytes())?;
+    let arrays = |fields: &std::collections::BTreeMap<String, fieldcraft_io::external::Field>| {
+        fields
+            .iter()
+            .map(|(name, field)| json!({"name": name, "components": field.components, "type": vtk::frame_array_type(name)}))
+            .collect::<Vec<_>>()
+    };
+    Ok(json!({
+        "files": [path], "bytes": text.len(), "frame": index, "time": frame.time,
+        "unit": frame.displacement_unit.as_ref().map_or("m", Unit::symbol),
+        "points": frame.grid.points.len(), "cells": frame.grid.cells.len(),
+        "point_fields": arrays(&frame.point_data), "cell_fields": arrays(&frame.cell_data),
+    }))
+}
+
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let symbol = super::opt::<String>(p, "unit")?;
     let unit = symbol.as_deref().map(Unit::parse).transpose().map_err(|e| EngineError::invalid("unit", e.to_string()))?;
@@ -210,6 +251,71 @@ mod tests {
             r#"<VTKFile type="Collection" version="1.0" byte_order="LittleEndian"><Collection>
 <DataSet timestep="0" file="start.vtu"/><DataSet timestep="0.2" file="{second}"/></Collection></VTKFile>"#
         )
+    }
+
+    /// Two unit cubes sharing a face, with a pressure per cell: imported, saved, reopened without
+    /// the source and written back with no solved step.
+    #[test]
+    fn an_imported_frame_is_written_back_after_reopening_without_its_source() {
+        let dir = std::env::temp_dir().join(format!("fieldcraft-external-export-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (source, project, out) = (dir.join("source.vtu"), dir.join("cubes.fc"), dir.join("out.vtu"));
+        let layer = |x: u32| format!("{x} 0 0 {x} 1 0 {x} 1 1 {x} 0 1");
+        let cubes = format!(
+            r#"<VTKFile type="UnstructuredGrid" byte_order="LittleEndian" version="1.0">
+<UnstructuredGrid><Piece NumberOfPoints="12" NumberOfCells="2">
+<Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">{} {} {}</DataArray></Points>
+<Cells><DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3 4 5 6 7 4 5 6 7 8 9 10 11</DataArray>
+<DataArray type="Int32" Name="offsets" format="ascii">8 16</DataArray><DataArray type="UInt8" Name="types" format="ascii">12 12</DataArray></Cells>
+<PointData><DataArray type="Float64" Name="T" format="ascii">{}</DataArray></PointData>
+<CellData><DataArray type="Float64" Name="p" format="ascii">100 300</DataArray></CellData>
+</Piece></UnstructuredGrid></VTKFile>"#,
+            layer(0),
+            layer(1),
+            layer(2),
+            ["293"; 12].join(" "),
+        );
+        fs::write(&source, cubes).unwrap();
+        let mut s = Session::default();
+        s.execute(IMPORT.id, &json!({"path": source})).unwrap();
+        s.execute("file.save_as", &json!({"path": project})).unwrap();
+        fs::remove_file(&source).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", &json!({"path": project})).unwrap();
+
+        // What cannot be written leaves the file that is there.
+        fs::write(&out, "before").unwrap();
+        for bad in [json!({"path": out, "frame": 1}), json!({"path": out, "encoding": "zip"}), json!({"path": dir.join("out.vtk")})] {
+            assert!(s.execute(EXPORT.id, &bad).is_err(), "{bad}");
+        }
+        assert_eq!(fs::read(&out).unwrap(), b"before");
+        assert!(!dir.join("out.vtk").exists());
+
+        let reply = s.execute(EXPORT.id, &json!({"path": out})).unwrap();
+        assert_eq!((&reply["unit"], &reply["points"], &reply["cells"], &reply["frame"]), (&json!("m"), &json!(12), &json!(2), &json!(0)));
+        assert_eq!(reply["cell_fields"], json!([{"name": "p", "components": 1, "type": "Float64"}]));
+        let read = |bytes: &[u8]| fieldcraft_io::vtu::read_with_unit(bytes, 0.0, MAX_FRAME_BYTES, None).unwrap();
+        let back = read(&fs::read(&out).unwrap());
+        assert_eq!(&back, &s.external_results().unwrap().frames[0]);
+        assert_eq!((back.grid.points.len(), &back.point_data["T"].values), (12, &vec![293.0; 12]));
+        let [a, b] = back.grid.cells.as_slice() else { panic!("{:?}", back.grid.cells) };
+        assert_eq!(a.points.iter().filter(|p| b.points.contains(p)).count(), 4);
+        // Both cells, not only their sum: values smoothed to 200 would give 400 too.
+        assert_eq!(back.cell_data["p"].values, [100.0, 300.0]);
+
+        // Points that coincide with other values stay apart, in the frame that is shown.
+        fs::write(dir.join("start.vtu"), grid(0.0)).unwrap();
+        fs::write(dir.join("end.vtu"), grid(0.5)).unwrap();
+        fs::write(dir.join("series.pvd"), collection("end.vtu")).unwrap();
+        s.execute(IMPORT.id, &json!({"path": dir.join("series.pvd")})).unwrap();
+        s.execute(VIEW.id, &json!({"frame": 1})).unwrap();
+        let reply = s.execute(EXPORT.id, &json!({"path": out, "encoding": "binary"})).unwrap();
+        assert_eq!((&reply["frame"], &reply["time"]), (&json!(1), &json!(0.2)));
+        let back = read(&fs::read(&out).unwrap());
+        assert_eq!(back.grid.points[0], back.grid.points[3]);
+        assert_eq!(back.point_data["T"].values, [21.0, 22.0, 23.0, 31.0, 32.0, 33.0]);
+        assert_eq!(back.grid, s.external_results().unwrap().frames[1].grid);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
