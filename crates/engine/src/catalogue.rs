@@ -656,7 +656,7 @@ pub static CATALOGUE: &[Capability] = &[
         ],
     ),
     ready("model.material.strength", "Material strength", Materials, "Materials", "Explicit yield and ultimate tensile strengths"),
-    ready("model.material.plasticity", "Plasticity", Materials, "Materials", "Von Mises plasticity: bilinear, hardening table or Johnson–Cook"),
+    ready("model.material.plasticity", "Plasticity", Materials, "Materials", "Von Mises plasticity: bilinear, hardening table or Johnson–Cook; Drucker–Prager and Mohr–Coulomb for soil, rock and concrete; crushable foam; Hill for rolled metal"),
     ready(
         "model.material.fatigue",
         "Fatigue Data",
