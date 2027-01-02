@@ -58,6 +58,10 @@ pub(in crate::cmd) struct Meeting {
     pub(in crate::cmd) partition: Option<String>,
     pub(in crate::cmd) a: Side,
     pub(in crate::cmd) b: Side,
+    /// How far apart the two sides' surfaces may lie and still be found touching: 0 across a
+    /// partition (one surface), [`fieldcraft_fcm_step::bond_tolerance`] of the chordal tolerance
+    /// between bodies.
+    pub(in crate::cmd) reach: f64,
 }
 
 /// The element faces of each of `cells` tagged with a partition's cut faces, by partition and
@@ -113,7 +117,7 @@ pub(in crate::cmd) fn partition_meetings(model: &Model, cells: &[String], tol: f
                 let shared = (0..3).filter(|&i| a.lo[i].max(b.lo[i]) < a.hi[i].min(b.hi[i]) - tol).count();
                 let touching = (0..3).all(|i| a.lo[i] <= b.hi[i] + tol && b.lo[i] <= a.hi[i] + tol);
                 if touching && shared >= 2 {
-                    out.push(Meeting { partition: Some(partition.clone()), a: a.clone(), b: b.clone() });
+                    out.push(Meeting { partition: Some(partition.clone()), a: a.clone(), b: b.clone(), reach: 0.0 });
                 }
             }
         }
@@ -166,7 +170,7 @@ pub(in crate::cmd) fn contact_meetings(model: &Model, shapes: &[&Shape], chordal
             let touches = fieldcraft_fcm::touching(&[sa, sb], |_, _| reach, |_| chordal).map_err(fieldcraft_fcm_step::Error::from)?;
             for t in touches {
                 if let (Some(a), Some(b)) = (side(first, t.first.1)?, side(second, t.second.1)?) {
-                    out.push(Meeting { partition: None, a, b });
+                    out.push(Meeting { partition: None, a, b, reach });
                 }
             }
         }
@@ -192,11 +196,12 @@ pub(in crate::cmd) enum Match {
 /// node within `tol`: every face of one side is the other's (the mesh of one side is part of the
 /// other's), or (faces that overlap in part) every face of either side that is not the other's
 /// lies off the other side's faces.
-pub(in crate::cmd) fn matching(model: &Model, a: &Side, b: &Side, tol: f64) -> Match {
+pub(in crate::cmd) fn matching(model: &Model, a: &Side, b: &Side, tol: f64, reach: f64) -> Match {
     let nodes = |s: &Side| -> BTreeSet<u32> { s.faces.iter().filter_map(|f| model.face_nodes(*f)).flatten().collect() };
     let (na, nb) = (nodes(a), nodes(b));
     let both: BTreeSet<u32> = na.union(&nb).copied().collect();
-    let Ok(map) = fieldcraft_mesh::join::coincident_nodes(model, Some(&both), tol) else { return Match::Differ };
+    let Ok(mut map) = fieldcraft_mesh::join::coincident_nodes(model, Some(&both), tol) else { return Match::Differ };
+    same_mid_sides(model, a, b, reach, &mut map);
     // Each element face by its nodes, a node by the survivor of its place.
     let key = |f: ElementFace| -> Option<Vec<u32>> {
         let mut k: Vec<u32> = model.face_nodes(f)?.into_iter().map(|n| map.get(&n).copied().unwrap_or(n)).collect();
@@ -221,6 +226,77 @@ pub(in crate::cmd) fn matching(model: &Model, a: &Side, b: &Side, tol: f64) -> M
             .filter(|(from, to)| shared.contains(to) && ((na.contains(from) && nb.contains(to)) || (nb.contains(from) && na.contains(to))))
             .collect(),
     )
+}
+
+/// Map, in `map` (coincident nodes to their survivors), the mid-side node of each edge of a face
+/// of `b` whose two corners are the corners of an edge of a face of `a` into that edge's mid-side
+/// node on `a`. Both are the one edge, but each body placed its mid-side node on its own face,
+/// and across a gap or an overlap those lie apart.
+///
+/// Two conditions keep the merge safe. The nodes must lie within `reach` of each other: each lies
+/// on its own body's face, and the meeting found those faces touching within `reach`, so the two
+/// placements of one edge are at most that far apart; farther, one was backed off towards the
+/// chord to keep a thin element valid (`tet::quadratic`), or the edge folds, and neither is
+/// merged. And every element of `b` around the node must stay valid with the node at its new
+/// place, by the certified Jacobian test the mesher's validity gate uses
+/// ([`fieldcraft_mesh::quality::element_validity`]); a merge that would turn one inside out is
+/// left alone, and the faces stay unmatched.
+fn same_mid_sides(model: &Model, a: &Side, b: &Side, reach: f64, map: &mut BTreeMap<u32, u32>) {
+    let survivor = |map: &BTreeMap<u32, u32>, n: u32| map.get(&n).copied().unwrap_or(n);
+    // A quadratic face's edges: its corners in order, each followed round by its mid-side node.
+    let edges = |map: &BTreeMap<u32, u32>, f: ElementFace| -> Vec<((u32, u32), u32)> {
+        let Some(nodes) = model.face_nodes(f) else { return Vec::new() };
+        let n = match nodes.len() {
+            6 => 3,
+            8 => 4,
+            _ => return Vec::new(),
+        };
+        (0..n)
+            .filter_map(|k| {
+                let (p, q, mid) = (nodes.get(k)?, nodes.get((k + 1) % n)?, nodes.get(n + k)?);
+                let (p, q) = (survivor(map, *p), survivor(map, *q));
+                Some(((p.min(q), p.max(q)), *mid))
+            })
+            .collect()
+    };
+    let on_a: BTreeMap<(u32, u32), u32> = a.faces.iter().flat_map(|&f| edges(map, f)).collect();
+    let xyz = |n: u32| model.node(n).map(|x| x.xyz);
+    let mut candidates: BTreeMap<u32, u32> = BTreeMap::new();
+    for f in &b.faces {
+        for ((p, q), mid) in edges(map, *f) {
+            let Some(&theirs) = on_a.get(&(p, q)) else { continue };
+            let (mid_b, mid_a) = (survivor(map, mid), survivor(map, theirs));
+            if mid_b == mid_a || map.contains_key(&mid) {
+                continue;
+            }
+            let (Some(x), Some(y)) = (xyz(mid_b), xyz(mid_a)) else { continue };
+            if norm(sub(x, y)) <= reach {
+                candidates.insert(mid, mid_a);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    // The elements around each candidate node, checked with the node moved.
+    let mut around: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for (label, e) in model.elements() {
+        for n in e.nodes.iter().filter(|n| candidates.contains_key(n)) {
+            around.entry(*n).or_default().push(*label);
+        }
+    }
+    for (mid, to) in candidates {
+        let Some(place) = xyz(to) else { continue };
+        let stays_valid = around.get(&mid).into_iter().flatten().all(|label| {
+            let Some(e) = model.element(*label) else { return false };
+            let x: Option<Vec<[f64; 3]>> = e.nodes.iter().map(|n| if *n == mid { Some(place) } else { xyz(*n) }).collect();
+            x.and_then(|x| fieldcraft_mesh::quality::element_validity(e.kind, &x).ok())
+                .is_some_and(|v| v.validity == fieldcraft_mesh::quality::Validity::Valid)
+        });
+        if stays_valid {
+            map.insert(mid, to);
+        }
+    }
 }
 
 /// The corner positions of element face `f` (three or four, before mid-side nodes).
@@ -293,7 +369,7 @@ pub(in crate::cmd) enum Joined {
 
 /// Join meeting `m` where its sides match ([`matching`]): their coincident nodes merged.
 pub(in crate::cmd) fn merge_matching(model: &mut Model, m: &Meeting, tol: f64) -> Result<Joined> {
-    Ok(match matching(model, &m.a, &m.b, tol) {
+    Ok(match matching(model, &m.a, &m.b, tol, m.reach) {
         Match::Same(map) => {
             if !map.is_empty() {
                 model.merge_nodes(&map)?;
@@ -328,6 +404,73 @@ mod tests {
             let faces = (1..=4).map(|face| ElementFace { element: e, face }).collect();
             Side::new(&m, format!("B{e}"), "F".into(), faces)
         };
-        assert_eq!(matching(&m, &side(1), &side(2), 1e-9), Match::Apart);
+        assert_eq!(matching(&m, &side(1), &side(2), 1e-9, 0.0), Match::Apart);
+    }
+
+    /// Two thin tet10s on one right triangle (legs 1, heights 0.002 below and above), the
+    /// triangle's mid-side nodes curved to z = -0.0005 on the lower and -0.001 on the upper, both
+    /// valid: moving the upper's nodes up to -0.0005 keeps it valid and merges; moving the lower's
+    /// down to -0.001, half its height, would turn it inside out, and is not done.
+    #[test]
+    fn a_mid_side_merge_that_would_invert_an_element_is_not_made() {
+        let mut m = Model::default();
+        let (p0, p1, p2) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let mid = |a: [f64; 3], b: [f64; 3], z: Option<f64>| {
+            let c = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, (a[2] + b[2]) / 2.0];
+            [c[0], c[1], z.unwrap_or(c[2])]
+        };
+        // Lower tet: corners p0, p2, p1 (so its volume is positive), apex below.
+        let low = [0.25, 0.25, -0.002];
+        let lower = [
+            p0,
+            p2,
+            p1,
+            low,
+            mid(p0, p2, Some(-0.0005)),
+            mid(p2, p1, Some(-0.0005)),
+            mid(p1, p0, Some(-0.0005)),
+            mid(p0, low, None),
+            mid(p2, low, None),
+            mid(p1, low, None),
+        ];
+        // Upper tet: corners p0, p1, p2, apex above.
+        let high = [0.25, 0.25, 0.002];
+        let upper = [
+            p0,
+            p1,
+            p2,
+            high,
+            mid(p0, p1, Some(-0.001)),
+            mid(p1, p2, Some(-0.001)),
+            mid(p2, p0, Some(-0.001)),
+            mid(p0, high, None),
+            mid(p1, high, None),
+            mid(p2, high, None),
+        ];
+        for (k, p) in lower.iter().enumerate() {
+            m.set_node(k as u32 + 1, *p).unwrap();
+        }
+        for (k, p) in upper.iter().enumerate() {
+            m.set_node(k as u32 + 11, *p).unwrap();
+        }
+        m.set_element(1, ElementKind::Tet10, (1..=10).collect()).unwrap();
+        m.set_element(2, ElementKind::Tet10, (11..=20).collect()).unwrap();
+        for e in [1, 2] {
+            let el = m.element(e).unwrap();
+            let x: Vec<[f64; 3]> = el.nodes.iter().map(|n| m.node(*n).unwrap().xyz).collect();
+            assert_eq!(
+                fieldcraft_mesh::quality::element_validity(el.kind, &x).unwrap().validity,
+                fieldcraft_mesh::quality::Validity::Valid,
+                "element {e}"
+            );
+        }
+        let side = |e: u32| Side::new(&m, format!("B{e}"), "F".into(), vec![ElementFace { element: e, face: 1 }]);
+        let reach = 0.01;
+        // The upper's nodes moved onto the lower's: valid, merged node for node.
+        let Match::Same(map) = matching(&m, &side(1), &side(2), 1e-9, reach) else { panic!("the upper's mid-side nodes move down") };
+        assert!([15, 16, 17].iter().all(|n| map.contains_key(n)), "{map:?}");
+        // The lower's nodes moved up onto the upper's would invert the lower: not merged.
+        let kept = matching(&m, &side(2), &side(1), 1e-9, reach);
+        assert!(!matches!(&kept, Match::Same(map) if [5, 6, 7].iter().any(|n| map.contains_key(n))), "{kept:?}");
     }
 }

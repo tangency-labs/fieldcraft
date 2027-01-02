@@ -2535,6 +2535,31 @@ END-ISO-10303-21;
         conforms(&mut s, &r, 1);
     }
 
+    /// A block 0.02 mm above a plate, or 0.05 mm into it, is joined node for node in tet10 as in
+    /// tet4: the mid-side nodes of the edges on the joined face are shared like their corners
+    /// (each body placed its own on its own face, so the faces were cracked and said "apart").
+    #[test]
+    fn quadratic_tets_joined_across_a_gap_or_an_overlap_conform() {
+        for z in [10.02, 9.95] {
+            let commands = json!([
+                {"command": "solid.box", "params": {"corner": [0, 0, 0], "length": 60, "width": 40, "height": 10, "body_name": "A"}},
+                {"command": "solid.box", "params": {"corner": [15, 10, z], "length": 30, "width": 20, "height": 8, "body_name": "B"}},
+            ]);
+            let bytes = fieldcraft_geometry::script_design(&json!({"commands": commands}).to_string()).unwrap();
+            let (_dir, path) = crate::tests::design_file(&bytes);
+            let mut s = Session::default();
+            s.execute("geometry.open", &json!({"path": path})).unwrap();
+            let mut r = s.execute("mesh.tet.generate", &json!({"size": 8.0, "order": "quadratic"})).unwrap();
+            assert_eq!(r["kind"], "tet10", "{r}");
+            // That the faces do not touch may be said; a crack or a meeting left open may not.
+            r["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|w| !["joined across a gap", "where they overlap"].iter().any(|t| w.as_str().unwrap().contains(t)));
+            conforms(&mut s, &r, 1);
+        }
+    }
+
     /// An L of three boxes (one beside the corner box, one on it) conforms across both faces the
     /// corner box touches; the other two meet along an edge only, which is no interface.
     #[test]
