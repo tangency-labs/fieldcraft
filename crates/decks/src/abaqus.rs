@@ -1576,6 +1576,9 @@ impl Deck {
                     push_number(&mut self.out, thickness)?;
                     let _ = writeln!(self.out, ", {points}");
                 }
+                SectionKind::Beam { profile, .. } if profile.is_asymmetric() => {
+                    return Err(Error::Unsupported { format: FORMAT, what: format!("section `{name}`: {}", fieldcraft_model::ASYMMETRIC) });
+                }
                 SectionKind::Beam { profile, orientation } => {
                     if let Some(resolved_set) = r.sets.get(set)
                         && resolved_set.elements.iter().any(|e| model.beam_orientation(*e).is_some_and(|o| o != orientation))
@@ -1627,7 +1630,7 @@ impl Deck {
             GeneralMaterial::Missing => Error::Model(fieldcraft_model::Error::NotFound(format!("material `{}` of section `{name}`", s.material))),
             GeneralMaterial::NotIsotropic(what) => Error::Unsupported { format: FORMAT, what },
         })?;
-        let BeamProperties { area, iy, iz, torsion, shear_y, shear_z } = profile.properties(poisson);
+        let BeamProperties { area, iy, iz, torsion, shear_y, shear_z, asymmetry: _ } = profile.properties(poisson);
         let shear = young / (2.0 * (1.0 + poisson));
         let density = match m.density {
             Some(rho) => format!(", DENSITY={}", number(rho)?),

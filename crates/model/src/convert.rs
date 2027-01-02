@@ -221,10 +221,14 @@ impl Quantities for Section {
                     }
                 }
                 // The shear flexibilities are ratios of areas.
-                BeamProfile::Outline { area, iy, iz, torsion, shear_y: _, shear_z: _ } => {
+                BeamProfile::Outline { area, iy, iz, torsion, shear_y: _, shear_z: _, asymmetry } => {
                     f(Q::Area, area);
                     for v in [iy, iz, torsion] {
                         f(Q::SecondMomentOfArea, v);
+                    }
+                    if let Some(OutlineAsymmetry { iyz, shear_yz: _, shear_centre }) = asymmetry {
+                        f(Q::SecondMomentOfArea, iyz);
+                        each(shear_centre, Q::Length, f);
                     }
                 }
             },

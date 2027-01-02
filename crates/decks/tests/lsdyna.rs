@@ -826,7 +826,7 @@ fn what_lsdyna_cannot_take_is_named() {
         let p = BeamProfile::Rectangle { width: 20.0, height: 20.0 }.properties(0.0);
         let shear = [1.2, 0.0, 0.1];
         let shear_z = shear.map(|c| c * (1.0 + apart));
-        let profile = BeamProfile::Outline { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: shear, shear_z };
+        let profile = BeamProfile::Outline { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: shear, shear_z, asymmetry: None };
         let loops = vec![vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]]];
         let outline = SectionOutline { loops, size: 4.0, shear_centre: [0.0; 2] };
         let section = Section {

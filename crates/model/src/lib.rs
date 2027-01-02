@@ -123,7 +123,9 @@ pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRi
 pub use outline::SectionOutline;
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
-pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
+pub use sections::{
+    ASYMMETRIC, Asymmetry, BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, OutlineAsymmetry, Section, SectionKind,
+};
 pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
 pub use sets::Set;
 pub use shell_side::ShellSide;

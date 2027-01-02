@@ -762,6 +762,14 @@ impl Mesh {
                                     "element {label} in section `{name}`: in a 2D model a beam's orientation vector is along Z (the profile's width out of the plane, its height in it)"
                                 )));
                             }
+                            // What moves or twists the beam out of the plane has no unknowns here: along local y, which is Z.
+                            if planar.is_some()
+                                && beam_sec.properties.asymmetry.is_some_and(|a| a.iyz != 0.0 || a.shear_yz != 0.0 || a.shear_centre[0] != 0.0)
+                            {
+                                return Err(Error::NotSupported(format!(
+                                    "section `{name}` in a 2D model: a beam section that is not symmetric about the plane bends and twists out of it"
+                                )));
+                            }
                             Section::Beam { section: beam_sec, orientation: orient }
                         }
                         other => other,
