@@ -1,0 +1,31 @@
+{
+ "title": "Partly filled guide",
+ "kind": "theory",
+ "source": "The lowest mode of a rectangular guide with a dielectric slab on its broad wall, LSM to the interface: kz₁ tan(kz₁d)/ε₁ = −kz₂ tan(kz₂(b − d))/ε₂ with kx = π/a; R. F. Harrington, Time-Harmonic Electromagnetic Fields, McGraw-Hill 1961, §4-6",
+ "quantities": [
+  {
+   "id": "effective_permittivity",
+   "quantity": "the port mode's effective permittivity (β/k₀)² at 10 GHz",
+   "measure": {"command": "results.port_modes", "params": {"step": "Sweep"}, "pointer": "/points/0/effective_permittivity/0"},
+   "value": 1.452222157452,
+   "tolerance": {"absolute": 0.001},
+   "reason": "mesh: order-2 elements on the port's triangles, 6.9e-3 off on half as many cells, 4.8e-4 on these and 3.1e-5 on twice as many (README); twice this mesh's error, rounded up"
+  },
+  {
+   "id": "s21",
+   "quantity": "S21 at 10 GHz (dB)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/db/1/0"},
+   "value": 0,
+   "tolerance": {"absolute": 4e-7},
+   "reason": "mesh: the port's mode meets order-2 edge elements that do not carry it exactly and a little comes back, 3.4e-5 dB lost on half as many cells, 1.6e-7 on these and 6.7e-10 on twice as many (README); twice this mesh's error, rounded up"
+  },
+  {
+   "id": "phase21",
+   "quantity": "phase of S21 at 10 GHz (degrees)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/phase/1/0"},
+   "value": 70.5801441436,
+   "tolerance": {"absolute": 0.14},
+   "reason": "mesh: order-2 edge elements, 1.06 degrees off on half as many cells, 0.065 on these and 0.0041 on twice as many (README); twice this mesh's error, rounded up"
+  }
+ ]
+}
