@@ -49,7 +49,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const LINE_GENERATE: CommandSpec = CommandSpec {
     id: "mesh.line.generate",
     label: "Line Mesh",
-    params: r#"{"sketch": "Frame" (a sketch of the open design, by name, or `F<id>` as geometry.features names it), "curves"?: ["l1", "a2", …] (the sketch's curve ids; default every drawn curve: construction geometry is never meshed); or "body": "Body1" with "edges": ["F2:top|F3:side", …] (B-rep edges by persistent name, geometry.bodies; an edge with no single B-rep edge behind it, as after a face merge, is refused); or "frame": "Frame Member 1" (a SolidCraft Frame Member feature, by `F<id>`, or by name when no other frame has it) with "members"?: ["Rail", …] (its member bodies; default all) and "material"?: "Steel" (default: the material of the sections an earlier run gave), "kind"?: "beam2" (default) | "beam3" | "rod2" | "rod3", "size"?: 50 (element length; default the global size, mesh.size.global, else 1/25 of the curves' bounding-box diagonal), "divisions"?: 4 (elements per curve, or per piece of a curve between joints, in place of `size`: not both), "max_elements"?: 1000000 (1..=50000000)} — meshes the curves of a SolidCraft sketch, drawn on its plane or in 3D, or edges of a body (stiffeners on a shell, a frame's wire edges), into line elements: nodes on the exact curve, evenly spaced by arc length (a quadratic element's middle node at the middle of its span, on the curve); a closed curve takes at least three elements across the pieces its joints divide it into. Curves whose ends meet share the node there; an end on another curve's interior (a T-junction) splits that curve so both share the node. Curves that cross with no shared point (a member kept from before too) are not joined and are listed in `crossings`, each confirmed on the curves themselves (give the sketch a point there). The elements are tagged with their curve as an edge of a body named after the sketch ({"body": "Frame", "edge": "l3"}) and end nodes with a vertex (`l3.start`, `l3.end`, after the first curve end there in the sketch's order, or the vertex a replaced node there stood for), so sets on the curves carry sections, loads and boundary conditions and follow a re-mesh. A body's edges are tagged on the body itself ({"body": "Body1", "edge": …}), their end nodes on its vertices (a node of the body's mesh there is given the vertex too); where the body's shell or solid mesh already divides an edge (element edges tagged with it, or else element edges whose ends lie on it and that it follows within the meshers' default chordal tolerance, 1e-3 of the body's size: a straight element edge across a curved edge is a chord, not a cover, so an untagged mesh made with a coarser chordal tolerance shares only its corner nodes there), the members take its nodes there, one member per element edge (a quadratic member its middle node too), so they share nodes with the mesh, and any stretch of the edge no element edge covers is divided by `size` or `divisions` (`conformed` counts the edges covered end to end; a closed edge covered end to end with no mesh node at its CAD seam starts at a node of the mesh instead, so the element edge across the seam is one member too, with no node at the seam); any other node that falls on a node of the body's mesh uses it. A frame's members are tagged each on its own body ({"body": "Rail", "edge": "l2"}) and join every member of the frame, meshed now or before. With beams and a material, each member whose profile is exactly a beam profile (a bar with square corners → rectangle, a round bar → circle, a round tube → pipe, a rectangular tube with square corners → box, an I beam with no root radius → i) gets a set named after its body (its line's elements; spaces and other characters a model name cannot hold become `_`, so `Round Tube 60x4.1` gives `Round_Tube_60x4_1`) and a beam section of that name, oriented as its body shows it (the profile's width along its x, read off the body SolidCraft built, so its rotations, groups and corner axes are kept); a set or section of that name the command did not make is refused. Rounded corners, angles, channels, sketch profiles, a body off its line or cut along it, and a profile that turns along a curved member, and two members whose bodies give the same set name, get no section, each with why (`members[].unsectioned`); a run with rods, or one that cannot section a member, removes the section an earlier run gave it. Meshing curves again replaces their elements (a whole sketch with no drawn curve left removes the members it had, `removed`); the sketch's other curves keep theirs, and an end on one of their nodes uses it (an end on one of them between its nodes is listed in `unjoined`: mesh that curve too to join it). Two sketches of one name are refused: their members would share tags. Replies `sketch` (null for edges and frames), `body` (null for a frame), `frame`, `members` ([{body, curve, profile, section (millimetres, null without one), sectioned (its section's name, or null), unsectioned (why it has none: its profile, rods, or no material), orientation}], at most 100 listed), `sections` (made or replaced), `sections_removed`, `unsectioned` (members without a section, all of them), `conformed`, `kind`, `size`, `elements`, `nodes`, `curves` (meshed), `joints` (shared ends), `splits` (T-junctions), the `shortest` and `longest` element, `approximate` (curves SolidCraft knows only as samples, which the nodes follow), `skipped` (the sketch's curves, or the frame's members, not meshed, with why: a curve no longer than the distance ends are joined within, 1e-8 of the curves' extent, is skipped, so its ends are not one node), `crossings` ({count, listed: [{curves, at}]}, at most 100 listed), `unjoined` ({count, listed: [{curve, at}]}) and `checked` (false when the joint or crossing search hit its work cap and was cut short). One undo step"#,
+    params: r#"{"sketch": "Frame" (a sketch of the open design, by name, or `F<id>` as geometry.features names it), "curves"?: ["l1", "a2", …] (the sketch's curve ids; default every drawn curve: construction geometry is never meshed); or "body": "Body1" with "edges": ["F2:top|F3:side", …] (B-rep edges by persistent name, geometry.bodies; an edge with no single B-rep edge behind it, as after a face merge, is refused); or "frame": "Frame Member 1" (a SolidCraft Frame Member feature, by `F<id>`, or by name when no other frame has it) with "members"?: ["Rail", …] (its member bodies; default all) and "material"?: "Steel" (default: the material of the sections an earlier run gave), "kind"?: "beam2" (default) | "beam3" | "rod2" | "rod3", "size"?: 50 (element length; default the global size, mesh.size.global, else 1/25 of the curves' bounding-box diagonal), "divisions"?: 4 (elements per curve, or per piece of a curve between joints, in place of `size`: not both), "max_elements"?: 1000000 (1..=50000000)} — meshes the curves of a SolidCraft sketch, drawn on its plane or in 3D, or edges of a body (stiffeners on a shell, a frame's wire edges), into line elements: nodes on the exact curve, evenly spaced by arc length (a quadratic element's middle node at the middle of its span, on the curve); a closed curve takes at least three elements across the pieces its joints divide it into. Curves whose ends meet share the node there; an end on another curve's interior (a T-junction) splits that curve so both share the node. Curves that cross with no shared point (a member kept from before too) are not joined and are listed in `crossings`, each confirmed on the curves themselves (give the sketch a point there). The elements are tagged with their curve as an edge of a body named after the sketch ({"body": "Frame", "edge": "l3"}) and end nodes with a vertex (`l3.start`, `l3.end`, after the first curve end there in the sketch's order, or the vertex a replaced node there stood for), so sets on the curves carry sections, loads and boundary conditions and follow a re-mesh. A body's edges are tagged on the body itself ({"body": "Body1", "edge": …}), their end nodes on its vertices (a node of the body's mesh there is given the vertex too); where the body's shell or solid mesh already divides an edge (element edges tagged with it, or else element edges whose ends lie on it and that it follows within the meshers' default chordal tolerance, 1e-3 of the body's size: a straight element edge across a curved edge is a chord, not a cover, so an untagged mesh made with a coarser chordal tolerance shares only its corner nodes there), the members take its nodes there, one member per element edge (a quadratic member its middle node too), so they share nodes with the mesh, and any stretch of the edge no element edge covers is divided by `size` or `divisions` (`conformed` counts the edges covered end to end; a closed edge covered end to end with no mesh node at its CAD seam starts at a node of the mesh instead, so the element edge across the seam is one member too, with no node at the seam); any other node that falls on a node of the body's mesh uses it. A frame's members are tagged each on its own body ({"body": "Rail", "edge": "l2"}) and join every member of the frame, meshed now or before. With beams and a material, each member whose profile is exactly a beam profile (a bar with square corners → rectangle, a round bar → circle, a round tube → pipe, a rectangular tube with square corners → box, an I beam with no root radius → i) gets a set named after its body (its line's elements; spaces and other characters a model name cannot hold become `_`, so `Round Tube 60x4.1` gives `Round_Tube_60x4_1`) and a beam section of that name, oriented as its body shows it (the profile's width along its x, read off the body SolidCraft built, so its rotations, groups and corner axes are kept); a set or section of that name the command did not make is refused. Rounded corners, angles, channels, sketch profiles, a body off its line or cut along it, and a profile that turns along a curved member, and two members whose bodies give the same set name, get no section, each with why (`members[].unsectioned`); a run with rods, or one that cannot section a member, removes the section an earlier run gave it. Meshing curves again replaces their elements (a whole sketch with no drawn curve left removes the members it had, `removed`); the sketch's other curves keep theirs, and an end on one of their nodes uses it (an end on one of them between its nodes is listed in `unjoined`: mesh that curve too to join it). Two sketches of one name are refused: their members would share tags. Replies `sketch` (null for edges and frames), `body` (null for a frame), `frame`, `members` ([{body, curve, profile, section (millimetres, null without one), sectioned (its section's name, or null), unsectioned (why it has none: its profile, rods, or no material), orientation}], at most 100 listed), `sections` (made or replaced), `sections_removed`, `unsectioned` (members without a section, all of them), `conformed`, `kind`, `size`, `elements`, `nodes`, `curves` (meshed), `joints` (shared ends), `splits` (T-junctions), the `shortest` and `longest` element, `approximate` (curves SolidCraft knows only as samples, which the nodes follow), `skipped` (the sketch's curves, or the frame's members, not meshed, with why: a curve no longer than the distance ends are joined within, 1e-8 of the curves' extent, is skipped, so its ends are not one node), `crossings` ({count, listed: [{curves, at}]}, at most 100 listed), `unjoined` ({count, listed: [{curve, at}]}), `checked` (false when the joint or crossing search hit its work cap and was cut short) and `warnings` (curves whose two-node elements each span more than 15° of them: too coarse to follow the curve). One undo step"#,
     form: Some(super::forms::LINE_GENERATE),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -75,10 +75,15 @@ const MAX_CROSSING_PAIRS: usize = 64;
 const MAX_HALVINGS: usize = 64;
 /// Most crossings listed in the reply.
 const MAX_LISTED: usize = 100;
+/// Most curves a warning names.
+const MAX_NAMED: usize = 5;
 /// A joint this close to a body's vertex, relative to the curves' extent, takes the vertex's name,
 /// and a node of the body's mesh this close to an edge lies on it (the vertices are found on a
 /// tessellation and the mesh's nodes placed by its mesher, so neither is exact).
 const VERTEX: f64 = 1e-6; // unit-factors: relative to the curves' extent
+/// A two-node element that stands for more of a curve than this turn (radians) is called coarse in the reply: the turn to
+/// which elements with no curve behind them are still taken for one, with a margin for round-off.
+const COARSE: f64 = fieldcraft_model::beam_joints::MOST_TURN + 1e-6; // unit-factors: radians of round-off
 /// The default size: about 25 elements across the curves.
 const DEFAULT_RELATIVE_SIZE: f64 = super::sizes::DEFAULT_RELATIVE_SIZE;
 
@@ -112,6 +117,36 @@ fn stray(length: f64, a: [f64; 3], b: [f64; 3]) -> f64 {
     let c = dist(a, b);
     let l = length.max(c);
     0.5 * libm::sqrt((l - c) * (l + c))
+}
+
+/// How far a piece of a curve `ratio` times as long as its chord turns, as the arc of that length and chord does: half
+/// its turn is the x with x / sin x = `ratio`. The length tells of a piece that turns both ways too, as an S whose middle
+/// lies on its chord.
+fn turn(ratio: f64) -> f64 {
+    let (mut low, mut high) = (0.0, std::f64::consts::PI);
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let x = 0.5 * (low + high);
+        if x < ratio * libm::sin(x) { low = x } else { high = x }
+    }
+    2.0 * low
+}
+
+/// The warning for the curves (id, the most an element of it turns in radians) whose elements are too long to follow them.
+fn coarse_warning(coarse: &[(String, f64)]) -> Option<String> {
+    let most = coarse.iter().map(|(_, t)| *t).fold(0.0, f64::max);
+    let degrees = |t: f64| fieldcraft_model::units::radians_to_degrees(t);
+    let named: Vec<String> = coarse.iter().take(MAX_NAMED).map(|(id, _)| format!("`{id}`")).collect();
+    let more = coarse.len().saturating_sub(named.len());
+    let others = if more > 0 { format!(" and {more} more") } else { String::new() };
+    (!named.is_empty()).then(|| {
+        format!(
+            "{}{others}: an element spans up to {:.0}° of the curve. Straight elements over {:.0}° cut inside it by 1% of its radius or more: \
+             use a smaller size",
+            named.join(", "),
+            degrees(most),
+            degrees(COARSE)
+        )
+    })
 }
 
 /// The element kind a `kind` names.
@@ -901,6 +936,7 @@ fn retire_all(s: &mut Session, source: &Source, kind: ElementKind) -> Result<Val
         "crossings": {"count": 0, "listed": []},
         "unjoined": {"count": 0, "listed": []},
         "checked": true,
+        "warnings": [],
     }))
 }
 
@@ -1698,9 +1734,13 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
 
     let mut elements: Vec<u32> = Vec::new();
     let mut chords: Vec<Chord> = Vec::new();
+    // The curves whose straight elements are too long to follow them.
+    let mut coarse: Vec<(String, f64)> = Vec::new();
     let (mut shortest, mut longest) = (f64::INFINITY, 0.0f64);
     for (ci, (c, pieces)) in curves.iter().zip(&spans).enumerate() {
         let tag = s.model.geometry_tag(&edge(ci, &c.id)?)?;
+        // The most a piece's length is of its chord.
+        let mut longest_way = 1.0f64;
         for &(s0, s1, j0, j1, n) in pieces {
             // A run as a background job stops when it is cancelled.
             fieldcraft_model::progress::check()?;
@@ -1766,7 +1806,12 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
                 let Some(&middle) = points.get(2 * k + 1) else { continue };
                 let span = [halves.get(2 * k).copied().unwrap_or(s0), halves.get(2 * k + 2).copied().unwrap_or(s1)];
                 chords.push(Chord { a, b, curve: ci, nodes: [la, lb], span, middle, off: stray(span[1] - span[0], a, b), kept: false });
+                longest_way = longest_way.max((span[1] - span[0]) / dist(a, b));
             }
+        }
+        let widest = turn(longest_way);
+        if !quadratic && widest > COARSE {
+            coarse.push((c.id.clone(), widest));
         }
     }
 
@@ -1898,6 +1943,7 @@ fn line_generate(s: &mut Session, p: &Value) -> Result<Value> {
         "crossings": {"count": crossing_count, "listed": crossings},
         "unjoined": {"count": unjoined_count, "listed": unjoined},
         "checked": checked,
+        "warnings": coarse_warning(&coarse).into_iter().collect::<Vec<_>>(),
         "replaced": old.len(),
     }))
 }
@@ -2007,6 +2053,45 @@ mod tests {
         // No node was left behind, and the beam still meets both corners and the brace.
         let used: std::collections::BTreeSet<u32> = s.model.elements().values().flat_map(|e| e.nodes.clone()).collect();
         assert_eq!(used.len(), s.model.nodes().len());
+    }
+
+    /// A semicircle in straight elements of more than 15° is called coarse, by its name; finer, straight or quadratic is not.
+    #[test]
+    fn a_coarse_curve_is_said() {
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "Arch"}},
+            {"command": "sketch.arc.three_point", "params": {"start": [-1000, 0], "through": [0, 1000], "end": [1000, 0]}},
+            {"command": "sketch.line", "params": {"points": [[1000, 0], [1000, -1000]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        for (divisions, kind, degrees) in [(1, "beam2", "180°"), (4, "beam2", "45°"), (12, "beam2", ""), (4, "beam3", "")] {
+            let r = mesh(&mut s, json!({"sketch": "Arch", "divisions": divisions, "kind": kind}));
+            let said = r["warnings"].as_array().unwrap();
+            assert_eq!(said.len(), usize::from(!degrees.is_empty()), "{r}");
+            if let Some(w) = said.first().and_then(serde_json::Value::as_str) {
+                assert!(w.starts_with("`a") && w.contains(&format!("up to {degrees}")), "{w}");
+            }
+        }
+    }
+
+    /// A curve that turns one way and back is as coarse as one that only turns, though its middle lies on the chord.
+    #[test]
+    fn a_coarse_s_is_said() {
+        for degrees in [0.0f64, 1.0, 15.0, 90.0, 180.0, 300.0] {
+            let half = 0.5 * degrees.to_radians();
+            let ratio = if half > 0.0 { half / half.sin() } else { 1.0 };
+            assert!((super::turn(ratio) - 2.0 * half).abs() < 1e-6, "{degrees}");
+        }
+        assert_eq!(super::turn(f64::NAN), 0.0);
+        let (_dir, mut s) = design(json!([
+            {"command": "sketch.create", "params": {"plane": "XY", "name": "S"}},
+            {"command": "sketch.spline.control_point", "params": {"points": [[0, 0], [1000, 1000], [2000, -1000], [3000, 0]]}},
+            {"command": "sketch.finish", "params": {}},
+        ]));
+        for (divisions, said) in [(1, 1), (40, 0)] {
+            let r = mesh(&mut s, json!({"sketch": "S", "divisions": divisions}));
+            assert_eq!(r["warnings"].as_array().unwrap().len(), said, "{r}");
+        }
     }
 
     #[test]

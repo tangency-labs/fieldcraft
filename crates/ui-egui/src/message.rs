@@ -269,7 +269,7 @@ fn line_mesh(v: &Value) -> Option<String> {
 }
 
 /// A model change whose reply needs the user's attention, so the desktop shows it whole: Line
-/// Mesh's crossings, unjoined ends, skipped curves and searches cut short, with every listed place
+/// Mesh's crossings, unjoined ends, skipped and coarse curves and searches cut short, with every listed place
 /// and reason, and a beam frame's members left without a section, each with why (a rod frame's
 /// members take none by design).
 pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
@@ -279,6 +279,7 @@ pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
         && (some(&v["crossings"]["count"])
             || some(&v["unjoined"]["count"])
             || v["checked"] == Value::Bool(false)
+            || !other_warnings(v).is_empty()
             || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
             || (beams && v["frame"].is_string() && some(&v["unsectioned"])))
 }
@@ -528,6 +529,10 @@ mod tests {
             "crossings": {"count": 0, "listed": []}, "unjoined": {"count": 0, "listed": []}, "checked": true});
         assert_eq!(line("mesh.line.generate", skipped.clone()), "4 beam2 elements on 1 curve; 1 curve skipped");
         assert!(keeps_report("mesh.line.generate", &skipped));
+        // So does a curve whose elements are too long for it.
+        let mut coarse = frame.clone();
+        coarse["warnings"] = json!(["`a1`: an element spans up to 45° of the curve"]);
+        assert!(keeps_report("mesh.line.generate", &coarse) && !keeps_report("mesh.line.generate", &frame));
         // More crossings than the reply lists.
         let listed: Vec<serde_json::Value> = (0..100).map(|_| json!({"curves": ["l1", "l2"], "at": [0.0, 0.0, 0.0]})).collect();
         let many = json!({"elements": 6, "kind": "beam2", "curves": 2, "units": {"length": "mm"},
