@@ -221,6 +221,9 @@ fn frame_text(increments: bool, k: usize, n: usize, at: f64, time_unit: Option<&
 
 /// The legend's text and frame: top left (below the selection bar when they would meet), as wide
 /// as its longest line. All bands fit above navigation; short plots thin their tick labels.
+/// How much higher the underside must be to be called higher: round-off between the two peaks.
+const HIGHER: f64 = 1e-6; // unit-factors: a relative margin, not a conversion
+
 fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, avoid: &[Rect], anchor: LegendAnchor, t: &Tokens) -> Legend {
     let mut lines: Vec<(String, Color32)> = Vec::new();
     let title = title(plot);
@@ -276,6 +279,19 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
     }
     if plot.stale {
         lines.push(("Stale: the model changed since this step was solved".into(), t.warm));
+    }
+    if let (Some([top, bottom]), Some(l)) = (plot.shell_faces, plot.contour.as_ref()) {
+        // The field is the shells' top surface: said, with the underside's von Mises peak, so a
+        // higher underside is not read as the largest stress (#1937).
+        let unit = unit_of(Quantity::Pressure, &plot.units);
+        let scale = top.abs().max(bottom.abs());
+        let text = |v: f64| with_unit(number_in(v, scale), unit.as_deref());
+        let what = if l.field == Field::VonMises { String::new() } else { format!(" (von Mises: top {})", text(top)) };
+        if bottom > top * (1.0 + HIGHER) {
+            lines.push((format!("Shells: top surface shown; the underside reaches {} von Mises{what}", text(bottom)), t.warm));
+        } else {
+            lines.push((format!("Shells: top surface shown (underside up to {} von Mises){what}", text(bottom)), t.text_dim));
+        }
     }
     let k = solidcraft_theme::Tokens::get();
     let font = FontId::proportional(k.font_body);
@@ -453,7 +469,7 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
     let (high, low) = (t.contour[4], t.contour[0]);
     // The Min label keeps off the Max label when the two cells are close on screen.
     for (what, (node, v), color) in [("Max", l.max, high), ("Min", l.min, low)] {
-        let Some(at) = plot.extreme_position(node).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
+        let Some(at) = extreme_drawn(app, plot, node).and_then(|w| crate::viewport::to_screen(app, w)) else { continue };
         if !rect.contains(at) || legend.is_some_and(|l| l.contains(at)) {
             continue;
         }
@@ -462,6 +478,15 @@ fn markers(app: &ModelApp, plot: &Plot, painter: &egui::Painter, rect: Rect, leg
         placed.extend(label_beside(painter, at, text, rect, legend, &placed, t));
     }
     placed
+}
+
+/// Where an extreme's marker goes: at its node, unless the section view takes that node away
+/// (the cut part is not drawn, and a marker there would float in empty space; the legend still
+/// names the node). A lattice-fluid result is drawn whole, section or not
+/// ([`crate::results::scene`]), so its markers stay.
+fn extreme_drawn(app: &ModelApp, plot: &Plot, node: u32) -> Option<fieldcraft_render::Vec3> {
+    let cut = crate::results::section_cuts(plot);
+    plot.extreme_position(node).filter(|w| !cut || app.session.section.is_none_or(|p| p.distance(*w) <= 0.0))
 }
 
 /// `results.contour`'s parameters that change one end of the legend's range (`key` `min` or
@@ -660,8 +685,10 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
                 if kit::checkbox(ui, "Auto", &mut auto).backing_on_hover_text(tip).changed() {
                     run.push(("results.contour", legend_params(plot, key, if auto { json!("auto") } else { json!(value) })));
                 }
-                // The clamp is stored in SI; the legend shows the display units.
-                let mut v = set.map_or(value, |v| l.field.shown(&plot.result, v, &plot.units));
+                // The clamp is stored in SI; the legend shows the display units. Following the
+                // field, the end reads as the legend writes it (4.000, not 4.0001).
+                let scale = l.max.1.abs().max(l.min.1.abs());
+                let mut v = set.map_or_else(|| as_written(value, scale), |v| l.field.shown(&plot.result, v, &plot.units));
                 let speed = (l.max.1 - l.min.1).abs().max(MIN_DRAG_SPAN) * 0.005;
                 if ui.add_enabled_ui(set.is_some(), |ui| column_number_field(ui, &mut v, f64::MIN..=f64::MAX, speed, &unit)).inner.changed() {
                     run.push(("results.contour", legend_params(plot, key, json!(v))));
@@ -698,8 +725,10 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
                 kit::checkbox(ui, "Max/Min", &mut app.ui.result_extremes).backing_on_hover_text("Mark the nodes of the largest and smallest value");
             }
             if loads {
-                kit::checkbox(ui, "Loads & BCs", &mut app.ui.result_symbols)
-                    .backing_on_hover_text("The symbols of the step's boundary conditions and loads");
+                // "Loads" alone, so it fits beside Max/Min in the panel's usual width ("Loads &
+                // BCs" was cut to "Loads & ..."); its hover says it is the supports' symbols too.
+                kit::checkbox(ui, "Loads", &mut app.ui.result_symbols)
+                    .backing_on_hover_text("The symbols of the step's loads and boundary conditions");
             }
         });
     }
@@ -883,6 +912,12 @@ fn views_row(app: &ModelApp, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Val
 
 /// A kit number field as wide as what is left of its row's control column, so the rows' fields
 /// and drop-downs end at one right edge.
+/// `v` rounded as the legend writes it ([`number_in`]): the digits a reader sees, no more.
+fn as_written(v: f64, scale: f64) -> f64 {
+    // The legend groups thousands ("1,235"), which a number does not parse with.
+    number_in(v, scale).replace(',', "").parse().unwrap_or(v)
+}
+
 fn column_number_field(ui: &mut egui::Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64, suffix: &str) -> egui::Response {
     ui.spacing_mut().interact_size.x = ui.available_width();
     kit::number_field(ui, value, range, speed, suffix)
@@ -1076,8 +1111,25 @@ fn probed(app: &ModelApp, plot: &Plot, ui: &mut egui::Ui) -> Option<Value> {
         return None;
     };
     kit::text(ui, &format!("Node {}", p.node), kit::Text::Heading("fc_results_probe"));
+    // Name and value on one line where both fit the panel, else the value under its name, at the
+    // panel's full width. As panel rows (`kit::row`) the long names ("S xy, xz, yz [MPa]") widened
+    // the names' column of the whole panel, which pushed every value, the legend fields
+    // included, past the card's right edge (#2011).
+    // At the size `kit::copy_cell` draws the value in, so a row that fits is not elided.
+    let font = FontId::proportional(solidcraft_theme::Tokens::get().font_label);
+    let dim = ui.visuals().weak_text_color();
     for (what, value) in &p.rows {
-        kit::row(ui, what, |ui| kit::copy_cell(ui, value, &format!("{what}: {value}"), false, "Copy the value"));
+        let wide = crate::elide::width(ui, what, &font) + crate::elide::width(ui, value, &font) + 3.0 * ui.spacing().item_spacing.x;
+        let copy = |ui: &mut egui::Ui| kit::copy_cell(ui, value, &format!("{what}: {value}"), false, "Copy the value");
+        if wide <= ui.available_width() {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(what).color(dim));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| copy(ui));
+            });
+        } else {
+            ui.label(egui::RichText::new(what).color(dim));
+            copy(ui);
+        }
     }
     kit::button(ui, "Export CSV…", kit::Button::Normal).backing_on_hover_text("Write the node's results to a CSV file").clicked().then(|| {
         let mut params = json!({"what": "probe", "step": p.step, "nodes": [p.node]});
@@ -2050,6 +2102,93 @@ mod tests {
         assert!(!probe.intersects(max) && !probe.intersects(min), "{probe:?} over {max:?} or {min:?}");
     }
 
+    /// An extreme the section view cuts away has no marker: the part it is on is not drawn.
+    #[test]
+    fn extremes_cut_away_by_the_section_have_no_marker() {
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"field": "von_mises"})).unwrap();
+        let plot = app.plot().unwrap();
+        let node = plot.contour.as_ref().unwrap().max.0;
+        let at = extreme_drawn(&app, &plot, node).expect("drawn without a section");
+        // A plane just short of the node, taking its side away; then the other side.
+        let normal = fieldcraft_render::Vec3::X;
+        app.session.section = fieldcraft_render::section::Plane::new(at - normal * 1e-6, normal);
+        assert_eq!(extreme_drawn(&app, &plot, node), None);
+        app.session.section = fieldcraft_render::section::Plane::new(at + normal * 1e-6, normal);
+        assert!(extreme_drawn(&app, &plot, node).is_some());
+    }
+
+    /// A shell's stress contour is its top surface: the legend says so, with the underside's
+    /// von Mises peak, in warning colours when the underside is higher (#1937); a solid's says
+    /// nothing of surfaces.
+    #[test]
+    fn a_shell_legend_names_its_surface_and_the_underside_peak() {
+        let shell = |lift: f64| {
+            let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+            let script = json!([
+                {"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}},
+                {"command": "mesh.block", "params": {"body": "P", "kind": "quad4", "corners": [[0, 0, 0], [100, 0, 0], [100, 20, 0], [0, 20, 0]], "divisions": [10, 2], "edges": [{"corners": [4, 1], "name": "root"}, {"corners": [2, 3], "name": "tip"}]}},
+                {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "P"}]}},
+                {"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "P", "edge": "root"}]}},
+                {"command": "model.set.create", "params": {"name": "tip", "geometry": [{"body": "P", "edge": "tip"}]}},
+                {"command": "model.material.create", "params": {"name": "S", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+                {"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "S", "kind": {"type": "shell", "thickness": 2}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "f", "type": "fixed", "target": {"set": "root"}}},
+                {"command": "model.load.create", "params": {"name": "p", "type": "force", "distribution": "total", "target": {"set": "tip"}, "vector": [-2000, 0, lift]}},
+                {"command": "model.step.create", "params": {"name": "s", "procedure": {"type": "static"}, "boundary_conditions": ["f"], "loads": ["p"]}},
+                {"command": "solve.static", "params": {"step": "s"}},
+                {"command": "results.contour", "params": {"step": "s", "field": "von_mises"}}
+            ]);
+            for c in script.as_array().unwrap() {
+                app.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+            }
+            let plot = app.plot().unwrap();
+            let [top, bottom] = plot.shell_faces.expect("shells");
+            let painter = egui::Context::default().debug_painter();
+            let view = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0));
+            let layout = legend_layout(&plot, &painter, view, view, &[], LegendAnchor::default(), &Tokens::dark());
+            let line = layout.lines.iter().find(|(t, _)| t.starts_with("Shells: top surface shown")).cloned().expect("the surface is named");
+            (top, bottom, line)
+        };
+        // Pressed and bent one way, then the other: the underside is the higher once.
+        let (up, down) = (shell(20.0), shell(-20.0));
+        for (top, bottom, (text, color)) in [&up, &down] {
+            assert!((top - bottom).abs() > 1e-3 * top, "{top} {bottom}");
+            assert_eq!(*color == Tokens::dark().warm, bottom > top, "{text} {top} {bottom}");
+            assert_eq!(text.contains("the underside reaches"), bottom > top, "{text}");
+        }
+        assert!((up.1 > up.0) != (down.1 > down.0), "one of the two has the higher underside");
+        let mut hidden = ModelApp::new(fieldcraft_engine::Session::default());
+        for c in [
+            json!({"command": "model.units", "params": {"system": "mm-t-s-N-MPa"}}),
+            json!({"command": "mesh.block", "params": {"body": "P", "kind": "quad4", "corners": [[0, 0, 0], [100, 0, 0], [100, 20, 0], [0, 20, 0]], "divisions": [10, 2], "edges": [{"corners": [4, 1], "name": "root"}, {"corners": [2, 3], "name": "tip"}]}}),
+            json!({"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "P"}]}}),
+            json!({"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "P", "edge": "root"}]}}),
+            json!({"command": "model.set.create", "params": {"name": "tip", "geometry": [{"body": "P", "edge": "tip"}]}}),
+            json!({"command": "model.material.create", "params": {"name": "S", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}}),
+            json!({"command": "model.section.create", "params": {"name": "s", "set": "all", "material": "S", "kind": {"type": "shell", "thickness": 2}}}),
+            json!({"command": "model.boundary_condition.create", "params": {"name": "f", "type": "fixed", "target": {"set": "root"}}}),
+            json!({"command": "model.load.create", "params": {"name": "p", "type": "force", "distribution": "total", "target": {"set": "tip"}, "vector": [0, 0, 20]}}),
+            json!({"command": "model.step.create", "params": {"name": "s", "procedure": {"type": "static"}, "boundary_conditions": ["f"], "loads": ["p"]}}),
+            json!({"command": "solve.static", "params": {"step": "s"}}),
+            json!({"command": "results.contour", "params": {"step": "s", "field": "von_mises"}}),
+        ] {
+            hidden.run(c["command"].as_str().unwrap(), c["params"].clone()).unwrap();
+        }
+        // Over the shells drawn only: none drawn (the body hidden), no surfaces to name.
+        let result = hidden.session.result("s").expect("solved");
+        assert_eq!(fieldcraft_engine::results::shell_surface_peaks_of(result, |_| false), None);
+        assert_eq!(fieldcraft_engine::results::shell_surface_peaks_of(result, |_| true), fieldcraft_engine::results::shell_surface_peaks(result));
+        // A solid's legend says nothing of surfaces.
+        let mut solid = ModelApp::new(fieldcraft_engine::Session::default());
+        solid.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        solid.run("solve.run", json!({})).unwrap();
+        solid.run("results.contour", json!({"field": "von_mises"})).unwrap();
+        assert_eq!(solid.plot().unwrap().shell_faces, None);
+    }
+
     /// A3-14: the Results rows share one control column: the drop-downs and the number fields
     /// end at the same right edge, and the deformed shape has its own labelled toggle.
     #[test]
@@ -2076,7 +2215,48 @@ mod tests {
         assert!(right("Deformed").is_some(), "the deformed shape has its own toggle");
     }
 
-    /// The Loads & BCs switch shows only while the model has loads or boundary conditions to mark:
+    /// Following the field, the legend's ends read in the Results rows as the legend writes them:
+    /// a crane beam's 4.000 mm read 4.0001 there.
+    #[test]
+    fn auto_legend_ends_read_as_the_legend_writes_them() {
+        assert_eq!(as_written(4.000_12, 4.000_12), 4.0);
+        assert_eq!(as_written(13.132_9, 13.132_9), 13.13);
+        // Grouped thousands, either sign.
+        assert_eq!(as_written(1234.567, 1234.567), 1235.0);
+        assert_eq!(as_written(-1234.567, 1234.567), -1235.0);
+        assert_eq!(as_written(-0.002_345_6, 0.002_345_6), -0.002_346);
+        // Round-off beside the largest value reads as 0, as on the legend.
+        assert_eq!(as_written(3e-16, 594.5), 0.0);
+        assert!(as_written(f64::NAN, 1.0).is_nan());
+
+        let mut app = ModelApp::new(fieldcraft_engine::Session::default());
+        app.run("file.sample", json!({"name": "cantilever"})).unwrap();
+        app.run("solve.run", json!({})).unwrap();
+        app.run("results.contour", json!({"field": "von_mises"})).unwrap();
+        let plot = app.plot().unwrap();
+        let l = plot.contour.as_ref().unwrap();
+        let scale = l.max.1.abs().max(l.min.1.abs());
+        let written = number_in(l.bands.max, scale);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true);
+        let t = Tokens::get(true);
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.allocate_ui(vec2(320.0, 2000.0), |ui| controls(&mut app, &plot, ui, &t));
+            });
+            out.textures_delta.clear();
+            seen = crate::components::test_support::texts(&out.shapes.into_iter().map(|c| c.shape).collect::<Vec<_>>());
+        }
+        let numbers: Vec<f64> = seen.iter().filter_map(|t| t.split_whitespace().next()?.replace(',', "").parse().ok()).collect();
+        let shown: f64 = written.replace(',', "").parse().unwrap();
+        assert!(numbers.contains(&shown), "Legend max reads {written}: {seen:?}");
+        if shown != l.bands.max {
+            assert!(!numbers.contains(&l.bands.max), "no unrounded {}: {seen:?}", l.bands.max);
+        }
+    }
+
+    /// The Loads switch shows only while the model has loads or boundary conditions to mark:
     /// a free-free modal solve has none.
     #[test]
     fn the_loads_switch_needs_loads() {
@@ -2098,7 +2278,7 @@ mod tests {
         let mut loaded = ModelApp::new(fieldcraft_engine::Session::default());
         loaded.run("file.sample", json!({"name": "cantilever"})).unwrap();
         loaded.run("solve.run", json!({})).unwrap();
-        assert!(texts(&mut loaded).iter().any(|t| t == "Loads & BCs"), "a model with loads offers the switch");
+        assert!(texts(&mut loaded).iter().any(|t| t == "Loads"), "a model with loads offers the switch");
         let mut free = ModelApp::new(fieldcraft_engine::Session::default());
         free.run("file.sample", json!({"name": "cantilever"})).unwrap();
         for (command, name) in [
@@ -2112,7 +2292,7 @@ mod tests {
         free.run("model.step.create", json!({"name": "Free", "procedure": {"type": "frequency", "modes": 6}})).unwrap();
         free.run("solve.frequency", json!({})).unwrap();
         assert_eq!(crate::browser::group_len(&free.session.model, "loads"), 0);
-        assert!(!texts(&mut free).iter().any(|t| t == "Loads & BCs"), "nothing to mark, no switch");
+        assert!(!texts(&mut free).iter().any(|t| t == "Loads"), "nothing to mark, no switch");
     }
 
     /// The Results rows fill the body the card gives them, on both sides: the card's body margin
