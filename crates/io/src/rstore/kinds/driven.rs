@@ -1,36 +1,57 @@
 //! The `driven` kind: a driven electromagnetic step's port modes and, per frequency, its S-matrix, propagation
-//! constants, absorbed shares and far field. It holds no nodal field.
+//! constants, absorbed shares and source- or port-driven far fields. It holds no nodal field.
 //!
 //! The table `ports` holds one row per port: its number, mode name, sides (broad, narrow; a lumped port's width across
 //! the gap, then the gap's length, whichever is longer) and cutoffs (its own, the next mode's), and with a lumped port
 //! among them its reference resistance (Ω), absent for a mode. The table `points` holds one row per frequency: the frequency,
 //! the S-matrix as ragged (re, im) records row by row (`ports²` of them), β per port as (re, im), the absorbed share per
-//! port, the far field's flag and power, and its pattern as ragged records (θ, φ, E_θ re, im, E_φ re, im, directivity, cross-section). An absent absorbed share, directivity,
-//! cross-section, power or resistance is NaN, as are a lumped port's cutoffs and β: the check holds every present one
-//! finite, so NaN stands for absent alone.
+//! port, the source far field's flag and power, and its pattern as ragged records. Schema 3 adds
+//! one far field and pattern per port and frequency, including the IEEE gain and realized gain.
+//! Schema 4 has a port of several modes: a row of `ports`, and so of S and of each array per port, for each
+//! mode, a port's rows together and in the order of its mode numbers, which are not stored; its head says
+//! whether there are port far fields.
+//! An absent absorbed share, directivity, cross-section, gain, power or resistance is NaN, as are
+//! a lumped port's cutoffs and β: the check holds every present one finite, so NaN stands for
+//! absent alone.
+
+use std::collections::BTreeSet;
 
 use fieldcraft_solver::analysis::Stats;
-use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortMode};
+use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortFarField, PortMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::common::{ascending, check_count, head_value, next_of, ragged, ragged_offsets, read_head, records, scalars};
+use super::common::{check_count, head_value, next_of, ragged, ragged_offsets, read_head, records, scalars};
 use crate::rstore::{Encoding, StepReader, StepWriter};
 use crate::store::{ReadStore, WriteStore};
 use crate::{Error, Result};
 
 pub const KIND: &str = "driven";
-/// Schema 2 has lumped ports.
-pub const SCHEMA: u32 = 2;
+/// The newest schema.
+pub const SCHEMA: u32 = MODES_SCHEMA;
+/// Schema 4 has ports of several modes.
+pub const MODES_SCHEMA: u32 = 4;
+/// Schema 3 has port-driven far fields and gains.
+pub const PORT_FAR_FIELD_SCHEMA: u32 = 3;
+pub const LUMPED_SCHEMA: u32 = 2;
 
-/// The schema `r` is written with: 1 without a lumped port, which every version reads, so only a result an older
-/// version would misread is newer than it.
+/// A driven result's schema: schema 1 has waveguide ports, schema 2 adds lumped ports, schema
+/// 3 port-driven far fields and schema 4 ports of several modes.
 pub fn schema(r: &DrivenResult) -> u32 {
-    if r.ports.iter().any(|p| p.resistance.is_some()) { SCHEMA } else { 1 }
+    if r.mode_numbers().is_some() {
+        MODES_SCHEMA
+    } else if r.points.iter().any(|p| p.port_far_fields.is_some()) {
+        PORT_FAR_FIELD_SCHEMA
+    } else if r.ports.iter().any(|p| p.resistance.is_some()) {
+        LUMPED_SCHEMA
+    } else {
+        1
+    }
 }
 
 /// The values of one pattern record.
 const PATTERN: usize = 8;
+const PORT_PATTERN: usize = 10;
 
 /// The head: the step's name, the order of the edge elements, and the stats.
 #[derive(Serialize, Deserialize, Default)]
@@ -39,6 +60,9 @@ struct Head {
     step: String,
     order: u8,
     stats: Stats,
+    /// Whether a result of schema 4 or later has port far fields; schema 3 always has them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    port_far_fields: bool,
 }
 
 /// Checks the result, then writes it.
@@ -61,14 +85,16 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         write_points(store, w, &r.points)?;
     }
     w.strings(store, "warnings", &r.warnings)?;
-    let head = Head { step: r.step.clone(), order: r.order, stats: r.stats.clone() };
+    let port_far_fields = schema(r) >= MODES_SCHEMA && r.points.iter().any(|p| p.port_far_fields.is_some());
+    let head = Head { step: r.step.clone(), order: r.order, stats: r.stats.clone(), port_far_fields };
     Ok((head_value(&head, "the driven head")?, Vec::new()))
 }
 
-pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<DrivenResult> {
+pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, schema: u32) -> Result<DrivenResult> {
     let head: Head = read_head(r, "the driven head")?;
     let ports = read_ports(r)?;
-    let points = read_points(r)?;
+    let port_far_fields = schema == PORT_FAR_FIELD_SCHEMA || head.port_far_fields;
+    let points = read_points(r, port_far_fields, &ports)?;
     Ok(DrivenResult { step: head.step, ports, points, order: head.order, stats: head.stats, warnings: r.strings("warnings")? })
 }
 
@@ -135,10 +161,25 @@ fn write_points<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, point
     w.column_f64(store, "points", "far_field_power", 1, &power)?;
     let pattern_at = ragged_offsets(points.iter().map(|p| p.far_field.as_ref().map_or(0, |f| f.pattern.len())))?;
     let pattern: Vec<f64> = points.iter().flat_map(|p| p.far_field.iter().flat_map(|f| &f.pattern)).flat_map(pattern_values).collect();
-    w.ragged_f64(store, "tables/points/pattern", PATTERN, &pattern_at, &pattern)
+    w.ragged_f64(store, "tables/points/pattern", PATTERN, &pattern_at, &pattern)?;
+
+    if points.iter().any(|p| p.port_far_fields.is_some()) {
+        if points.iter().any(|p| p.port_far_fields.is_none()) {
+            return Err(Error::Invalid("port far fields are missing at a frequency".into()));
+        }
+        let port_fields: Vec<_> = points.iter().flat_map(|p| p.port_far_fields.iter().flatten()).collect();
+        let present: Vec<bool> = port_fields.iter().map(|p| p.far_field.is_some()).collect();
+        w.column_bool(store, "port_points", "far_field_present", &present)?;
+        let power: Vec<f64> = port_fields.iter().map(|p| p.far_field.as_ref().map_or(f64::NAN, |f| f.power)).collect();
+        w.column_f64(store, "port_points", "far_field_power", 1, &power)?;
+        let pattern_at = ragged_offsets(port_fields.iter().map(|p| p.far_field.as_ref().map_or(0, |f| f.pattern.len())))?;
+        let pattern: Vec<f64> = port_fields.iter().flat_map(|p| p.far_field.iter().flat_map(|f| &f.pattern)).flat_map(port_pattern_values).collect();
+        w.ragged_f64(store, "tables/port_points/pattern", PORT_PATTERN, &pattern_at, &pattern)?;
+    }
+    Ok(())
 }
 
-fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<DrivenPoint>> {
+fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, has_port_far_fields: bool, ports: &[PortMode]) -> Result<Vec<DrivenPoint>> {
     let frequency = r.column_f64("points", "frequency", 1)?;
     let count = frequency.len();
     let s = ragged::<_, 2>(r, "tables/points/s", count)?;
@@ -149,12 +190,52 @@ fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<Drive
     let power = r.column_f64("points", "far_field_power", 1)?;
     check_count("the far-field powers", power.len(), count, false)?;
     let pattern = ragged::<_, PATTERN>(r, "tables/points/pattern", count)?;
+    let port_far_fields = if has_port_far_fields {
+        let rows = count.checked_mul(ports.len()).ok_or_else(|| Error::Limit("the port far-field count overflows".into()))?;
+        if ports.is_empty() {
+            return Err(Error::Invalid("it has port far fields but no ports".into()));
+        }
+        let present = r.column_bool("port_points", "far_field_present")?;
+        check_count("the port far-field flags", present.len(), rows, false)?;
+        let power = r.column_f64("port_points", "far_field_power", 1)?;
+        check_count("the port far-field powers", power.len(), rows, false)?;
+        let pattern = ragged::<_, PORT_PATTERN>(r, "tables/port_points/pattern", rows)?;
+        let mut present = present.into_iter();
+        let mut power = power.into_iter();
+        let mut pattern = pattern.into_iter();
+        (0..count)
+            .map(|_| {
+                ports
+                    .iter()
+                    .map(|port| {
+                        let (has_field, power, pattern) = (
+                            next_of(&mut present, "port far fields")?,
+                            next_of(&mut power, "port far fields")?,
+                            next_of(&mut pattern, "port far fields")?,
+                        );
+                        let far_field = if has_field {
+                            Some(FarFieldPoint { power, pattern: pattern.into_iter().map(port_pattern_of).collect() })
+                        } else if pattern.is_empty() {
+                            None
+                        } else {
+                            return Err(Error::Invalid("a port without a far field has a pattern".into()));
+                        };
+                        Ok(PortFarField { port: port.port, far_field })
+                    })
+                    .collect::<Result<Vec<_>>>()
+                    .map(Some)
+            })
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![None; count]
+    };
 
     let (mut s, mut beta, mut absorbed) = (s.into_iter(), beta.into_iter(), absorbed.into_iter());
     let (mut present, mut power, mut pattern) = (present.into_iter(), power.into_iter(), pattern.into_iter());
     frequency
         .into_iter()
-        .map(|frequency| {
+        .zip(port_far_fields)
+        .map(|(frequency, port_far_fields)| {
             let s = square(next_of(&mut s, "points")?)?;
             let absorbed = next_of(&mut absorbed, "points")?.into_iter().map(|a| (!a.is_nan()).then_some(a)).collect();
             let (has_far_field, power, pattern) =
@@ -167,7 +248,7 @@ fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<Vec<Drive
                 return Err(Error::Invalid("a frequency without a far field has a pattern".into()));
             };
             let beta = next_of(&mut beta, "points")?.into_iter().map(|b| (!b.iter().all(|x| x.is_nan())).then_some(b)).collect();
-            Ok(DrivenPoint { frequency, s, beta, absorbed, far_field })
+            Ok(DrivenPoint { frequency, s, beta, absorbed, far_field, port_far_fields })
         })
         .collect()
 }
@@ -190,6 +271,11 @@ fn pattern_values(p: &PatternPoint) -> [f64; PATTERN] {
     [p.theta, p.phi, theta_re, theta_im, phi_re, phi_im, p.directivity.unwrap_or(f64::NAN), p.cross_section.unwrap_or(f64::NAN)]
 }
 
+fn port_pattern_values(p: &PatternPoint) -> [f64; PORT_PATTERN] {
+    let [theta, phi, theta_re, theta_im, phi_re, phi_im, directivity, cross_section] = pattern_values(p);
+    [theta, phi, theta_re, theta_im, phi_re, phi_im, directivity, cross_section, p.gain.unwrap_or(f64::NAN), p.realized_gain.unwrap_or(f64::NAN)]
+}
+
 fn pattern_of(v: [f64; PATTERN]) -> PatternPoint {
     let [theta, phi, theta_re, theta_im, phi_re, phi_im, directivity, cross_section] = v;
     PatternPoint {
@@ -199,19 +285,69 @@ fn pattern_of(v: [f64; PATTERN]) -> PatternPoint {
         e_phi: [phi_re, phi_im],
         directivity: (!directivity.is_nan()).then_some(directivity),
         cross_section: (!cross_section.is_nan()).then_some(cross_section),
+        gain: None,
+        realized_gain: None,
     }
 }
 
-/// A driven result is checked for what its readers index: ascending ports with finite sides and cutoffs; per
+fn port_pattern_of(v: [f64; PORT_PATTERN]) -> PatternPoint {
+    let [theta, phi, theta_re, theta_im, phi_re, phi_im, directivity, cross_section, gain, realized_gain] = v;
+    PatternPoint {
+        gain: (!gain.is_nan()).then_some(gain),
+        realized_gain: (!realized_gain.is_nan()).then_some(realized_gain),
+        ..pattern_of([theta, phi, theta_re, theta_im, phi_re, phi_im, directivity, cross_section])
+    }
+}
+
+/// One far field: every value finite, and as many directions as the ones before it.
+fn check_far_field(f: &FarFieldPoint, directions: &mut Option<usize>) -> Result<()> {
+    let bad = |x: &f64| !x.is_finite();
+    let any_bad = |d: &PatternPoint| {
+        [d.theta, d.phi]
+            .into_iter()
+            .chain(d.e_theta)
+            .chain(d.e_phi)
+            .chain(d.directivity)
+            .chain(d.cross_section)
+            .chain(d.gain)
+            .chain(d.realized_gain)
+            .any(|x| bad(&x))
+    };
+    if bad(&f.power) || f.pattern.iter().any(any_bad) {
+        return Err(Error::Invalid("a far field's direction, field, power, directivity or gain is not a finite number".into()));
+    }
+    match directions {
+        Some(k) if *k != f.pattern.len() => return Err(Error::Invalid(format!("a far field has {} directions for {k}", f.pattern.len()))),
+        _ => *directions = Some(f.pattern.len()),
+    }
+    Ok(())
+}
+
+/// A driven result is checked for what its readers index: ascending ports with finite sides and cutoffs, one of several
+/// modes as rows side by side with names of their own; per
 /// frequency (positive, ascending) an S-matrix of ports × ports, a β and an absorbed share per port, and far fields
 /// that all hold the same directions, each value finite.
 pub fn check(d: &DrivenResult) -> Result<()> {
     let n = d.ports.len();
-    if !ascending(&d.ports.iter().map(|m| m.port).collect::<Vec<_>>()) {
+    if !d.ports.is_sorted_by_key(|m| m.port) {
         return Err(Error::Invalid("its ports do not ascend".into()));
+    }
+    let mut names = BTreeSet::new();
+    for (k, m) in d.ports.iter().enumerate() {
+        let beside = k.checked_sub(1).and_then(|k| d.ports.get(k)).is_some_and(|a| a.port == m.port && (a.mode == LUMPED || m.mode == LUMPED));
+        if beside || !names.insert((m.port, m.mode.as_str())) {
+            return Err(Error::Invalid(format!(
+                "port {} has the mode `{}` beside another: a port's modes have names of their own, and a lumped port is one alone",
+                m.port, m.mode
+            )));
+        }
     }
     if d.ports.iter().any(|m| ![Some(m.width), Some(m.height), m.cutoff, m.next_cutoff].iter().flatten().all(|x| x.is_finite())) {
         return Err(Error::Invalid("a port's sides or cutoffs are not finite numbers".into()));
+    }
+    let has_port_far_fields = d.points.iter().any(|p| p.port_far_fields.is_some());
+    if has_port_far_fields && d.points.iter().any(|p| p.port_far_fields.is_none()) {
+        return Err(Error::Invalid("port far fields are missing at a frequency".into()));
     }
     // A lumped port has a resistance and no mode; every other port the reverse.
     for m in &d.ports {
@@ -243,16 +379,31 @@ pub fn check(d: &DrivenResult) -> Result<()> {
         if p.s.iter().flatten().chain(p.beta.iter().flatten()).flatten().any(bad) || p.absorbed.iter().flatten().any(bad) {
             return Err(Error::Invalid(format!("an S-matrix, β or absorbed share at {} Hz is not a finite number", p.frequency)));
         }
+        if p.far_field.is_some() && p.port_far_fields.is_some() {
+            return Err(Error::Invalid(format!("a driven step at {} Hz has both source and port far fields", p.frequency)));
+        }
         if let Some(f) = &p.far_field {
-            let any_bad = |d: &PatternPoint| {
-                [d.theta, d.phi].into_iter().chain(d.e_theta).chain(d.e_phi).chain(d.directivity).chain(d.cross_section).any(|x| bad(&x))
-            };
-            if bad(&f.power) || f.pattern.iter().any(any_bad) {
-                return Err(Error::Invalid("a far field's direction, field, power or directivity is not a finite number".into()));
+            check_far_field(f, &mut directions)?;
+            if f.pattern.iter().any(|d| d.gain.is_some() || d.realized_gain.is_some()) {
+                return Err(Error::Invalid(format!("a far field of sources at {} Hz has a gain, which is a port's", p.frequency)));
             }
-            match directions {
-                Some(k) if k != f.pattern.len() => return Err(Error::Invalid(format!("a far field has {} directions for {k}", f.pattern.len()))),
-                _ => directions = Some(f.pattern.len()),
+        }
+        if let Some(port_far_fields) = &p.port_far_fields {
+            check_count("the port far fields", port_far_fields.len(), n, false)?;
+            if n == 0 {
+                return Err(Error::Invalid("a port far field has no ports".into()));
+            }
+            for ((port, beta), far_field) in d.ports.iter().zip(&p.beta).zip(port_far_fields) {
+                if port.port != far_field.port {
+                    return Err(Error::Invalid(format!("the far field for port {} is out of order", far_field.port)));
+                }
+                let propagates = port.resistance.is_some() || beta.is_some_and(|b| b[1] == 0.0);
+                match (&far_field.far_field, propagates) {
+                    (Some(_), false) => return Err(Error::Invalid(format!("port {} has a far field below cutoff", port.port))),
+                    (None, true) => return Err(Error::Invalid(format!("port {} has no far field though its mode propagates", port.port))),
+                    (Some(f), true) => check_far_field(f, &mut directions)?,
+                    (None, false) => {}
+                }
             }
         }
     }

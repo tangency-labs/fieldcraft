@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_model::{
-    BoundaryCondition, Coupling, CouplingKind, Dofs, Elastic, ElementFace, ElementKind, Formulation, Integration, Load, Material, Model, Procedure,
-    ReferencePoint, Section, SectionKind, Set, Step, Symmetry, Target,
+    BoundaryCondition, Coupling, CouplingKind, Dofs, Elastic, Electromagnetic, ElementFace, ElementKind, Formulation, Integration, Load, Material,
+    Model, Procedure, ReferencePoint, Section, SectionKind, Set, Step, Symmetry, Target,
 };
 
 pub struct Grid {
@@ -268,4 +268,37 @@ pub fn variants() -> Vec<(ElementKind, Formulation, &'static str)> {
         (ElementKind::Hex20, full(), "hex20"),
         (ElementKind::Hex20, reduced(), "hex20 reduced"),
     ]
+}
+
+/// A section per material ((εᵣ, μᵣ) by element centroid).
+pub fn sections(g: &mut Grid, material: impl Fn([f64; 3]) -> (f64, f64)) {
+    let mut regions: BTreeMap<(u64, u64), Vec<u32>> = BTreeMap::new();
+    for (label, e) in g.model.elements() {
+        let c = e.nodes.iter().fold([0.0; 3], |a, n| {
+            let p = g.model.nodes()[n].xyz;
+            [0, 1, 2].map(|k| a[k] + p[k] / 4.0)
+        });
+        let (eps, mu) = material(c);
+        regions.entry((eps.to_bits(), mu.to_bits())).or_default().push(*label);
+    }
+    for (i, ((eps, mu), elements)) in regions.into_iter().enumerate() {
+        let (set, name) = (format!("region{i}"), format!("medium{i}"));
+        let em = Electromagnetic { permittivity: f64::from_bits(eps), permeability: f64::from_bits(mu), magnetization: [0.0, 0.0] };
+        g.model.add_set(&set, Set { elements, ..Set::default() }).unwrap();
+        g.model.add_material(&name, Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
+        g.model
+            .add_section(&name, Section { set, material: name.clone(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None })
+            .unwrap();
+    }
+}
+
+/// The faces on the grid's six sides.
+pub fn box_faces(g: &Grid) -> Vec<ElementFace> {
+    (0..3).flat_map(|k| [0.0, 1.0].map(|s| (k, s))).flat_map(|(k, s)| g.faces_where(|p| p[k] == s)).collect()
+}
+
+/// The mean of an element's nodes, in the grid's parametric coordinates.
+pub fn centre(g: &Grid, element: u32) -> [f64; 3] {
+    let nodes = &g.model.elements()[&element].nodes;
+    [0, 1, 2].map(|k| nodes.iter().map(|n| g.param[n][k]).sum::<f64>() / nodes.len() as f64)
 }

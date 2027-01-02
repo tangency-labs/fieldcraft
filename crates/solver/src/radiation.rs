@@ -171,15 +171,32 @@ impl Huygens {
         if !(power > 0.0 && power.is_finite()) {
             return Err(Error::Invalid(format!("no directivity: the power out through the Huygens surface is {power} W")));
         }
-        // F's parts scaled by √(2η) √P before their norm and its square, so that a representable
-        // directivity does not overflow on the way, nor 2ηP for a power near the largest numbers.
-        let scale = (2.0 * FREE_SPACE_IMPEDANCE).sqrt() * power.sqrt();
-        let ratio = libm::hypot((f.e_theta / scale).norm(), (f.e_phi / scale).norm());
-        let d = 4.0 * PI * ratio * ratio;
-        if !d.is_finite() {
-            return Err(Error::Invalid(format!("the directivity {d} is not finite")));
+        let directivity = self.normalized_intensity(f, power);
+        if !directivity.is_finite() {
+            return Err(Error::Invalid(format!("the directivity {directivity} is not finite")));
         }
-        Ok(d)
+        Ok(directivity)
+    }
+
+    /// The gain of a far field this surface gave, normalised by `reference_power` in watts.
+    /// A zero field has zero gain; the reference power must be positive and finite.
+    pub fn gain_of(&self, f: &FarField, reference_power: f64) -> Result<f64> {
+        if !(reference_power > 0.0 && reference_power.is_finite()) {
+            return Err(Error::Invalid(format!("a far-field gain needs positive, finite reference power (got {reference_power} W)")));
+        }
+        // F's parts scaled by √(2η) √P before their norm and its square, so that a representable
+        // gain does not overflow on the way, nor 2ηP for a power near the largest numbers.
+        let gain = self.normalized_intensity(f, reference_power);
+        if !gain.is_finite() {
+            return Err(Error::Invalid(format!("the gain {gain} is not finite")));
+        }
+        Ok(gain)
+    }
+
+    fn normalized_intensity(&self, f: &FarField, reference_power: f64) -> f64 {
+        let scale = (2.0 * FREE_SPACE_IMPEDANCE).sqrt() * reference_power.sqrt();
+        let ratio = libm::hypot((f.e_theta / scale).norm(), (f.e_phi / scale).norm());
+        4.0 * PI * ratio * ratio
     }
 }
 

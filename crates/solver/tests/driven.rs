@@ -4,7 +4,6 @@
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use common::*;
@@ -43,28 +42,6 @@ fn guide(
         g.bc(&name, BoundaryCondition::WaveguidePort { target: Target::Set(name.clone()), port });
     }
     g
-}
-
-/// A section per material ((εᵣ, μᵣ) by element centroid).
-fn sections(g: &mut Grid, material: impl Fn([f64; 3]) -> (f64, f64)) {
-    let mut regions: BTreeMap<(u64, u64), Vec<u32>> = BTreeMap::new();
-    for (label, e) in g.model.elements() {
-        let c = e.nodes.iter().fold([0.0; 3], |a, n| {
-            let p = g.model.nodes()[n].xyz;
-            [0, 1, 2].map(|k| a[k] + p[k] / 4.0)
-        });
-        let (eps, mu) = material(c);
-        regions.entry((eps.to_bits(), mu.to_bits())).or_default().push(*label);
-    }
-    for (i, ((eps, mu), elements)) in regions.into_iter().enumerate() {
-        let (set, name) = (format!("region{i}"), format!("medium{i}"));
-        let em = Electromagnetic { permittivity: f64::from_bits(eps), permeability: f64::from_bits(mu), magnetization: [0.0, 0.0] };
-        g.model.add_set(&set, Set { elements, ..Set::default() }).unwrap();
-        g.model.add_material(&name, Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
-        g.model
-            .add_section(&name, Section { set, material: name.clone(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None })
-            .unwrap();
-    }
 }
 
 fn vacuum(_: [f64; 3]) -> (f64, f64) {
@@ -323,6 +300,30 @@ fn the_retained_s_matrices_are_bounded() {
     let limits = Limits { max_factor_entries: 3 * 2 - 1, ..Limits::default() };
     let refused = solve_driven(&g.model, None, &limits).unwrap_err().to_string();
     assert!(refused.contains("S-matrices"), "{refused}");
+}
+
+/// A thin conductor inside a port's rectangle leaves its area whole, but the mode is not TE₁₀:
+/// one strip (a stripline) and a septum between the broad sides, each of a perfect conductor and of
+/// a lossy one. (Two strips have a port of two modes, `coupled.rs`.)
+#[test]
+fn a_rectangular_port_with_a_conductor_inside_is_refused() {
+    // Each conductor by the corners of its extent, in parts of the guide's sides.
+    let strip = |from: f64, to: f64| [[from, 0.5, 0.0], [to, 0.5, 1.0]];
+    let septum = [[0.5, 0.0, 0.0], [0.5, 1.0, 1.0]];
+    for (cells, conductors) in [([4, 2, 2], vec![strip(0.25, 0.75)]), ([2, 1, 2], vec![septum])] {
+        for wall in [pec(), metal(POOR_METAL)] {
+            let mut g = guide(cells, 1, vacuum, wall, (F, F, 1));
+            let mut walls = g.model.set("walls").unwrap().faces.clone();
+            for [lo, hi] in &conductors {
+                let inside = g.faces_where(|p| (0..3).all(|k| p[k] >= lo[k] - TOLERANCE && p[k] <= hi[k] + TOLERANCE));
+                assert!(!inside.is_empty());
+                walls.extend(inside);
+            }
+            g.model.replace_set("walls", Set { faces: walls, ..Set::default() }).unwrap();
+            let refused = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
+            assert!(refused.contains("`port1`") && refused.contains("a conductor meets its faces inside"), "{refused}");
+        }
+    }
 }
 
 #[test]

@@ -1,0 +1,63 @@
+{
+ "title": "Half-wave dipole fed by a lumped port",
+ "kind": "theory",
+ "source": "Directivity of a centre-fed half-wave dipole of radius 0.0118 λ, a square rod 0.02 λ across (equivalent radius, table 9.3), from Hallén's integral equation (§8.3.2); its thin-wire limit is D = (4/Cin(2π)) cos²((π/2) cos θ)/sin²θ (§4.6); C. A. Balanis, Antenna Theory, 4th ed., Wiley 2016; gain 4πU/P_accepted, ch. 2 and IEEE Std 145, equal to D without losses",
+ "quantities": [
+  {
+   "id": "broadside",
+   "quantity": "directivity of the half-wave dipole at θ = 90°, φ = 0°",
+   "measure": {"from": "pattern", "pointer": "/points/0/pattern/0/directivity"},
+   "value": 1.6705,
+   "tolerance": {"relative": 0.02},
+   "reason": "mesh and first-order absorbing boundary: at most 1.6 % in eight directions on the meshes of the 1.5 λ cube, 0.2 % on the finest (README)"
+  },
+  {
+   "id": "broadside-135",
+   "quantity": "directivity at θ = 90°, φ = 135°",
+   "measure": {"from": "pattern", "pointer": "/points/0/pattern/3/directivity"},
+   "value": 1.6705,
+   "tolerance": {"relative": 0.02},
+   "reason": "mesh and first-order absorbing boundary: at most 1.6 % in eight directions on the meshes of the 1.5 λ cube, 0.2 % on the finest (README)"
+  },
+  {
+   "id": "broadside-270",
+   "quantity": "directivity at θ = 90°, φ = 270°",
+   "measure": {"from": "pattern", "pointer": "/points/0/pattern/5/directivity"},
+   "value": 1.6705,
+   "tolerance": {"relative": 0.02},
+   "reason": "mesh and first-order absorbing boundary: at most 1.6 % in eight directions on the meshes of the 1.5 λ cube, 0.2 % on the finest (README)"
+  },
+  {
+   "id": "oblique",
+   "quantity": "directivity at θ = 45°, φ = 0°",
+   "measure": {"from": "pattern", "pointer": "/points/0/pattern/1/directivity"},
+   "value": 0.6260,
+   "tolerance": {"relative": 0.03},
+   "reason": "as at 90°: at most 2.8 % in eight directions on the meshes of the 1.5 λ cube, 0.4 % on the finest (README)"
+  },
+  {
+   "id": "oblique-135",
+   "quantity": "directivity at θ = 45°, φ = 135°",
+   "measure": {"from": "pattern", "pointer": "/points/0/pattern/4/directivity"},
+   "value": 0.6260,
+   "tolerance": {"relative": 0.03},
+   "reason": "as at 90°: at most 2.8 % in eight directions on the meshes of the 1.5 λ cube, 0.4 % on the finest (README)"
+  },
+  {
+   "id": "oblique-270",
+   "quantity": "directivity at θ = 45°, φ = 270°",
+   "measure": {"from": "pattern", "pointer": "/points/0/pattern/6/directivity"},
+   "value": 0.6260,
+   "tolerance": {"relative": 0.03},
+   "reason": "as at 90°: at most 2.8 % in eight directions on the meshes of the 1.5 λ cube, 0.4 % on the finest (README)"
+  },
+  {
+   "id": "gain",
+   "quantity": "gain at θ = 90°, φ = 0°, the field at 1 W incident",
+   "measure": {"from": "pattern", "pointer": "/points/0/pattern/0/gain"},
+   "value": 1.6705,
+   "tolerance": {"relative": 0.03},
+   "reason": "as the directivity, with the power balance's error, up to 0.9 %: at most 2.6 % in eight directions on the meshes of the 1.5 λ cube, 0.3 % on the finest (README)"
+  }
+ ]
+}
