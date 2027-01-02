@@ -396,7 +396,7 @@ the deviatoric stress comes from the strength model (A4/A6). Every EOS in the so
 the sound speed `c² = (∂p/∂ρ)_s = (∂p/∂ρ)_e + (p/ρ²)(∂p/∂e)_ρ` (for Δt and q), a tension cut-off, and a guard on
 compression singularities.
 
-**B1. Mie–Grüneisen with a linear Us–up Hugoniot.** **Verdict: build on.**
+**B1. Mie–Grüneisen with a linear Us–up Hugoniot.** **Verdict: build on (implemented: `crates/model/src/eos.rs`).**
 - **Citations.**
   - R. G. McQueen, S. P. Marsh, J. W. Taylor, J. N. Fritz, W. J. Carter. *The equation of state of solids from shock wave studies.* In *High-Velocity Impact Phenomena* (R. Kinslow, ed.), Academic Press 1970, 293–417. DOI [10.1016/B978-0-12-408950-1.50012-4](https://doi.org/10.1016/B978-0-12-408950-1.50012-4).
   - M. A. Meyers. *Dynamic Behavior of Materials.* Wiley 1994. DOI [10.1002/9780470172278](https://doi.org/10.1002/9780470172278). (Textbook derivation of Rankine–Hugoniot and Mie–Grüneisen.)
@@ -408,7 +408,7 @@ compression singularities.
   `p = ρ_0 c_0² η`) and a spall cut-off; invalid near phase transitions and in expansion to vapour.
 - **Complexity.** Low.
 
-**B2. JWL for detonation products.** **Verdict: build on.**
+**B2. JWL for detonation products.** **Verdict: build on (implemented: `crates/model/src/eos.rs`, and the programmed burn in `crates/explicit/src/system.rs`).**
 - **Citations.**
   - E. L. Lee, H. C. Hornig, J. W. Kury. *Adiabatic Expansion of High Explosive Detonation Products.* LLNL report UCRL-50422, 1968. DOI [10.2172/4783904](https://doi.org/10.2172/4783904) (OSTI).
   - B. M. Dobratz. *LLNL explosives handbook: properties of chemical explosives and explosive simulants.* UCRL-52997, 1981. DOI [10.2172/6530310](https://doi.org/10.2172/6530310) (published JWL parameter sets).

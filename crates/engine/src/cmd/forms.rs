@@ -261,6 +261,91 @@ const HYPERELASTIC: Field = variants(
 .help("A large-strain rubber model (nonlinear steps), built on the isotropic constants.")
 .hint("large strain in nonlinear steps, from the isotropic constants");
 
+const TENSION_LIMIT: Field = positive("tension_limit", "Tension limit", D::Stress)
+    .help("The largest tensile pressure the material carries, where it spalls or cavitates; 0 for a liquid that carries none.")
+    .hint("no limit");
+
+const EOS: Field = variants(
+    "eos",
+    "Equation of state",
+    &[
+        variant(
+            "mie_gruneisen",
+            "Mie–Grüneisen",
+            &[
+                above_zero("sound_speed", "Sound speed c₀", D::Velocity)
+                    .help("The shock speed at zero particle velocity, U_s = c₀ + s u_p. Copper ≈ 3940 m/s, water ≈ 1480 m/s.")
+                    .req(),
+                positive("slope", "Slope s", D::None).help("The slope of shock speed against particle velocity, typically 1–2.").req(),
+                positive("gruneisen", "Grüneisen coefficient Γ₀", D::None).help("How the pressure rises with the energy at a fixed volume. Metals ≈ 1.5–2.5.").req(),
+                TENSION_LIMIT,
+            ],
+        ),
+        variant(
+            "polynomial",
+            "Polynomial",
+            &[
+                num("c0", "C0", D::Stress).help("Pressure at the reference density without energy.").def("0"),
+                num("c1", "C1", D::Stress).help("Linear coefficient of the compression μ = ρ/ρ₀ − 1: the bulk modulus.").req(),
+                num("c2", "C2", D::Stress).help("Quadratic coefficient of the compression.").def("0"),
+                num("c3", "C3", D::Stress).help("Cubic coefficient of the compression.").def("0"),
+                num("c4", "C4", D::None).help("Pressure per energy per reference volume.").def("0"),
+                num("c5", "C5", D::None).help("Pressure per energy, linear in the compression.").def("0"),
+                num("c6", "C6", D::None).help("Pressure per energy, quadratic in the compression.").def("0"),
+                positive("initial_energy", "Initial energy", D::Stress).help("Internal energy per reference volume at the start (energy per volume is a pressure).").def("0"),
+                TENSION_LIMIT,
+            ],
+        ),
+        variant(
+            "ideal_gas",
+            "Ideal gas",
+            &[
+                num("gamma", "Ratio of specific heats γ", D::None).help("Above 1: 1.4 for air, 5/3 for a monatomic gas.").req(),
+                above_zero("initial_pressure", "Initial pressure", D::Stress)
+                    .help("The pressure at the material's density, where the step starts. The gas pushes on what holds it from the start.")
+                    .req(),
+            ],
+        ),
+        variant(
+            "jwl",
+            "JWL",
+            &[
+                num("a", "A", D::Stress).help("Pressure coefficient of the first exponential.").req(),
+                num("b", "B", D::Stress).help("Pressure coefficient of the second exponential.").req(),
+                above_zero("r1", "R1", D::None).help("Decay of the first exponential with the volume ratio, typically 4–5.").req(),
+                above_zero("r2", "R2", D::None).help("Decay of the second exponential with the volume ratio, typically about 1.").req(),
+                above_zero("omega", "ω", D::None).help("The gas-like share of the pressure at large expansion, typically 0.2–0.4.").req(),
+                above_zero("initial_energy", "Initial energy", D::Stress)
+                    .help("Energy released per reference volume (energy per volume is a pressure). All of it is there from the start, unless the step has detonation points.")
+                    .req(),
+            ],
+        ),
+        variant(
+            "table",
+            "Table",
+            &[
+                rows(
+                    "points",
+                    "Points",
+                    &[
+                        above_zero("volume", "Volume ratio ρ₀/ρ", D::None).help("The volume over the reference volume: below 1 in compression.").req(),
+                        num("pressure", "Pressure", D::Stress).help("The pressure at that volume without energy; negative in tension.").req(),
+                        positive("energy_factor", "Energy factor", D::None)
+                            .help("The pressure per energy per reference volume at that volume: the Grüneisen coefficient times ρ/ρ₀.")
+                            .def("0"),
+                    ],
+                )
+                .help("2 to 1000 points joined by straight lines, the volume rising from below 1 to above it and the pressure not rising. The run stops when an element leaves the table.")
+                .req(),
+                positive("initial_energy", "Initial energy", D::Stress).help("Internal energy per reference volume at the start (energy per volume is a pressure).").def("0"),
+                TENSION_LIMIT,
+            ],
+        ),
+    ],
+)
+.help("The pressure from the volume and the internal energy, for shocks, gases and detonation products in explicit dynamics. It replaces the elastic bulk modulus; a material without elastic constants is a fluid. Needs a density.")
+.hint("explicit dynamics only");
+
 /// The material axes 1, 2, 3 (the global X, Y, Z until material orientations land).
 const AXES_123: &[&str] = &["1", "2", "3"];
 
@@ -422,6 +507,7 @@ pub const MATERIAL: &[Field] = &[
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
+    EOS.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
     EROSION.adds(BEHAVIOUR),
     THERMAL.adds(BEHAVIOUR),
@@ -494,9 +580,11 @@ pub const MATERIAL: &[Field] = &[
 ];
 
 pub const MATERIAL_PLASTICITY: &[Field] =
-    &[reference("name", "Material", C::Material).help("The material to change.").req(), PLASTIC.req().def(r#"{"type": "bilinear"}"#)];
+    &[reference("name", "Material", C::Material).help("The material to change.").req(), PLASTIC.req().nullable().def(r#"{"type": "bilinear"}"#)];
+pub const MATERIAL_EOS: &[Field] =
+    &[reference("name", "Material", C::Material).help("The material to change.").req(), EOS.req().nullable().def(r#"{"type": "mie_gruneisen"}"#)];
 pub const MATERIAL_PVT: &[Field] =
-    &[reference("name", "Material", C::Material).help("The material to change.").req(), PVT.req().def(r#"{"type": "tait"}"#)];
+    &[reference("name", "Material", C::Material).help("The material to change.").req(), PVT.req().nullable().def(r#"{"type": "tait"}"#)];
 pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to evaluate.").req(),
     num("temperature", "Temperature", D::Temperature).help("The temperature of the state.").req(),
@@ -1973,6 +2061,15 @@ const PROCEDURE: Field = variants(
                     ],
                 )
                 .help("Flat walls the set's nodes cannot pass."),
+                rows(
+                    "detonations",
+                    "Detonation points",
+                    &[
+                        xyz("point", "Point", D::Length).help("Where the explosive is lit.").req(),
+                        positive("time", "Time", D::Time).help("When it is lit.").def("0"),
+                    ],
+                )
+                .help("Points the detonation front of JWL materials starts from, running straight at their own detonation speed. Without any, they are fully burnt from the start."),
                 group(
                     "hourglass",
                     "Hourglass control",

@@ -1201,6 +1201,10 @@ pub struct ExplicitDynamic {
     /// Fixed rigid planes the nodes of sets cannot pass through, with Coulomb friction.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rigid_walls: Vec<RigidWall>,
+    /// Where and when the step's explosives (JWL materials) are lit; without any they are fully
+    /// burnt from the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detonations: Vec<Detonation>,
     /// Hourglass control of one-point hexahedra.
     #[serde(default)]
     pub hourglass: Hourglass,
@@ -1269,6 +1273,7 @@ impl ExplicitDynamic {
             history_nodes: None,
             initial_velocities: Vec::new(),
             rigid_walls: Vec::new(),
+            detonations: Vec::new(),
             hourglass: Hourglass::default(),
             bulk_viscosity: BulkViscosity::default(),
             nonlinear_geometry: true,
@@ -1331,6 +1336,15 @@ impl ExplicitDynamic {
                 return Err(Error::Invalid("a rigid wall's normal must not be zero".into()));
             }
             w.friction.validate().map_err(|e| Error::Invalid(format!("rigid wall on set `{}`: {e}", w.set)))?;
+        }
+        if self.detonations.len() > MAX_STEP_ITEMS {
+            return Err(Error::Limit(format!("a step lists at most {MAX_STEP_ITEMS} detonation points")));
+        }
+        for d in &self.detonations {
+            for c in d.point {
+                finite("detonation point", c)?;
+            }
+            nonnegative("detonation time", d.time)?;
         }
         if let Some(m) = &self.mass_scaling {
             positive("mass scaling target increment", m.target_increment)?;
@@ -1548,6 +1562,16 @@ impl ImplicitDynamic {
 pub struct InitialVelocity {
     pub set: String,
     pub velocity: [f64; 3],
+}
+
+/// A point where the explosives of an explicit step are lit. The front leaves it at `time` and
+/// runs straight to every element of a JWL material at that material's detonation speed.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Detonation {
+    pub point: [f64; 3],
+    #[serde(default)]
+    pub time: f64,
 }
 
 /// A fixed rigid plane through `point`. Its `normal` points to the side the nodes of `set` stay
@@ -2653,6 +2677,8 @@ mod tests {
                 initial_velocities: vec![InitialVelocity { set: "front".into(), velocity: [f64::INFINITY, 0.0, 0.0] }],
                 ..base.clone()
             },
+            ExplicitDynamic { detonations: vec![Detonation { point: [0.0, f64::NAN, 0.0], time: 0.0 }], ..base.clone() },
+            ExplicitDynamic { detonations: vec![Detonation { point: [0.0; 3], time: -1.0 }], ..base.clone() },
             ExplicitDynamic { hourglass: Hourglass { kind: HourglassKind::Viscous, coefficient: 2.0 }, ..base.clone() },
             ExplicitDynamic { bulk_viscosity: BulkViscosity { linear: -1.0, quadratic: 1.0 }, ..base.clone() },
             ExplicitDynamic { mass_scaling: Some(MassScaling { target_increment: 0.0, set: None }), ..base.clone() },

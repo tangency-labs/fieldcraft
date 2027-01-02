@@ -46,6 +46,7 @@ Step procedure (`model.step.create`, `"type": "explicit_dynamic"`):
 | `history_nodes` | set | none | Nodes whose displacement, velocity (and rotation/angular velocity on shell nodes) are recorded as histories (at most 1000 nodes). |
 | `initial_velocities` | `[{"set", "velocity": [vx, vy, vz]}]` | none | Velocities at the start; a node in several sets takes the last one listed. |
 | `rigid_walls` | `[{"set", "point", "normal", "friction"}]` | none | Fixed rigid planes the set's nodes cannot pass; the normal points to the side the nodes stay on ([contact](contact.md)). |
+| `detonations` | `[{"point", "time"}]` | none | Where and when (default 0) the explosives, elements of a JWL material, are lit ([Programmed burn](#programmed-burn)). Without any they are fully burnt from the start. |
 | `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra, 2D quadrilaterals, and 3D `quad4` shells; coefficient 0 to 0.25. |
 | `bulk_viscosity` | `{"linear", "quadratic"}` | 0.06, 1.5 | Artificial bulk viscosity coefficients, each 0 to 10. |
 | `nonlinear_geometry` | bool | `true` | Updated Lagrangian kinematics; `false` keeps the gradients of the undeformed mesh. |
@@ -70,7 +71,9 @@ Material options (`model.material.create`): a `density` is required; `plastic` (
 isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `reference_strain_rate`, `room_temperature`, `melt_temperature`, `specific_heat`,
 `taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}`;
-`erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md).
+`erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md); `eos`,
+an [equation of state](materials.md#equation-of-state-eos-set-by-modelmaterialeos-null-removes-it)
+for the pressure (without `elastic` the material is a fluid).
 
 ## Theory
 
@@ -196,6 +199,55 @@ q = ρ L (C_q L ε̇ᵥ² − C_l c ε̇ᵥ)
 ```
 
 spreads shocks over a few elements and damps ringing behind wave fronts.
+
+### Equation of state
+
+A material with an equation of state (`eos`) takes its pressure from its volume ratio V = ρ₀/ρ and
+its internal energy E per reference volume, p = f(V) + g(V) E, and its deviatoric stress from the
+hypoelastic(–plastic) law. V is the element's own volume over its volume at rest (the mean of its
+nodes' for a tet4). Over an increment
+
+```text
+E₁ = E₀ + w_dev − ½ (p₀ + p₁) ΔV
+p₁ = (f + g (E₀ + w_dev − ½ p₀ ΔV)) / (1 + ½ g ΔV)
+```
+
+with w_dev the work of the deviatoric stress, solved in closed form because p is linear in E
+(Wilkins 1999). The work of the bulk viscosity is then added to E: this is the heating of a shock,
+without which the state behind it would miss the Rankine–Hugoniot conditions. Its share of the
+pressure acts from the next increment on. A `tension_limit` stops the pressure from falling
+further. The element starts under the pressure of its reference density and starting energy, so a
+gas pushes on what holds it from t = 0. A step with `detonations` is the exception: a JWL element there starts at zero
+pressure, whatever its reference EOS pressure.
+
+The isentropic bulk modulus ρc² = V (p g − f′ − g′E) sets the wave speed and the stable increment
+where it is above the one at the start; where it falls below, the starting one is kept, which only
+shortens the increment. An element brought to where the equation has no pressure (η = 1/s of a
+Mie–Grüneisen material, or a volume outside a table) stops the run naming it. A fluid has no shear stiffness, so its mesh
+tangles under strong shearing flow: this is a Lagrangian method.
+
+### Programmed burn
+
+With `detonations`, an element of a JWL material pushes with the burnt share F of the products'
+pressure, p = F (f + g E). The front leaves each point at its time and runs in a straight line at
+the detonation speed D of the element's material, and
+
+```text
+F = max( (t − t₁)/(t₂ − t₁), (1 − V)/(1 − V_CJ) ), between 0 and 1
+```
+
+with t₁ and t₂ the times it reaches the element's first and last node (when they are equal, the front reaches the whole element at once and the swept part is 1). The second term, burning by
+compression, lets the front carry the pressure behind it; without it pressure piles up in the
+cells ahead and grows with refinement (Wilkins 1999 describes burning by time and by volume).
+
+D and V_CJ are not entered: they are the Chapman–Jouguet state of the equation, the slowest
+detonation on its Hugoniot, D² = p/(ρ₀(1 − V)) at its least (Fickett & Davis 1979). The published
+constants of TNT give 6929 m/s and 21.0 GPa, against the published 6930 m/s and 21 GPa.
+
+The front goes straight through whatever lies between: an obstacle casts no shadow, and an
+explosive behind another takes the time at its own speed. Until it burns the explosive has only
+the shear stiffness of its elastic constants. A point off the plane of a 2D model counts in the
+plane; in an axisymmetric model a point off the axis is a ring, and a point with a negative radius (its x) is refused.
 
 ### Stable time increment
 
@@ -471,6 +523,15 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::johnson_cook_impact_erodes_elements` | erosion reported, heating, balance, bit-identical runs | balance 2 % |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |
+| `equation_of_state.rs::a_shock_in_copper_is_on_its_hugoniot` | piston at 500 m/s: p = ρ₀U_s u_p, V = 1 − u_p/U_s (hex8, tet4, plane strain quad4) | 2 % |
+| `equation_of_state.rs::a_tabulated_copper_shocks_like_its_equation` | the same shock from the equation's points 0.01 V₀ apart, hex8 | 2 % |
+| `equation_of_state.rs::a_shock_in_a_gas_meets_the_jump_conditions` | ideal gas piston at 1000 m/s from 1 bar | 3 % |
+| `equation_of_state.rs::sods_shock_tube_has_the_exact_star_state` | Sod 1978: p*, the densities either side of the contact and its travel, 200 hex8 | 2 % |
+| `blast_waves.rs::a_gas_falling_on_its_axis_stops_behind_nohs_shock` | Noh 1987, cylindrical, γ = 5/3, 400 axisymmetric quad4: ρ = 16, p = 16/3 and the shock at t/3 | 4 %, 3 %, 3 % |
+| `blast_waves.rs::a_line_blast_grows_as_sedovs` | Sedov 1959, cylindrical, γ = 1.4, 100 axisymmetric quad4: shock radius, pressure behind it and near the axis | 1.5 %, 8 %, 6 % |
+| `equation_of_state.rs::a_detonation_is_the_taylor_wave_behind_its_front` | detonation from a rigid end, γ = 3 (Taylor 1950): pressure of the products at rest and of the wave, 100 cells (hex8, tet4, plane strain quad4) | 4 % |
+| `equation_of_state.rs::a_slow_compression_of_a_gas_is_isentropic` | p Vᵞ constant to half the volume | 1 % |
+| `equation_of_state.rs::small_strain_takes_the_shear_modulus_and_the_bulk_modulus_of_the_equation` | σ_xx = (ρ₀c₀² + 4G/3) ε | 2 % |
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |
 | `inclined_symmetry.rs` | turned symmetry planes move as the axis-aligned ones and the whole | 10⁻¹² |
 | `plane_continuum.rs` | `quad4` & `tri3` (`plane_stress`, `plane_strain`): rigid motion, patch test, 90° objectivity, Dienes simple shear, J2 plasticity, Neo-Hookean, 1D plane wave & convergence, thickness, loads/BCs, mixed elements, energy/momentum balance, determinism & refusals | 2–4 % (wave); exact determinism |
@@ -562,6 +623,11 @@ transcribed.
 - T. J. R. Hughes, J. Winget. IJNME 15(12):1862–1867, 1980 (incrementally objective integration).
 - D. P. Flanagan, L. M. Taylor. CMAME 62(3):305–320, 1987 (Green–Naghdi rate).
 - J. von Neumann, R. D. Richtmyer. J. Appl. Phys. 21(3):232–237, 1950.
+- M. L. Wilkins. *Computer Simulation of Dynamic Phenomena.* Springer, 1999.
+- W. F. Noh. *Errors for calculations of strong shocks using an artificial viscosity and an artificial heat flux.* J. Comput. Phys. 72(1):78–120, 1987. doi:[10.1016/0021-9991(87)90074-X](https://doi.org/10.1016/0021-9991(87)90074-X)
+- L. I. Sedov. *Similarity and Dimensional Methods in Mechanics.* Academic Press, 1959.
+- W. Fickett, W. C. Davis. *Detonation.* University of California Press, 1979.
+- G. I. Taylor. *The dynamics of the combustion products behind plane and spherical detonation fronts in explosives.* Proc. R. Soc. A 200:235–247, 1950. doi:[10.1098/rspa.1950.0014](https://doi.org/10.1098/rspa.1950.0014)
 - M. L. Wilkins. J. Comput. Phys. 36(3):281–303, 1980.
 - T. J. R. Hughes, R. L. Taylor, J. L. Sackman, A. Curnier, W. Kanoknukulchai. *A finite element method for a class of contact-impact problems.* CMAME 8(3):249–276, 1976.
 - J. C. Simo, T. J. R. Hughes. *Computational Inelasticity*, Springer 1998.
