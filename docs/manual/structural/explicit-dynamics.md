@@ -6,8 +6,8 @@ motion with the central-difference scheme on a lumped mass matrix (including the
 and `SO(3)` nodal triad updates of shells and beams), so each time increment is one
 pass over the elements, and the increment is bounded by the elements' highest frequencies. The
 elements are updated Lagrangian with an objective stress rate; solid and 2D materials are
-hypoelastic, J2 plastic with Johnson–Cook damage and element erosion, or hyperelastic, while
-shells are isotropic linear-elastic so far.
+hypoelastic, J2 plastic with Johnson–Cook damage and element erosion, or hyperelastic; shells are
+isotropic elastic or J2 plastic, with the same damage and erosion.
 
 | | |
 |---|---|
@@ -49,7 +49,7 @@ Step procedure (`model.step.create`, `"type": "explicit_dynamic"`):
 | `hourglass` | `{"type": "viscous" \| "stiffness", "coefficient"}` | viscous, 0.1 | Hourglass control of one-point hexahedra, 2D quadrilaterals, and 3D `quad4` shells; coefficient 0 to 0.25. |
 | `bulk_viscosity` | `{"linear", "quadratic"}` | 0.06, 1.5 | Artificial bulk viscosity coefficients, each 0 to 10. |
 | `nonlinear_geometry` | bool | `true` | Updated Lagrangian kinematics; `false` keeps the gradients of the undeformed mesh. |
-| `stress_rate` | `"jaumann"` \| `"green_naghdi"` | `"jaumann"` | The objective stress rate of large deformation. |
+| `stress_rate` | `"jaumann"` \| `"green_naghdi"` | `"jaumann"` | The objective stress rate of large deformation; plastic shells take `"jaumann"` only. |
 | `mass_scaling` | `{"target_increment", "set"}` | none | Opt-in mass scaling to a target increment (> 0, at most `end_time`), over a set or every element. |
 
 The lists of initial velocities and of rigid walls hold at most 10 000 entries each. `output` defaults
@@ -119,8 +119,8 @@ of the undeformed mesh: small-strain elasticity and plasticity.
 | tri3, full integration (`plane_stress`, `plane_strain`, `axisymmetric`) | Constant-strain 2D triangle (`V/3` lumped mass in plane, exact `∫ N_I 2πr dA` in axisymmetric) with plane stress thickness evolution, plane strain (`ε_zz = 0`), or axisymmetric hoop strain |
 | quad4, reduced integration (`shell`) | Belytschko–Lin–Tsay one-point structural shell (`6 DOFs/node`) with Flanagan–Belytschko orthogonal hourglass control on membrane (`u`, `v`), out-of-plane warping (`w`), and bending (`θ_x`, `θ_y`) modes, warped rigid links (Belytschko, Wong & Chiang 1992), and Hughes–Brezzi drilling |
 | tri3, full integration (`shell`) | Flat `MITC3` triangular structural shell (`6 DOFs/node`) with assumed transverse shear strains and Hughes–Brezzi drilling |
-| rod2 | Elastic truss, lumped (HRZ) mass; corotational under nonlinear geometry: strain (l − L)/L, force along the current axis |
-| rod3 | Elastic truss with small displacements (`K u`) |
+| rod2 | Truss, lumped (HRZ) mass; corotational under nonlinear geometry, force along the current axis: strain (l − L)/L while elastic, ln(l/L) with a thinning section when the material is plastic |
+| rod3 | Truss with small displacements, elastic (`K u`) or plastic |
 | beam2 (`timoshenko`, `euler_bernoulli`) | Two-node structural beam (6 DOFs/node in 3D, `Ux, Uy, Rz` active in 2D planar models) with 3 × 3 lumped rotary inertia (half polar inertia about the beam axis, HRZ-scaled bending rotary inertia about the transverse axes) and Belytschko–Schwer / Crisfield corotational `SO(3)` nodal triads under nonlinear geometry |
 
 **Rotational time integration.** For beam and other rotational nodes under nonlinear geometry, the body-frame Euler equations `J₀ Ω̇ = Rᵀ M − Ω × (J₀ Ω)` are advanced with a two-stage explicit midpoint (RK2) step on the staggered angular velocity and nodal triads are updated on `SO(3)` via `R ← exp(Δθ) R` (Belytschko, Liu, Moran & Elkhodary 2014, §6.2 and §9.4; Simo & Wong, *Int. J. Numer. Meth. Eng.* 31(1):19–52, 1991; Hairer, Lubich & Wanner, *Geometric Numerical Integration*, 2nd ed., Springer 2006, §IV.8). For small displacements, constant `J₀ ω̇ = M` is integrated directly.
@@ -240,7 +240,50 @@ they do a beam's; the spin limit above applies to shell nodes too.
 The shell's force is the strain of the reference shape on the current frame (a
 small-strain element in a large-motion frame, like the beam): it is not the gradient of an energy,
 and its tangent stiffness grows by about `2λ − 1` under an in-plane stretch `λ`, which the bound
-does not follow. Stretches of tens of percent are outside what it is made for.
+does not follow. Stretches of tens of percent are outside what an elastic shell is made for; a
+plastic one follows them (next).
+
+**Plastic trusses.** A truss whose material has plasticity keeps a material point (one for a rod2,
+one per integration point for a rod3) in uniaxial stress: the radial return with Young's modulus in
+place of 3G (Simo & Hughes 1998, §1.2), with the hardening, rate, heating and damage of the solids
+and the triaxiality ±1/3.
+
+- With `nonlinear_geometry` the strain is ε = ln(l/L) and the section thins with it. Plastic flow
+  keeps the volume, so a l = A L exp(σ/3K) with the elastic volume strain σ/3K, and the axial
+  force is σ a. The stress reported is the Cauchy stress. (An elastic truss keeps its area and
+  reports (l − L)/L.)
+- The force σ a falls, at a fixed temperature, from (1 + σ/3K) dσ/dε = σ on; without the small
+  elastic volume strain σ/3K that is Considère's dσ/dε = σ: from there a chain of trusses strains
+  in one element only, and its energy depends on that element's length.
+- An integration point that fails (damage 1, or the erosion strain) carries no stress; the element
+  erodes once they all have. A plastic truss does not buckle: compressed, it shortens along its axis.
+- The stable increment follows the current length, area and stress.
+
+**Plastic shells.** A shell whose material has plasticity keeps one material point per station
+through the thickness (Belytschko, Lin & Tsay 1984). Each increment, station z takes the strain
+increment Δε + z Δκ in the element's frame through the plane-stress J2 update (σ_z = 0, solved for
+the strain through the thickness), and the section forces are N = Σ w σ and M = Σ w z σ.
+
+- With `nonlinear_geometry`, Δε and Δκ are the change of the nodal coordinates and rotations in the
+  element's frame on the geometry halfway through the increment: a rigid motion strains nothing and
+  the strain is logarithmic. The thickness follows the mean strain through it (Hughes & Carnoy
+  1983), so a stretched panel thins and carries less.
+- Rate dependence, adiabatic heating and damage of Johnson–Cook act at each station. A station that
+  fails (damage 1, or the erosion strain) carries no stress from then on and takes its share of the
+  transverse shear and drilling stiffness with it; the element erodes once every station has failed.
+  The internal energy reported then counts the work of the transverse shear and drilling too.
+- The element reports the largest plastic strain, damage and temperature of its stations, the
+  stress and strain of the last one (+e₃ side), and the first, middle and last stations as its
+  bottom, middle and top stresses: Gauss points lie inside the surfaces (at 0.906 of the half
+  thickness with five).
+- A table of the yield stress that falls faster than E/4(1 − ν) with plastic strain is refused: past
+  that the plane-stress tangent in equal biaxial stress is larger than the elastic stiffness the
+  stable increment is taken from.
+- Transverse shear, drilling and hourglass control stay elastic, on the undeformed thickness, and do
+  not enter the yield condition.
+- Choose `points` for the bending: against the exact moment of an elastic–perfectly plastic section
+  the rule is within 14 % with 3 stations, 5.2 % with 5, 2.7 % with 7, 1.7 % with 9 and 0.7 % with
+  15, at any curvature up to ten times first yield. Membrane stretching is exact with any number.
 
 ### Materials
 
@@ -281,10 +324,12 @@ increment follows the tangent: each element's frequency bound is scaled by the r
 tangent's largest normal stiffness, plus the stress, to the small-strain one. Logarithmic strain is
 the strain output.
 
-**Thermal strain.** A step's temperature loads strain the solid and 2D elements: each element's mean nodal
+**Thermal strain.** A step's temperature loads strain every element: each element's mean nodal
 temperature change from its material's reference is reached linearly over the step, so the thermal
-strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). Trusses, beams,
-and shells take no thermal strain in explicit dynamics (a warning says so).
+strain α ΔT grows at the rate α ΔT / `end_time` (no thermal shock at the start). A truss or
+a beam takes it along its axis and a shell in its plane, the same through the section: a
+temperature difference through a shell or a beam does not bend it. The strain output is the
+mechanical one. Springs, dashpots and point masses take none.
 
 ### Mass scaling
 
@@ -477,6 +522,15 @@ Tests in `crates/explicit/tests/`:
 | `axisymmetric.rs` | `quad4` & `tri3` (`axisymmetric` without twist): rigid axial motion, patch & pressure equilibrium, Lamé thick cylinder + convergence, solid cylinder on `r = 0` (automatic `u_r = 0`, centrifugal, thermal, J2, Neo-Hookean, energy balance), axial wave & `O(Δt²)` convergence, mass scaling, determinism & refusals | 1.5–4 % (Lamé, wave, centrifugal); exact determinism |
 | `beams.rs` | `beam2` (`timoshenko`, `euler_bernoulli`): rigid translation & finite 3D `SO(3)` rotation objectivity, cantilever bending under tip force & moment, bending & torsional natural frequencies, full-circle large-rotation roll-up (`M = 2πEI/L`), planar mixed beam+`quad4` & 2D `I33` rotary inertia, rotational spring/dashpot & diagonal 3D rotary inertia, mass scaling, determinism & refusals | 2–3 % (deflection, frequency & roll-up); exact determinism |
 | `shells.rs` | `quad4` & `tri3` 3D shells: 135° SO(3) objectivity (flat & warped), membrane/bending patch tests (offset & thickness points), Navier simply-supported plate static deflection & frequency, Scordelis–Lo roof benchmark, moments/rotary inertia/rotational springs/mass scaling, mixed solid+shell & beam+shell triad-once determinism & refusals (`points < 2`) | < 3.5 % (Navier & Scordelis–Lo); exact determinism |
+| `thermal.rs::free_trusses_beams_and_shells_expand_without_stress` | tip moves by α ΔT L without stress, an offset shell without bending; small and large displacements | 2 % |
+| `thermal.rs::clamped_trusses_beams_and_shells_carry_minus_e_alpha_dt_up_to_yield` | σ = −E α ΔT; past yield the bilinear curve at the strain α ΔT | 2 %; ε_p 10 % |
+| `one_d.rs::a_yielding_truss_stops_a_mass` | rod2 and rod3: stopping stretch ½mv² = area under the bilinear curve, then the permanent stretch | 0.5 % |
+| `one_d.rs::a_plastic_truss_stretches_and_turns` | 25 % stretch during a 37° turn: σ = (σ_y + H ε)/(1 + H/E), ε = ln(l/L); plastic work | 10⁻⁵; work 1 % |
+| `one_d.rs::a_plastic_truss_tears` | erosion time and energy, energy balance | balance 2 % |
+| `shells.rs::a_plastic_shell_stretches_thins_and_turns` | 25 % equibiaxial stretch during a 90° turn, `quad4` and `tri3`: stress, thickness and plastic work of the bilinear curve | 10⁻⁵; work 1 % |
+| `shells.rs::a_plastic_shell_bends_to_its_moment_curvature_curve` | elastic–perfectly plastic section with 15 stations: M/M_e = 3/2 − ½ (κ_e/κ)² to 5 κ_e; elastic unloading | 0.8 %; 10⁻⁶ |
+| `shells.rs::a_torn_shells_energy_counts_its_shear_and_drilling` | a shell sheared, or turned in its plane, while it is stretched to its erosion strain: the energy reported is larger by ∫ k G t A γ dγ, or its drilling counterpart, `quad4` and `tri3` | 1 % |
+| `shells.rs::a_plastic_strip_tears` | erosion of plastic shells, energy balance, thread independence | balance 2 % |
 | `verification.rs::runs_are_bit_identical`, `caps_and_unsupported_models_are_errors` | determinism; caps and refusals | exact |
 
 Pending: `taylor-bar` (copper, Wilkins & Guinan 1973) waits for the measured shapes to be
@@ -492,9 +546,10 @@ transcribed.
   hex8/quad4, reduced tet4/tri3/beam2, incompatible-mode beam2, `beam3`, hybrid sections,
   quadratic solids/2D elements (`tri6`, `quad8`), `generalized_plane_strain`, and `axisymmetric` with
   twist are refused. `rod3` is small-displacement only.
-- Beams and shells require isotropic linear-elastic materials (orthotropic, plastic, damaging,
-  eroding, and hyperelastic beam/shell materials, `pipe_pressure`, and single-point `points < 2`
-  shell thickness integration are refused); in 2D planar models, beam orientations must lie along Z
+- Beams require isotropic linear-elastic materials, shells and trusses isotropic elastic or J2 plastic ones
+  (plastic, damaging and eroding beam materials, orthotropic and hyperelastic beam or shell
+  materials, `pipe_pressure`, and single-point `points < 2` shell thickness integration are
+  refused); in 2D planar models, beam orientations must lie along Z
   (`Ux, Uy, Rz` active) and applied moments must act about Z. 2D plane/axisymmetric sections cannot
   be mixed with 3D shells, and beam and axisymmetric sections cannot be mixed in one model. A 2D
   model takes Timoshenko beams only (an Euler–Bernoulli section is refused there by the model
@@ -574,4 +629,5 @@ transcribed.
 - T. Belytschko, B. L. Wong, H.-Y. Chiang. *Advances in one-point quadrature shell elements.* CMAME 96(1):93–107, 1992.
 - T. J. R. Hughes, M. Cohen, M. Haroun. *Reduced and selective integration techniques in the finite element analysis of plates.* Nucl. Eng. Des. 46(1):203–222, 1978.
 - T. J. R. Hughes, F. Brezzi. *On drilling degrees of freedom.* CMAME 72(1):105–121, 1989.
+- T. J. R. Hughes, E. Carnoy. *Nonlinear finite element shell formulation accounting for large membrane strains.* CMAME 39(1):69–82, 1983.
 - P.-S. Lee, K.-J. Bathe. *Development of MITC isotropic triangular shell finite elements.* Comput. Struct. 82(11–13):945–962, 2004.

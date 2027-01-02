@@ -1,6 +1,6 @@
 //! Thermal strain in explicit dynamics: a temperature load reached slowly over the step expands
 //! a free bar by α ΔT L without stress; a bar held at both ends carries σ = −E α ΔT, and with
-//! perfectly plastic J2 the stress stops at the yield stress.
+//! perfectly plastic J2 the stress stops at the yield stress. Solids, trusses, beams and shells.
 
 use fieldcraft_explicit::{Limits, solve_explicit};
 use fieldcraft_model::*;
@@ -155,4 +155,130 @@ fn explicit_steps_start_without_initial_fields_and_say_so() {
     let tip = r.nodes.iter().position(|l| *l == 5).unwrap();
     let want = ALPHA * DT * LENGTH;
     assert!((r.frames.last().unwrap().displacement[tip][0] - want).abs() < 0.02 * want);
+}
+
+/// A strip of trusses, beams or shells along x, 4 long in four cells (the shells 1 wide and 0.2
+/// thick, ν = 0.3, their mid-surface off the nodes by `offset`), heated like [`bar`] and held along
+/// x at x = 0 (and at x = L when `clamped`, then flat as well).
+fn strip(kind: ElementKind, nonlinear: bool, clamped: bool, offset: f64, plastic: Option<Plastic>) -> Model {
+    let mut m = Model::default();
+    let shell = matches!(kind, ElementKind::Quad4 | ElementKind::Tri3);
+    let (n, rows) = (4u32, if shell { 2 } else { 1 });
+    for j in 0..rows {
+        for i in 0..=n {
+            m.set_node(1 + i + (n + 1) * j, [f64::from(i), f64::from(j), 0.0]).unwrap();
+        }
+    }
+    let mut next = 1;
+    for i in 1..=n {
+        let above = i + n + 1;
+        let cells = match kind {
+            ElementKind::Quad4 => vec![vec![i, i + 1, above + 1, above]],
+            ElementKind::Tri3 => vec![vec![i, i + 1, above + 1], vec![i, above + 1, above]],
+            _ => vec![vec![i, i + 1]],
+        };
+        for nodes in cells {
+            m.set_element(next, kind, nodes).unwrap();
+            next += 1;
+        }
+    }
+    let all: Vec<u32> = m.nodes().keys().copied().collect();
+    let pick = |f: &dyn Fn([f64; 3]) -> bool| -> Vec<u32> { all.iter().copied().filter(|l| f(m.node(*l).unwrap().xyz)).collect() };
+    let (x0, x1, y0) = (pick(&|p| p[0] < 0.5), pick(&|p| p[0] > LENGTH - 0.5), pick(&|p| p[1] < 0.5));
+    let elements: Vec<u32> = m.elements().keys().copied().collect();
+    m.add_set("all", Set { elements, nodes: all, ..Set::default() }).unwrap();
+    for (name, nodes) in [("x0", x0), ("x1", x1), ("y0", y0)] {
+        m.add_set(name, Set { nodes, ..Set::default() }).unwrap();
+    }
+    let material = Material {
+        elastic: Some(Elastic::Isotropic { young: YOUNG, poisson: 0.3 }),
+        density: Some(1.0),
+        thermal: Some(Thermal { expansion: Some(Directional::Isotropic(ALPHA)), ..Thermal::default() }),
+        plastic,
+        ..Material::default()
+    };
+    m.add_material("Mat", material).unwrap();
+    let section = match kind {
+        ElementKind::Rod2 => SectionKind::Rod { area: 0.1 },
+        ElementKind::Beam2 => SectionKind::Beam { profile: BeamProfile::Circle { radius: 0.2 }, orientation: [0.0, 1.0, 0.0] },
+        _ => SectionKind::Shell { thickness: 0.2, offset, points: 3 },
+    };
+    let integration = if kind == ElementKind::Quad4 { Integration::Reduced } else { Integration::Full };
+    let formulation = Formulation { integration, ..Formulation::default() };
+    m.add_section("strip", Section { set: "all".into(), material: "Mat".into(), kind: section, formulation, reference_point: None }).unwrap();
+    let mut settings = ExplicitDynamic::new(20.0);
+    settings.nonlinear_geometry = nonlinear;
+    let mut step = Step::new("Heat", Procedure::ExplicitDynamic(settings));
+    let zero = Some(0.0);
+    let turns = if kind == ElementKind::Rod2 { None } else { zero };
+    // A truss has no stiffness across its axis: its nodes stay on the line.
+    let flat = if clamped || kind == ElementKind::Rod2 { "all" } else { "x0" };
+    let mut held = vec![
+        ("x0", [zero, None, None, None, None, None]),
+        ("y0", [None, zero, None, None, None, None]),
+        (flat, [None, None, zero, turns, turns, turns]),
+    ];
+    if clamped {
+        held.push(("x1", [zero, None, None, None, None, None]));
+    }
+    for (k, (set, values)) in held.into_iter().enumerate() {
+        let name = format!("hold_{k}");
+        m.add_boundary_condition(&name, BoundaryCondition::Displacement { target: Target::Set(set.into()), values }).unwrap();
+        step.boundary_conditions.insert(name);
+    }
+    m.add_load("warm", Load::Temperature { target: Target::Set("all".into()), value: fieldcraft_model::units::celsius_to_kelvin(DT) }).unwrap();
+    step.loads.insert("warm".into());
+    m.add_step(step, None).unwrap();
+    m
+}
+
+const STRUCTURAL: [ElementKind; 4] = [ElementKind::Rod2, ElementKind::Beam2, ElementKind::Quad4, ElementKind::Tri3];
+
+#[test]
+fn free_trusses_beams_and_shells_expand_without_stress() {
+    for kind in STRUCTURAL {
+        for nonlinear in [true, false] {
+            // An offset shell expands without bending: the strain is uniform through it.
+            let r = solve_explicit(&strip(kind, nonlinear, false, 0.05, None), None, &Limits::default()).unwrap();
+            assert!(!r.warnings.iter().any(|w| w.contains("no thermal strain")), "{:?}", r.warnings);
+            let last = r.frames.last().unwrap();
+            let tip = r.nodes.iter().position(|l| *l == 5).unwrap();
+            let want = ALPHA * DT * LENGTH;
+            let worst = last.stress.iter().flatten().fold(0.0f64, |m, s| m.max(s.abs()));
+            eprintln!("free {kind:?}, nonlinear {nonlinear}: tip {:?} against {want}, stress {worst:.2e}", last.displacement[tip]);
+            assert!((last.displacement[tip][0] - want).abs() < 0.02 * want, "{kind:?}: {:?} vs {want}", last.displacement[tip]);
+            assert!(last.displacement[tip][2].abs() < 0.02 * want, "{kind:?} bends: {:?}", last.displacement[tip]);
+            assert!(worst < 0.02 * YOUNG * ALPHA * DT, "{kind:?}: {worst}");
+        }
+    }
+}
+
+#[test]
+fn clamped_trusses_beams_and_shells_carry_minus_e_alpha_dt_up_to_yield() {
+    let sigma = -YOUNG * ALPHA * DT;
+    for kind in STRUCTURAL {
+        for nonlinear in [true, false] {
+            let r = solve_explicit(&strip(kind, nonlinear, true, 0.0, None), None, &Limits::default()).unwrap();
+            for s in &r.frames.last().unwrap().stress {
+                assert!((s[0] - sigma).abs() < 0.02 * sigma.abs(), "{kind:?}, nonlinear {nonlinear}: {s:?}");
+                assert!(s[1].abs() < 0.02 * sigma.abs(), "free across: {kind:?}, nonlinear {nonlinear}: {s:?}");
+            }
+            if kind == ElementKind::Beam2 {
+                // Explicit beams are elastic.
+                continue;
+            }
+            // Hardening, so that the strain has one distribution along the strip.
+            let (yield_stress, h) = (0.5 * sigma.abs(), 0.1 * YOUNG);
+            let plastic = Plastic::Bilinear { yield_stress, hardening_modulus: h, hardening: Hardening::Isotropic };
+            let stress = (yield_stress + h * ALPHA * DT) / (1.0 + h / YOUNG);
+            let r = solve_explicit(&strip(kind, nonlinear, true, 0.0, Some(plastic)), None, &Limits::default()).unwrap();
+            let last = r.frames.last().unwrap();
+            for (s, ep) in last.stress.iter().zip(&last.plastic_strain) {
+                assert!((s[0] + stress).abs() < 0.02 * sigma.abs(), "{kind:?}, nonlinear {nonlinear}: {s:?} against {stress}");
+                // The strain α ΔT is σ/E elastic and the rest plastic.
+                let want = ALPHA * DT - stress / YOUNG;
+                assert!((ep - want).abs() < 0.1 * want, "{kind:?}, nonlinear {nonlinear}: plastic strain {ep} against {want}");
+            }
+        }
+    }
 }
