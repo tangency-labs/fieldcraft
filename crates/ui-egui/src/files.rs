@@ -263,6 +263,7 @@ fn fresh(command: &str) -> bool {
 
 /// Commands a form runs in the background: they can take a while on a large part.
 pub const BACKGROUND: &[&str] = &[
+    "solve.creeping_flow",
     "results.import.vtu",
     "mesh.import.orphan",
     "deck.read",
@@ -1860,7 +1861,7 @@ impl ModelApp {
     }
 
     /// A finished job's session replaces the window's.
-    fn take_opened(&mut self, o: Opened) {
+    fn take_opened(&mut self, mut o: Opened) {
         // The session it replaces may be large: it is freed off the window thread.
         let mut session = *o.session;
         // Its commands come from where the window's do now (the job may have started from the
@@ -1868,11 +1869,19 @@ impl ModelApp {
         session.origin = self.session.origin;
         session.usage = self.session.usage.clone();
         // The window's preferences outlive a background job that started before a change.
+        let began_in = session.units().clone();
         session.default_units = self.session.default_units.clone();
         session.spacemouse = self.session.spacemouse;
         let result = self.result_on_show();
         let old = std::mem::replace(&mut self.session, session);
         off_thread("fieldcraft drop".into(), move || drop(old));
+        // A solver's whole reply is shown, as when it runs on the window's thread, in the units shown now if they
+        // changed while it ran.
+        let solved = o.command.starts_with("solve.") && crate::reply::is_rich(&o.reply);
+        let mut kept = solved;
+        if solved && began_in != *self.session.units() {
+            kept = fieldcraft_engine::units::restate_reply(o.command, &mut o.reply, &began_in, self.session.units()).is_ok();
+        }
         self.model_changed();
         self.prebuilt = Some(*o.prebuilt);
         if let Some(p) = &o.recent {
@@ -1921,7 +1930,10 @@ impl ModelApp {
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
         // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        if solved && !kept {
+            done.push_str(" — the units changed while it ran: run it again for its details");
+        }
+        if kept || crate::message::keeps_report(o.command, &o.reply) {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
@@ -3848,6 +3860,32 @@ pub(crate) mod tests {
         let text = std::fs::read_to_string(format!("{target}.inp")).unwrap();
         assert!(text.contains("*NODE") || text.contains("*Node"), "{}", &text[..text.len().min(200)]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A solver's job leaves its whole reply in the panel, in the units shown when it ends.
+    #[test]
+    fn a_solver_job_keeps_its_reply_in_the_units_shown() {
+        let moved = [false, true].map(|change| {
+            let mut app = ModelApp::new(Session::default());
+            app.open_sample("cantilever");
+            app.wait_loaded();
+            app.session.model.set_display_units(None);
+            app.reply = None;
+            assert!(app.begin_job("solve.static", json!({}), "Solving".into(), "Solved".into(), None));
+            if change {
+                let si = fieldcraft_model::DisplaySystem::new(fieldcraft_model::units::Preset::MKgS);
+                assert_ne!(si, *app.session.units());
+                app.set_default_units(si);
+            }
+            app.wait_loaded();
+            assert!(app.session.solved_steps().next().is_some());
+            let reply = app.reply.as_ref().unwrap();
+            assert_eq!(reply.command, "solve.static");
+            let length = app.session.units().unit_ref(fieldcraft_model::units::Quantity::Length);
+            assert_eq!(reply.value["units"]["length"], length.symbol());
+            reply.value["max_displacement"]["value"].as_f64().unwrap() * length.factor()
+        });
+        assert!(moved[0] > 0.0 && (moved[1] / moved[0] - 1.0).abs() < 1e-12, "{moved:?}");
     }
 
     /// Export CSV… asks the picker for `<model>-<step>-reactions.csv` and writes it; without a
