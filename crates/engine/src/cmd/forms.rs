@@ -4323,6 +4323,68 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_ACOUSTIC_MODES: &[Field] = &[
+    above_zero("sound_speed", "Speed of sound", D::Velocity)
+        .help("In the fluid at its temperature: air at 20 °C 343 m/s, water at 20 °C 1482 m/s.")
+        .req(),
+    int("modes", "Modes", 1, fieldcraft_solver::acoustic::MAX_MODES as i64).help("Modes to find, lowest first.").def("6"),
+    reference("set", "Fluid", C::Set).help("The solid elements that are the fluid; every solid element when empty.").hint("every solid element"),
+    references("open", "Open faces", C::Set).help("Sets of faces open to the outside, where the pressure is zero; every other face is a rigid wall."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose pressure in each mode the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
+    THREADS,
+];
+pub const SOLVE_ACOUSTIC_RESPONSE: &[Field] = &[
+    above_zero("sound_speed", "Speed of sound", D::Velocity)
+        .help("In the fluid at its temperature: air at 20 °C 343 m/s, water at 20 °C 1482 m/s.")
+        .req(),
+    above_zero("density", "Fluid density", D::Density).help("The density of the fluid at rest: air at 20 °C 1.2 kg/m³, water 998 kg/m³.").req(),
+    above_zero("start_hz", "Start frequency", D::Hertz).help("The sweep's first frequency.").req(),
+    above_zero("stop_hz", "Stop frequency", D::Hertz).help("The sweep's last frequency, at or above the start.").hint("the start"),
+    int("points", "Points", 1, 10_000)
+        .help("Frequencies from start to stop, both included (at least 2 when they differ); each is one factorization.")
+        .def("1"),
+    choice("spacing", "Spacing", &[("linear", "Linear"), ("log", "Logarithmic")])
+        .help("Linear: evenly in frequency. Logarithmic: a constant ratio from one frequency to the next.")
+        .def("\"linear\""),
+    rows(
+        "moving",
+        "Moving walls",
+        &[
+            reference("set", "Faces", C::Set).help("A set of faces of the fluid.").req(),
+            num("velocity", "Velocity", D::Velocity)
+                .help("Amplitude of the velocity along the normal, into the fluid; negative for a wall half a turn out of phase.")
+                .req(),
+        ],
+    )
+    .help("The walls that make the sound.")
+    .req()
+    .non_empty(),
+    rows(
+        "linings",
+        "Absorbing walls",
+        &[
+            reference("set", "Faces", C::Set).help("A set of faces of the fluid.").req(),
+            positive("resistance", "Resistance", D::None)
+                .help("The part of the specific impedance in phase with the velocity, in units of the fluid's density times its sound speed; 1 takes a wave at right angles whole.")
+                .req(),
+            num("reactance", "Reactance", D::None).help("The part a quarter turn ahead: positive for a mass, negative for a spring.").hint("0"),
+        ],
+    )
+    .help("Walls that absorb sound: foam, carpet, a perforated panel, or the end of a duct that goes on.")
+    .hint("none"),
+    reference("set", "Fluid", C::Set).help("The solid elements that are the fluid; every solid element when empty.").hint("every solid element"),
+    references("open", "Open faces", C::Set).help("Sets of faces open to the outside, where the pressure is zero; every other face is a rigid wall."),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose pressure at each frequency the reply gives."),
+    above_zero("reference_pressure", "Reference pressure", D::Stress)
+        .help("The pressure at 0 dB: 20 µPa in air, 1 µPa by custom in water.")
+        .hint("20 µPa"),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

@@ -29,6 +29,8 @@ A step's procedure decides which solver runs it. `solve.run` solves every step i
 
 Before a solve, `model.mass` gives the mass, centre and inertia of the model from its mesh, sections
 and densities: [Mass properties](structural/mass.md).
+The sound in a closed space needs no step: [Acoustic modes](structural/acoustic-modes.md), `solve.acoustic_modes`,
+and [Acoustic response](structural/acoustic-response.md), `solve.acoustic_response`.
 The fatigue of a linear static step is post-processing of its stress: [Fatigue (stress-life)](structural/fatigue.md).
 The structural pages that apply to several procedures: [elements](structural/elements.md),
 [materials](structural/materials.md), [contact](structural/contact.md),

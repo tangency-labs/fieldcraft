@@ -2115,6 +2115,23 @@ mod tests {
         assert_eq!(again.value["expected"]["agrees"], true);
     }
 
+    /// The acoustic solves run off the window thread from their forms too, and their job brings back only the reply. A
+    /// closed pipe sounds at half a wave, c/2L = 857.5 Hz; four linear elements along it read about 2.6 % high.
+    #[test]
+    fn an_acoustic_solve_from_its_form_is_a_job() {
+        assert!(crate::files::is_long("solve.acoustic_modes") && crate::files::is_long("solve.acoustic_response"));
+        let mut app = ModelApp::new(bar_with_motor());
+        let before = app.session.model.clone();
+        app.open_form("solve.acoustic_modes", json!({"sound_speed": 343000, "modes": 1}));
+        app.submit_dialog();
+        assert_eq!(app.loading.as_ref().unwrap().command, "solve.acoustic_modes");
+        app.wait_loaded();
+        let reply = app.reply.as_ref().expect("the reply is open");
+        let hertz = reply.value["modes"][0]["frequency"].as_f64().unwrap();
+        assert!((hertz / 857.5 - 1.0).abs() < 0.05, "{hertz}");
+        assert!(app.session.model == before);
+    }
+
     /// Mass Properties shows the numbers with their units, whether the expected mass is met, what is
     /// not counted, and a table each for the sections and the point masses.
     #[test]
