@@ -280,7 +280,8 @@ fn legend_layout(plot: &Plot, painter: &egui::Painter, view: Rect, rect: Rect, a
     let k = solidcraft_theme::Tokens::get();
     let font = FontId::proportional(k.font_body);
     let line_h = LEGEND_LINE;
-    let bands = plot.contour.as_ref().map(|l| &l.bands);
+    let bands = plot.contour.as_ref().map(|l| l.bands.legend());
+    let bands = bands.as_ref();
     // As wide as its longest line (and the extremes' lines under the swatches).
     let extremes = extreme_lines(plot).into_iter().flatten().map(|(text, _)| text);
     let widest = lines
@@ -332,26 +333,27 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
         y += line_h;
     }
     let (Some(l), Some(extremes)) = (&plot.contour, extreme_lines(plot)) else { return Vec::new() };
+    let bands = &l.bands.legend();
     y += 6.0;
     let stops = t.contour_stops();
     // Round-off among the levels (a range from -1e-15 to 3) reads as 0.
     let scale = l.max.1.abs().max(l.min.1.abs());
     // High values on top, each band's lower boundary written beside its swatch's bottom edge;
     // over a clamped maximum, the "over" band runs up to the field's true maximum.
-    let rows = swatches(&l.bands);
+    let rows = swatches(bands);
     let over = crate::theme::rgb(t.contour_over);
     let swatch_top = y;
-    let swatch_bottom = y + l.bands.count as f32 * band_height + (rows - l.bands.count) as f32 * SWATCH.y;
+    let swatch_bottom = y + bands.count as f32 * band_height + (rows - bands.count) as f32 * SWATCH.y;
     let mut last_label = y;
     // The values are right-aligned on their widest, so their decimal points line up.
-    let highest = if l.bands.over { l.max.1 } else { l.bands.level(l.bands.count) };
-    let value_w = (0..=l.bands.count)
-        .map(|k| l.bands.level(k))
+    let highest = if bands.over { l.max.1 } else { bands.level(bands.count) };
+    let value_w = (0..=bands.count)
+        .map(|k| bands.level(k))
         .chain([highest])
         .map(|v| painter.layout_no_wrap(number_in(v, scale), font.clone(), t.overlay_text).size().x)
         .fold(0.0_f32, f32::max);
     // The under band is the bottom row; the rows above it are the bands in order.
-    let under = l.bands.under_band();
+    let under = bands.under_band();
     for row in (0..rows).rev() {
         let k = match under {
             Some(u) if row == 0 => u,
@@ -359,19 +361,24 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
             None => row,
         };
         let top_row = row + 1 == rows;
-        let h = if l.bands.is_over(k) || l.bands.is_under(k) { SWATCH.y } else { band_height };
+        let h = if bands.is_over(k) || bands.is_under(k) { SWATCH.y } else { band_height };
         let r = Rect::from_min_size(pos2(origin.x + 10.0, y), vec2(SWATCH.x, h));
-        let c = fieldcraft_render::contour::bands_color(&stops, over, &l.bands, k);
-        painter.rect_filled(r, 0.0, Color32::from_rgb(c.0, c.1, c.2));
+        if l.bands.intervals.is_none() || bands.is_over(k) || bands.is_under(k) {
+            let c = fieldcraft_render::contour::bands_color(&stops, over, bands, k);
+            painter.rect_filled(r, 0.0, Color32::from_rgb(c.0, c.1, c.2));
+        } else {
+            let color = |k: Option<u32>| fieldcraft_render::contour::bands_color(&stops, over, &l.bands, k.unwrap_or(0));
+            painter.add(gradient(r, &|share| l.bands.color_at(bands.level(k) * (1.0 - share) + bands.level(k + 1) * share, &color)));
+        }
         if top_row {
-            let top = if l.bands.is_over(k) { l.max.1 } else { l.bands.level(k + 1) };
+            let top = if bands.is_over(k) { l.max.1 } else { bands.level(k + 1) };
             painter.text(pos2(r.right() + 6.0 + value_w, r.top()), Align2::RIGHT_CENTER, number_in(top, scale), font.clone(), t.overlay_text);
         }
         // Keep both end values and leave a readable gap between the remaining tick labels.
         // The selected contour bands and their colours never change when the window shrinks.
         let bottom_row = row == 0;
         if bottom_row || (r.bottom() - last_label >= SWATCH.y && swatch_bottom - r.bottom() >= SWATCH.y) {
-            let level = if l.bands.is_under(k) { l.min.1 } else { l.bands.level(k) };
+            let level = if bands.is_under(k) { l.min.1 } else { bands.level(k) };
             painter.text(pos2(r.right() + 6.0 + value_w, r.bottom()), Align2::RIGHT_CENTER, number_in(level, scale), font.clone(), t.overlay_text);
             last_label = r.bottom();
         }
@@ -390,6 +397,26 @@ fn legend(plot: &Plot, painter: &egui::Painter, layout: Legend, t: &Tokens) -> V
         out.push((r.expand(2.0), node));
     }
     out
+}
+
+/// `r` filled from its bottom edge (share 0) to its top (1) with the colours of a smooth scale.
+fn gradient(r: Rect, color: &impl Fn(f64) -> fieldcraft_render::Rgb) -> egui::Shape {
+    // At least as fine as the scale's own steps, for the fewest intervals.
+    const PIECES: u32 = 20;
+    let mut mesh = egui::Mesh::default();
+    for k in 0..=PIECES {
+        let share = f64::from(k) / f64::from(PIECES);
+        let (c, y) = (color(share), r.bottom() - r.height() * share as f32);
+        for x in [r.left(), r.right()] {
+            mesh.colored_vertex(pos2(x, y), Color32::from_rgb(c.0, c.1, c.2));
+        }
+        if k > 0 {
+            let i = 2 * k;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
+    }
+    egui::Shape::mesh(mesh)
 }
 
 /// Where a label box of `size` goes beside the screen point `at`, kept inside `bounds`: right of
@@ -647,6 +674,15 @@ fn rows(app: &mut ModelApp, plot: &Plot, ui: &mut egui::Ui, t: &Tokens) {
             }
         })
     });
+    if let Some(f) = plot.view.contour {
+        kit::row(ui, "Colours", |ui| {
+            let mut smooth = plot.view.smooth;
+            let tip = "Let the colours run into each other instead of drawing bands. The values stay the same.";
+            if kit::checkbox(ui, "Smooth", &mut smooth).backing_on_hover_text(tip).changed() {
+                run.push(("results.contour", json!({"step": plot.view.step, "field": f.id(), "smooth": smooth})));
+            }
+        });
+    }
     // The legend's range: each end follows the field (Auto) or is clamped, e.g. below a
     // singular peak (#191).
     if let Some(l) = &plot.contour {

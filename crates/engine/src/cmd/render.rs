@@ -12,11 +12,12 @@ use fieldcraft_io::roots::Access;
 use fieldcraft_io::views::{Frames, Hold, Render, RenderFormat};
 use fieldcraft_render::Rgb;
 use fieldcraft_render::caption::{Bar, Colors, Legend};
+use fieldcraft_render::contour::{Bands, bands_color};
 use serde_json::{Value, json};
 
 use super::{file_param, req};
 use crate::requirement::Requirement;
-use crate::results::{Kind, Quantity, unit_of};
+use crate::results::{Field, Kind, Quantity, unit_of};
 use crate::view::{Aim, Palette};
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
@@ -94,6 +95,9 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// The bar's colours: the picture's dark end with light text.
 const BAR: Colors = Colors { background: Rgb(0x1e, 0x22, 0x28), text: Rgb(0xf2, 0xf4, 0xf7), dim: Rgb(0xb8, 0xbf, 0xc9) };
 
+/// The colours a smooth legend is drawn with, about one a pixel.
+const LEGEND_COLORS: u32 = 256;
+
 /// A number of a legend or label: four significant figures, no trailing zeros.
 fn number(v: f64) -> String {
     if !v.is_finite() {
@@ -105,6 +109,13 @@ fn number(v: f64) -> String {
     if text == "-0" { "0".into() } else { text }
 }
 
+/// The colours along a smooth legend of `bands`, as the scene mixes them ([`Bands::color_at`]).
+fn smooth_colors(bands: &Bands, signed: bool, palette: &Palette) -> Vec<Rgb> {
+    let smooth = if signed { bands.centred() } else { *bands }.smoothed();
+    let color = |k: Option<u32>| bands_color(&palette.contour, palette.contour_over, &smooth, k.unwrap_or(0));
+    (0..LEGEND_COLORS).map(|k| smooth.color_at((f64::from(k) + 0.5) / f64::from(LEGEND_COLORS), &color)).collect()
+}
+
 /// The caption bar of a picture showing `report` (the results display's reply).
 fn bar(s: &Session, render: &Render, report: &Value) -> Bar {
     let display = s.units();
@@ -113,12 +124,16 @@ fn bar(s: &Session, render: &Render, report: &Value) -> Bar {
         // The legend's clamp where it has one, else the field's range.
         let end = |k: &str| c["legend"][k].as_f64().or_else(|| c["range"][k]["value"].as_f64());
         let (low, high) = (end("min")?, end("max")?);
-        let bands = s.results_view.as_ref().map_or(crate::results::DEFAULT_BANDS, |v| v.bands);
+        let view = s.results_view.as_ref();
+        let bands = view.map_or(crate::results::DEFAULT_BANDS, |v| v.bands);
         let palette = Palette::LIGHT;
         let stops = palette.contour;
-        let colors = (0..bands).map(|k| fieldcraft_render::contour::band_color(&stops, k, bands)).collect();
+        let colors = match view.filter(|v| v.smooth) {
+            Some(v) => smooth_colors(&Bands::new(0.0, 1.0, bands), v.contour.is_some_and(Field::is_signed), &palette),
+            None => (0..bands).map(|k| fieldcraft_render::contour::band_color(&stops, k, bands)).collect(),
+        };
         let title = c["label"].as_str().map(|l| format!("{l}  ")).unwrap_or_default();
-        Some(Legend { low: format!("{title}{}{unit}", number(low)), high: format!("{}{unit}", number(high)), bands: colors })
+        Some(Legend { low: format!("{title}{}{unit}", number(low)), high: format!("{}{unit}", number(high)), colors, swatches: bands as usize })
     });
     let detail = if render.time_label {
         match (
@@ -377,6 +392,27 @@ mod tests {
         t.execute("results.render.delete", &json!({"name": "Clip"})).unwrap();
         t.execute("view.delete", &json!({"name": "Cutaway"})).unwrap();
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A smooth picture's legend runs through the scene's colours, between its ends' in bands; a signed field's through
+    /// white. In bands it keeps its swatches.
+    #[test]
+    fn a_smooth_picture_has_a_smooth_legend() {
+        let mut s = crate::cmd::views::tests::cutaway();
+        s.execute("view.save", &json!({"name": "V"})).unwrap();
+        let r = s.execute("results.render.save", &json!({"name": "Clip", "view": "V", "size": [64, 64]})).unwrap();
+        assert!(r["render"].is_object(), "{r}");
+        let legend = |s: &Session| bar(s, &s.view.renders[0], &s.results_report()).legend.unwrap();
+        let banded = legend(&s);
+        assert_eq!((banded.colors.len(), banded.swatches), (6, 6));
+        s.execute("results.contour", &json!({"field": "temperature", "smooth": true})).unwrap();
+        let smooth = legend(&s);
+        assert_eq!((smooth.colors.len(), smooth.swatches, &smooth.low, &smooth.high), (LEGEND_COLORS as usize, 6, &banded.low, &banded.high));
+        let step = |w: &[Rgb]| w[0].0.abs_diff(w[1].0).max(w[0].1.abs_diff(w[1].1)).max(w[0].2.abs_diff(w[1].2));
+        assert!(smooth.colors.windows(2).all(|w| step(w) <= 12) && smooth.colors.first() != smooth.colors.last());
+        let signed = smooth_colors(&Bands::new(0.0, 1.0, 6), true, &Palette::LIGHT);
+        let middle = signed[signed.len() / 2];
+        assert!(middle.0.min(middle.1).min(middle.2) > 240, "{middle:?}");
     }
 
     #[test]

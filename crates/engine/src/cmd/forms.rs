@@ -4620,6 +4620,7 @@ pub const CONTOUR: &[Field] = &[
     SOLVED,
     choice("field", "Field", CONTOUR_FIELDS).help("The result shown as colours.").req().def("\"von_mises\""),
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    flag("smooth", "Smooth colours").help("Let the colours run into each other instead of drawing bands. The values stay the same.").def("false"),
     group(
         "range",
         "Legend range",

@@ -435,7 +435,10 @@ pub fn sizes(
                         _ => face.as_ref().is_some_and(|f| r.selects(f)),
                     });
                     if hit {
-                        s.fills.push(SceneFill { tri: SceneTri { p: tri.p, normal: tri.normal, color, normals: tri.normals }, alpha: 0.3 });
+                        s.fills.push(SceneFill {
+                            tri: SceneTri { p: tri.p, normal: tri.normal, color, normals: tri.normals, colors: None },
+                            alpha: 0.3,
+                        });
                         sum = sum + (tri.p[0] + tri.p[1] + tri.p[2]) * (1.0 / 3.0);
                         n += 1;
                     }

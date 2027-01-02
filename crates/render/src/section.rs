@@ -131,7 +131,9 @@ pub fn clip_scene(scene: &mut Scene, plane: &Plane) {
                 let piece = clip_polygon(plane, &t.p);
                 for k in 1..piece.len().saturating_sub(1) {
                     if let (Some(&a), Some(&b), Some(&c)) = (piece.first(), piece.get(k), piece.get(k + 1)) {
-                        scene.tris.push(SceneTri { p: [a, b, c], normals: t.normals.map(|_| [t.normal_at(a), t.normal_at(b), t.normal_at(c)]), ..t });
+                        let p = [a, b, c];
+                        let (normals, colors) = (t.normals.map(|_| p.map(|q| t.normal_at(q))), t.colors.map(|_| p.map(|q| t.color_at(q))));
+                        scene.tris.push(SceneTri { p, normals, colors, ..t });
                     }
                 }
             }
