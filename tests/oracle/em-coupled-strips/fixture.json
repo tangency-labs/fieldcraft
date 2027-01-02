@@ -1,0 +1,29 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "phase21_even": {
+      "band": 0.0003501322572226645,
+      "value": -132.25722266449665
+    },
+    "phase21_odd": {
+      "band": 0.0007001324385247767,
+      "value": -132.43852477675
+    },
+    "s11_even": {
+      "band": 0.000020009550662637926,
+      "value": -9.550662637923823
+    },
+    "s11_odd": {
+      "band": 0.00003500955831719995,
+      "value": -9.558317199944181
+    },
+    "s21_even": {
+      "band": 2.500511525224474e-6,
+      "value": -0.5104967543743868
+    },
+    "s21_odd": {
+      "band": 4.000511525224473e-6,
+      "value": -0.5095429181953582
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+ "title": "Coupled strips from air into a dielectric",
+ "kind": "theory",
+ "source": "The even and the odd TEM mode of two strips in a shield, each a line whose impedance falls by √εᵣ where a dielectric begins: Γ = (1 − √εᵣ)/(1 + √εᵣ) and β = k₀√εᵣ for both; D. M. Pozar, Microwave Engineering, 4th ed., Wiley 2012, §2.3, §3.1, §4.3 and §7.6",
+ "quantities": [
+  {
+   "id": "s11_even",
+   "quantity": "even mode: S11, back at the air end, at 10 GHz (dB)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/db/0/0"},
+   "value": -9.5424250943932,
+   "tolerance": {"absolute": 0.02},
+   "reason": "mesh: order-2 edge elements at the singular edges of thin strips, 4.2e-2 dB off on 1 × 1 × 1 cells, 8.2e-3 on these 2 × 2 × 2 and 3.8e-3 on 3 × 3 × 3 (README); twice this mesh's error, rounded up"
+  },
+  {
+   "id": "s21_even",
+   "quantity": "even mode: S21, into the dielectric, at 10 GHz (dB)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/db/2/0"},
+   "value": -0.5115252244738,
+   "tolerance": {"absolute": 0.0025},
+   "reason": "mesh: order-2 edge elements at the singular edges of thin strips, 5.2e-3 dB off on 1 × 1 × 1 cells, 1.0e-3 on these 2 × 2 × 2 and 4.8e-4 on 3 × 3 × 3 (README); twice this mesh's error, rounded up"
+  },
+  {
+   "id": "phase21_even",
+   "quantity": "even mode: phase of S21 at 10 GHz (degrees)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/phase/2/0"},
+   "value": -132.091381698468,
+   "tolerance": {"absolute": 0.35},
+   "reason": "mesh: order-2 edge elements at the singular edges of thin strips, 0.73 degrees off on 1 × 1 × 1 cells, 0.17 on these 2 × 2 × 2 and 0.09 on 3 × 3 × 3 (README); twice this mesh's error, rounded up"
+  },
+  {
+   "id": "s11_odd",
+   "quantity": "odd mode: S11, back at the air end, at 10 GHz (dB)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/db/1/1"},
+   "value": -9.5424250943932,
+   "tolerance": {"absolute": 0.035},
+   "reason": "mesh: order-2 edge elements at the singular edges of thin strips, 1.0e-1 dB off on 1 × 1 × 1 cells, 1.6e-2 on these 2 × 2 × 2 and 6.6e-3 on 3 × 3 × 3 (README); twice this mesh's error, rounded up"
+  },
+  {
+   "id": "s21_odd",
+   "quantity": "odd mode: S21, into the dielectric, at 10 GHz (dB)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/db/3/1"},
+   "value": -0.5115252244738,
+   "tolerance": {"absolute": 0.004},
+   "reason": "mesh: order-2 edge elements at the singular edges of thin strips, 1.3e-2 dB off on 1 × 1 × 1 cells, 2.0e-3 on these 2 × 2 × 2 and 8.3e-4 on 3 × 3 × 3 (README); twice this mesh's error, rounded up"
+  },
+  {
+   "id": "phase21_odd",
+   "quantity": "odd mode: phase of S21 at 10 GHz (degrees)",
+   "measure": {"command": "results.sparameters", "params": {"step": "Sweep"}, "pointer": "/points/0/phase/3/1"},
+   "value": -132.091381698468,
+   "tolerance": {"absolute": 0.7},
+   "reason": "mesh: order-2 edge elements at the singular edges of thin strips, 1.95 degrees off on 1 × 1 × 1 cells, 0.35 on these 2 × 2 × 2 and 0.16 on 3 × 3 × 3 (README); twice this mesh's error, rounded up"
+  }
+ ]
+}
