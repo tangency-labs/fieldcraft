@@ -4323,6 +4323,34 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_CONSOLIDATION: &[Field] = &[
+    STEP,
+    above_zero("conductivity", "Hydraulic conductivity", D::Velocity)
+        .help("The speed at which the fluid seeps through the solid under a unit gradient of its head: sand about 1e-4 m/s, clay about 1e-9 m/s.")
+        .req(),
+    above_zero("fluid_weight", "Fluid unit weight", D::ForcePerVolume).help("The fluid's weight per volume: water about 9800 N/m³.").req(),
+    references("drained", "Drained sets", C::Set)
+        .help("Sets of faces, edges or nodes where the fluid leaves freely and its pressure is zero; every other surface is sealed.")
+        .req(),
+    above_zero("duration", "Duration", D::Time).help("The time the history covers, from the moment the loads act.").req(),
+    above("biot", "Biot coefficient", D::None, 0.0, 1.0)
+        .help("The share of the pore pressure that the skeleton feels; 1 when its grains do not compress, as in soils.")
+        .def("1"),
+    between("porosity", "Porosity", D::None, 0.0, 1.0).help("The pores' share of the volume; needed when the fluid or the grains compress."),
+    above_zero("fluid_bulk_modulus", "Fluid bulk modulus", D::Stress)
+        .help("How the fluid resists compression: water about 2.2 GPa. One that does not compress when empty.")
+        .hint("incompressible"),
+    int("stages", "Stages", 1, fieldcraft_solver::consolidation::MAX_STAGES as i64)
+        .help("Stages of the history; the increment doubles from each to the next.")
+        .def("8"),
+    int("increments", "Increments per stage", 1, fieldcraft_solver::consolidation::MAX_INCREMENTS as i64)
+        .help("Equal increments in each stage.")
+        .def("10"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Up to 100 nodes whose displacement and pore pressure histories to reply."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
