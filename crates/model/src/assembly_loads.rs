@@ -49,12 +49,17 @@ use std::collections::BTreeMap;
 
 use crate::check::{Resolved, ResolvedSet};
 use crate::linalg::{Rank, spread_rank};
-use crate::nodal::integrate_face;
+use crate::nodal::{ElementNodalLoad, integrate_face};
 use crate::{ElementFace, Load, Model};
 
 /// Nodal forces by node label, sorted.
+#[cfg(test)]
 type Nodal = Vec<(u32, [f64; 3])>;
+/// Per-element nodal forces `(element_label, node_label, [fx, fy, fz])`.
+pub(crate) type ElementNodal = Vec<(u32, u32, [f64; 3])>;
+#[cfg(test)]
 type Outcome = std::result::Result<Nodal, String>;
+type ElementOutcome = std::result::Result<ElementNodal, String>;
 
 /// The coarsest circle a bearing's faces may be meshed with, in segments per turn: below it the
 /// nodes lie too far from the cylinder to be taken for one.
@@ -133,7 +138,7 @@ fn position(n: &[f64], xyz: &[[f64; 3]]) -> [f64; 3] {
 }
 
 /// Sorted, summed nodal forces, every one finite.
-fn finish(name: &str, out: BTreeMap<u32, [f64; 3]>) -> Outcome {
+fn finish(name: &str, out: BTreeMap<u32, [f64; 3]>) -> std::result::Result<Vec<(u32, [f64; 3])>, String> {
     if let Some((n, _)) = out.iter().find(|(_, v)| v.iter().any(|c| !c.is_finite())) {
         return Err(format!("the {name} gives node {n} a force that is not a finite number; check its values"));
     }
@@ -147,6 +152,28 @@ fn accumulate(out: &mut BTreeMap<u32, [f64; 3]>, label: u32, v: [f64; 3]) {
     }
 }
 
+/// Check that every per-element contribution and its nodal sum are finite.
+fn finish_element(name: &str, entries: ElementNodal) -> ElementOutcome {
+    let mut sum = BTreeMap::new();
+    for &(_, label, v) in &entries {
+        if v.iter().any(|c| !c.is_finite()) {
+            return Err(format!("the {name} gives node {label} a force that is not a finite number; check its values"));
+        }
+        accumulate(&mut sum, label, v);
+    }
+    finish(name, sum)?;
+    Ok(entries)
+}
+
+#[cfg(test)]
+fn sum_element(name: &str, entries: &ElementNodal) -> Outcome {
+    let mut sum = BTreeMap::new();
+    for &(_, label, v) in entries {
+        accumulate(&mut sum, label, v);
+    }
+    finish(name, sum)
+}
+
 impl Model {
     /// The node labels and coordinates of an element face.
     fn face_geometry(&self, f: ElementFace) -> std::result::Result<(Vec<u32>, Vec<[f64; 3]>), String> {
@@ -156,22 +183,24 @@ impl Model {
     }
 
     /// Integrate `traction(x, n dA)` (a force per area at x, given the weighted outward normal)
-    /// over a set's faces into consistent nodal forces ∫ Nᵢ t dA.
-    fn integrate_faces(
-        &self,
-        faces: &[ElementFace],
-        mut traction: impl FnMut([f64; 3], [f64; 3]) -> [f64; 3],
-    ) -> std::result::Result<BTreeMap<u32, [f64; 3]>, String> {
-        let mut out = BTreeMap::new();
+    /// over a set's faces into per-element consistent nodal forces ∫_f Nᵢ t dA.
+    fn integrate_faces_by_element(&self, faces: &[ElementFace], mut traction: impl FnMut([f64; 3], [f64; 3]) -> [f64; 3]) -> ElementOutcome {
+        let mut out = Vec::new();
         for f in faces {
             let (labels, xyz) = self.face_geometry(*f)?;
+            let mut face_f = vec![[0.0; 3]; labels.len()];
             integrate_face(&xyz, |n, nda| {
                 let t = traction(position(n, &xyz), nda);
-                for (label, ni) in labels.iter().zip(n) {
-                    accumulate(&mut out, *label, scaled(t, *ni));
+                for (slot, ni) in face_f.iter_mut().zip(n) {
+                    for (sk, tk) in slot.iter_mut().zip(t) {
+                        *sk += tk * ni;
+                    }
                 }
             })
             .map_err(|e| format!("element {} face {}: {e}", f.element, f.face))?;
+            for (label, v) in labels.into_iter().zip(face_f) {
+                out.push((f.element, label, v));
+            }
         }
         Ok(out)
     }
@@ -191,8 +220,8 @@ impl Model {
         found.ok_or_else(|| "the model has no gravity load to take the up direction and gravity from; give `up` and `gravity`".into())
     }
 
-    /// A hydrostatic pressure on a set's faces as nodal forces (module docs).
-    pub(crate) fn hydrostatic_values(
+    /// A hydrostatic pressure on a set's faces as per-element consistent nodal forces (module docs).
+    pub(crate) fn hydrostatic_element_values(
         &self,
         set: &str,
         density: f64,
@@ -200,7 +229,7 @@ impl Model {
         gravity: Option<f64>,
         up: Option<[f64; 3]>,
         r: &Resolved,
-    ) -> Outcome {
+    ) -> ElementOutcome {
         let up = match up {
             Some(u) => unit(u).ok_or("the up direction must be a finite vector that is not zero")?,
             None => unit(self.model_gravity()?.map(|c| -c)).ok_or("the model's gravity has no direction to take up from")?,
@@ -217,28 +246,44 @@ impl Model {
         if faces.is_empty() {
             return Err(format!("set `{set}` has no element faces to press on"));
         }
-        let out = self.integrate_faces(faces, |x, nda| {
+        let out = self.integrate_faces_by_element(faces, |x, nda| {
             let p = rho_g * (level - dot(x, up)).max(0.0);
             scaled(nda, -p)
         })?;
-        finish("hydrostatic pressure", out)
+        finish_element("hydrostatic pressure", out)
     }
 
-    /// A bearing load on a set's cylindrical faces as nodal forces (module docs).
-    pub(crate) fn bearing_values(&self, set: &str, origin: [f64; 3], axis: [f64; 3], force: [f64; 3], r: &Resolved) -> Outcome {
+    /// A hydrostatic pressure on a set's faces as summed nodal forces (module docs).
+    #[cfg(test)]
+    pub(crate) fn hydrostatic_values(
+        &self,
+        set: &str,
+        density: f64,
+        level: f64,
+        gravity: Option<f64>,
+        up: Option<[f64; 3]>,
+        r: &Resolved,
+    ) -> Outcome {
+        let entries = self.hydrostatic_element_values(set, density, level, gravity, up, r)?;
+        sum_element("hydrostatic pressure", &entries)
+    }
+
+    /// A bearing load on a set's cylindrical faces as per-element consistent nodal forces (module docs).
+    pub(crate) fn bearing_element_values(&self, set: &str, origin: [f64; 3], axis: [f64; 3], force: [f64; 3], r: &Resolved) -> ElementOutcome {
         let (pa, pb, cosine, skew) = self.bearing_coefficients(set, origin, axis, force, r)?;
-        let out = cosine
-            .into_iter()
-            .map(|(n, v)| {
-                let w = skew.get(&n).copied().unwrap_or([0.0; 3]);
-                (n, [0, 1, 2].map(|k| pa * v[k] + pb * w[k]))
-            })
-            .collect();
-        finish("bearing load", out)
+        let out = cosine.into_iter().zip(skew).map(|((elem, n, v), (_, _, w))| (elem, n, [0, 1, 2].map(|k| pa * v[k] + pb * w[k]))).collect();
+        finish_element("bearing load", out)
+    }
+
+    /// A bearing load on a set's cylindrical faces as summed nodal forces (module docs).
+    #[cfg(test)]
+    pub(crate) fn bearing_values(&self, set: &str, origin: [f64; 3], axis: [f64; 3], force: [f64; 3], r: &Resolved) -> Outcome {
+        let entries = self.bearing_element_values(set, origin, axis, force, r)?;
+        sum_element("bearing load", &entries)
     }
 
     /// Solve for the `(a, b)` cosine pressure coefficients `p(φ) = cos φ (a + b sin φ)` and unit
-    /// basis nodal force maps (`cosine`, `skew`) of a bearing load.
+    /// basis per-element nodal force lists (`cosine`, `skew`) of a bearing load.
     fn bearing_coefficients(
         &self,
         set: &str,
@@ -246,7 +291,7 @@ impl Model {
         axis: [f64; 3],
         force: [f64; 3],
         r: &Resolved,
-    ) -> std::result::Result<(f64, f64, BTreeMap<u32, [f64; 3]>, BTreeMap<u32, [f64; 3]>), String> {
+    ) -> std::result::Result<(f64, f64, ElementNodal, ElementNodal), String> {
         let a = unit(axis).ok_or("a bearing load's axis must be a finite vector that is not zero")?;
         let along = unit(force).ok_or("a bearing load's force must be a finite vector that is not zero")?;
         if dot(along, a).abs() > BEARING_AXIAL_TOLERANCE {
@@ -295,24 +340,32 @@ impl Model {
         // Two unit shapes on the loaded half (cos φ > 0): cos φ and sin φ cos φ; and the range of
         // sin φ across both quadrature points and loaded-face boundary nodes so edge tension is caught.
         let mut spread = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut cosine = BTreeMap::new();
+        let mut cosine = Vec::new();
+        let mut skew = Vec::new();
+        let mut r_cos = [0.0; 3];
+        let mut r_skew = [0.0; 3];
         for f in faces {
             let (labels, xyz) = self.face_geometry(*f)?;
             let mut face_loaded = false;
             let mut push_sign = 1.0_f64;
+            let mut face_cos = vec![[0.0; 3]; labels.len()];
+            let mut face_skew = vec![[0.0; 3]; labels.len()];
             integrate_face(&xyz, |n, nda| {
                 let x = position(n, &xyz);
-                let t = match angle(x, nda) {
+                let (tc, ts) = match angle(x, nda) {
                     Some((c, s)) if c > 0.0 => {
                         face_loaded = true;
                         push_sign = if dot(nda, radial(x)) < 0.0 { 1.0 } else { -1.0 };
                         spread = (spread.0.min(s), spread.1.max(s));
-                        scaled(nda, -c)
+                        (scaled(nda, -c), scaled(nda, -c * s))
                     }
-                    _ => [0.0; 3],
+                    _ => ([0.0; 3], [0.0; 3]),
                 };
-                for (label, ni) in labels.iter().zip(n) {
-                    accumulate(&mut cosine, *label, scaled(t, *ni));
+                for ((sc, ss), ni) in face_cos.iter_mut().zip(&mut face_skew).zip(n) {
+                    for k in 0..3 {
+                        sc[k] += tc[k] * ni;
+                        ss[k] += ts[k] * ni;
+                    }
                 }
             })
             .map_err(|e| format!("element {} face {}: {e}", f.element, f.face))?;
@@ -327,13 +380,15 @@ impl Model {
                     }
                 }
             }
+            for ((label, vc), vs) in labels.into_iter().zip(face_cos).zip(face_skew) {
+                for k in 0..3 {
+                    r_cos[k] += vc[k];
+                    r_skew[k] += vs[k];
+                }
+                cosine.push((f.element, label, vc));
+                skew.push((f.element, label, vs));
+            }
         }
-        let skew = self.integrate_faces(faces, |x, nda| match angle(x, nda) {
-            Some((c, s)) if c > 0.0 => scaled(nda, -c * s),
-            _ => [0.0; 3],
-        })?;
-        let total = |m: &BTreeMap<u32, [f64; 3]>| m.values().fold([0.0; 3], |s, v| [s[0] + v[0], s[1] + v[1], s[2] + v[2]]);
-        let (r_cos, r_skew) = (total(&cosine), total(&skew));
         // p = a cos φ + b sin φ cos φ with the resultant (target, 0) in (e₁, e₂):
         // [[ma, mb], [mc, md]] (a, b) = (target, 0).
         let (ma, mb, mc, md) = (dot(r_cos, e1), dot(r_skew, e1), dot(r_cos, e2), dot(r_skew, e2));
@@ -355,9 +410,17 @@ impl Model {
         Ok((pa, pb, cosine, skew))
     }
 
-    /// A remote force and moment on a set as nodal forces (module docs).
-    pub(crate) fn remote_values(&self, name: &str, set: &ResolvedSet, point: [f64; 3], force: [f64; 3], moment: [f64; 3]) -> Outcome {
-        let (nodes, centroid, share, lever, scatter): (Vec<u32>, [f64; 3], Vec<f64>, Vec<[f64; 3]>, [[f64; 3]; 3]) = if set.faces.is_empty() {
+    /// A remote force and moment on a set as element-attributed face loads (when the set has
+    /// faces) or nodal forces (when it has nodes only).
+    pub(crate) fn remote_element_values(
+        &self,
+        name: &str,
+        set: &ResolvedSet,
+        point: [f64; 3],
+        force: [f64; 3],
+        moment: [f64; 3],
+    ) -> std::result::Result<ElementNodalLoad, String> {
+        if set.faces.is_empty() {
             if set.nodes.is_empty() {
                 return Err(format!("set `{name}` has no nodes"));
             }
@@ -370,13 +433,13 @@ impl Model {
                 xyz.push(p);
             }
             let count = nodes.len() as f64;
-            let mut c = [0.0; 3];
+            let mut centroid = [0.0; 3];
             for p in &xyz {
-                for (ck, pk) in c.iter_mut().zip(p) {
+                for (ck, pk) in centroid.iter_mut().zip(p) {
                     *ck += pk / count;
                 }
             }
-            let lever: Vec<[f64; 3]> = xyz.iter().map(|p| sub(*p, c)).collect();
+            let lever: Vec<[f64; 3]> = xyz.iter().map(|p| sub(*p, centroid)).collect();
             let mut scatter = [[0.0; 3]; 3];
             for r in &lever {
                 for (a, row) in scatter.iter_mut().enumerate() {
@@ -385,45 +448,78 @@ impl Model {
                     }
                 }
             }
-            (nodes, c, vec![1.0 / count; xyz.len()], lever, scatter)
-        } else {
-            let mut node_set: Vec<u32> = Vec::new();
-            let mut face_nodes_list: Vec<(Vec<u32>, Vec<[f64; 3]>)> = Vec::with_capacity(set.faces.len());
-            for f in &set.faces {
-                let (labels, xyz) = self.face_geometry(*f)?;
-                node_set.extend_from_slice(&labels);
-                face_nodes_list.push((labels, xyz));
-            }
-            node_set.sort_unstable();
-            node_set.dedup();
-            let patches: Vec<(Vec<usize>, Vec<[f64; 3]>)> = face_nodes_list
-                .into_iter()
-                .map(|(labels, xyz)| {
-                    let idx = labels.iter().map(|l| node_set.binary_search(l).unwrap_or(0)).collect();
-                    (idx, xyz)
+            let mc = {
+                let arm = cross(sub(point, centroid), force);
+                [moment[0] + arm[0], moment[1] + arm[1], moment[2] + arm[2]]
+            };
+            let omega = solve_inertia(&scatter, mc, length(moment) + length(sub(point, centroid)) * length(force))
+                .map_err(|why| format!("set `{name}` {why}"))?;
+            let share = 1.0 / count;
+            let out = nodes
+                .iter()
+                .zip(lever)
+                .map(|(&n, p)| {
+                    let spin = cross(omega, p);
+                    (n, [0, 1, 2].map(|k| share * force[k] + spin[k]))
                 })
                 .collect();
-            let fit = crate::nodal::surface_fit(&patches, node_set.len())
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("the faces of set `{name}` have no area to share the load by"))?;
-            (node_set, fit.centroid, fit.share, fit.lever, fit.scatter)
-        };
-        let mc = {
-            let arm = cross(sub(point, centroid), force);
-            [moment[0] + arm[0], moment[1] + arm[1], moment[2] + arm[2]]
-        };
-        let omega = solve_inertia(&scatter, mc, length(moment) + length(sub(point, centroid)) * length(force))
-            .map_err(|why| format!("set `{name}` {why}"))?;
-        let out = nodes
+            return finish("remote load", out).map(ElementNodalLoad::Nodal);
+        }
+        let mut node_set: Vec<u32> = Vec::new();
+        let mut face_nodes_list: Vec<(u32, Vec<u32>, Vec<[f64; 3]>)> = Vec::with_capacity(set.faces.len());
+        for f in &set.faces {
+            let (labels, xyz) = self.face_geometry(*f)?;
+            node_set.extend_from_slice(&labels);
+            face_nodes_list.push((f.element, labels, xyz));
+        }
+        node_set.sort_unstable();
+        node_set.dedup();
+        let patches: Vec<(Vec<usize>, Vec<[f64; 3]>)> = face_nodes_list
             .iter()
-            .zip(share)
-            .zip(lever)
-            .map(|((&n, s), p)| {
-                let spin = cross(omega, p);
-                (n, [0, 1, 2].map(|k| s * force[k] + spin[k]))
+            .map(|(_, labels, xyz)| {
+                let idx = labels.iter().map(|l| node_set.binary_search(l).unwrap_or(0)).collect();
+                (idx, xyz.clone())
             })
             .collect();
-        finish("remote load", out)
+        let fit = crate::nodal::surface_fit(&patches, node_set.len())
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("the faces of set `{name}` have no area to share the load by"))?;
+        let mc = {
+            let arm = cross(sub(point, fit.centroid), force);
+            [moment[0] + arm[0], moment[1] + arm[1], moment[2] + arm[2]]
+        };
+        let omega = solve_inertia(&fit.scatter, mc, length(moment) + length(sub(point, fit.centroid)) * length(force))
+            .map_err(|why| format!("set `{name}` {why}"))?;
+        let inv_area = 1.0 / fit.area;
+        let mut entries = Vec::new();
+        for (elem, labels, xyz) in face_nodes_list {
+            let mut face_f = vec![[0.0; 3]; labels.len()];
+            integrate_face(&xyz, |shape, nda| {
+                let da = (nda[0] * nda[0] + nda[1] * nda[1] + nda[2] * nda[2]).sqrt();
+                let xh = position(shape, &xyz);
+                let spin = cross(omega, sub(xh, fit.centroid));
+                let t = [0, 1, 2].map(|k| inv_area * force[k] + spin[k]);
+                for (slot, &ni) in face_f.iter_mut().zip(shape) {
+                    for (sk, tk) in slot.iter_mut().zip(t) {
+                        *sk += ni * tk * da;
+                    }
+                }
+            })
+            .map_err(|e| format!("element {elem}: {e}"))?;
+            for (label, v) in labels.into_iter().zip(face_f) {
+                entries.push((elem, label, v));
+            }
+        }
+        finish_element("remote load", entries).map(ElementNodalLoad::ByElement)
+    }
+
+    /// A remote force and moment on a set as summed nodal forces (module docs).
+    #[cfg(test)]
+    pub(crate) fn remote_values(&self, name: &str, set: &ResolvedSet, point: [f64; 3], force: [f64; 3], moment: [f64; 3]) -> Outcome {
+        match self.remote_element_values(name, set, point, force, moment)? {
+            ElementNodalLoad::ByElement(entries) => sum_element("remote load", &entries),
+            ElementNodalLoad::Nodal(values) => Ok(values),
+        }
     }
 }
 

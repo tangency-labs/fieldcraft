@@ -56,7 +56,7 @@
 //! **Scope.** Linear and quadratic solid faces (tri3, quad4, tri6, quad8, including mixed
 //! linear/quadratic pairs) in 3D models; explicit dynamics refuses ties by name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::DofKind;
 use fieldcraft_fem::contact::{Aabb, Grid, bounds};
@@ -154,23 +154,40 @@ pub(crate) struct TieNodes<'a, F> {
     pub faces: F,
 }
 
-/// The constraint rows of the ties, one per secondary node (of one tie or several) and kind in
-/// `kinds` (secondary nodes by slot, kinds in order); `dof(slot, kind)` numbers the degrees of
-/// freedom. The same mortar weights tie displacements (the translations) and temperatures (one
-/// scalar per node). Warnings name the secondary nodes left free and those several ties share.
-pub(crate) fn rows_of<'m, F>(
-    model: &'m Model,
-    nodes: &TieNodes<'_, F>,
-    kinds: &[DofKind],
-    dof: impl Fn(usize, DofKind) -> Result<usize>,
-    warnings: &mut Vec<String>,
-) -> Result<Vec<Row<'m>>>
+/// Participating node slots of one named mortar tie.
+pub(crate) struct TieParticipants {
+    /// Tied secondary node slots (plus corner slots referenced by tied quadratic mid-side rows).
+    pub secondary: Vec<usize>,
+    /// Main node slots receiving non-negligible mortar weights from this tie.
+    pub main: Vec<usize>,
+    /// Secondary nodes left untied outside the position tolerance.
+    pub untied: usize,
+    /// Tied secondary nodes shared with at least one other tie.
+    pub shared: usize,
+}
+
+struct Paired<'m> {
+    follows: BTreeMap<usize, (Vec<&'m str>, Vec<(usize, f64)>)>,
+    per_tie: BTreeMap<&'m str, TieParticipants>,
+}
+
+#[derive(Default)]
+struct TieAccum {
+    secondary: BTreeSet<usize>,
+    main: BTreeSet<usize>,
+    untied: usize,
+    shared: usize,
+}
+
+fn pair<'m, F>(model: &'m Model, nodes: &TieNodes<'_, F>, warnings: &mut Vec<String>) -> Result<Paired<'m>>
 where
     F: Fn(&str, &str) -> Result<Vec<TieFace>>,
 {
     // Per secondary node (slot): the ties it is a secondary node of, and its main nodes'
     // weights M_AJ summed over them.
     let mut held: BTreeMap<usize, (Vec<&'m str>, BTreeMap<usize, f64>)> = BTreeMap::new();
+    // Per (tie, secondary node): main node raw mortar weights M_AJ from that tie alone.
+    let mut by_tie: BTreeMap<(&'m str, usize), BTreeMap<usize, f64>> = BTreeMap::new();
     // Per secondary quadratic mid-side node (slot): its two corner slots (sorted) and face node
     // count (6 for tri6, 8 for quad8), which fixes the basis transformation parameter α.
     let mut mid_sides: BTreeMap<usize, (usize, usize, usize)> = BTreeMap::new();
@@ -240,8 +257,10 @@ where
                 }
                 for (a, s) in f.nodes.iter().enumerate() {
                     let (_, row) = held.entry(*s).or_default();
+                    let tie_row = by_tie.entry((name.as_str(), *s)).or_default();
                     for (j, mn) in m.nodes.iter().enumerate() {
                         *row.entry(*mn).or_insert(0.0) += local[a][j];
+                        *tie_row.entry(*mn).or_insert(0.0) += local[a][j];
                     }
                 }
             }
@@ -252,22 +271,56 @@ where
     // constraints that nearly repeat each other (#389).
     let mut free: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
     let mut shared: BTreeMap<Vec<&str>, Vec<u32>> = BTreeMap::new();
+    let mut per_tie_sets: BTreeMap<&'m str, TieAccum> = model.ties().keys().map(|n| (n.as_str(), TieAccum::default())).collect();
     // Per held node: its ties and the nodes it follows (main nodes, plus the two edge corners
     // with weight α at quadratic mid-side nodes from u_m = α(u_c1 + u_c2) + (1 − 2α) û_m).
-    let mut follows: BTreeMap<usize, (&Vec<&'m str>, Vec<(usize, f64)>)> = BTreeMap::new();
+    let mut follows: BTreeMap<usize, (Vec<&'m str>, Vec<(usize, f64)>)> = BTreeMap::new();
     for (node, (ties, row)) in &held {
         let Some(&name) = ties.first() else { continue };
         let total: f64 = row.values().sum();
         if !(total.abs() > 0.0 && total.is_finite()) {
             free.entry(name).or_default().push(label(*node));
+            for &tie_name in ties {
+                per_tie_sets.entry(tie_name).or_default().untied += 1;
+            }
             continue;
         }
-        if ties.len() > 1 {
-            shared.entry(ties.clone()).or_default().push(label(*node));
+        let active_ties: Vec<&'m str> = ties
+            .iter()
+            .copied()
+            .filter(|&tie_name| {
+                by_tie.get(&(tie_name, *node)).is_some_and(|w_map| {
+                    let s: f64 = w_map.values().sum();
+                    s.abs() > 0.0 && s.is_finite()
+                })
+            })
+            .collect();
+        if active_ties.len() > 1 {
+            shared.entry(active_ties.clone()).or_default().push(label(*node));
+        }
+        let scale = if let Some(&(_, _, count)) = mid_sides.get(node) { 1.0 - 2.0 * alpha(count) } else { 1.0 };
+        for &tie_name in ties {
+            let entry = per_tie_sets.entry(tie_name).or_default();
+            if !active_ties.contains(&tie_name) {
+                entry.untied += 1;
+                continue;
+            }
+            entry.secondary.insert(*node);
+            if let Some(&(c1, c2, _)) = mid_sides.get(node) {
+                entry.secondary.insert(c1);
+                entry.secondary.insert(c2);
+            }
+            if active_ties.len() > 1 {
+                entry.shared += 1;
+            }
+            for (mn, w) in by_tie.get(&(tie_name, *node)).into_iter().flatten() {
+                if (scale * (*w / total)).abs() > NEGLIGIBLE {
+                    entry.main.insert(*mn);
+                }
+            }
         }
         let terms: Vec<(usize, f64)> = if let Some(&(c1, c2, count)) = mid_sides.get(node) {
             let a = alpha(count);
-            let scale = 1.0 - 2.0 * a;
             let mut merged: BTreeMap<usize, f64> = BTreeMap::new();
             for (j, w) in row {
                 *merged.entry(*j).or_insert(0.0) += scale * (w / total);
@@ -278,7 +331,7 @@ where
         } else {
             row.iter().map(|(j, w)| (*j, w / total)).filter(|(_, w)| w.abs() > NEGLIGIBLE).collect()
         };
-        follows.insert(*node, (ties, terms));
+        follows.insert(*node, (ties.clone(), terms));
     }
     // A node may not follow a node that follows it (a tie each way on one interface): the two
     // constraints would hold both twice.
@@ -301,18 +354,6 @@ where
             }
         }
     }
-    let mut out = Vec::new();
-    for (node, (ties, terms)) in &follows {
-        let Some(&name) = ties.first() else { continue };
-        for &kind in kinds {
-            let pivot = dof(*node, kind)?;
-            let mut row = vec![(pivot, 1.0)];
-            for (j, w) in terms {
-                row.push((dof(*j, kind)?, -w));
-            }
-            out.push(Row { terms: row, pivot, value: 0.0, coupling: name, source: Source::Tie });
-        }
-    }
     for (name, list) in &free {
         warnings.push(format!(
             "tie `{name}`: {} secondary node(s) have no main face within the position tolerance and stay free (node {} first)",
@@ -329,7 +370,70 @@ where
             list.first().copied().unwrap_or(0)
         ));
     }
+    let per_tie = per_tie_sets
+        .into_iter()
+        .map(|(k, a)| {
+            (
+                k,
+                TieParticipants {
+                    secondary: a.secondary.into_iter().collect(),
+                    main: a.main.into_iter().collect(),
+                    untied: a.untied,
+                    shared: a.shared,
+                },
+            )
+        })
+        .collect();
+    Ok(Paired { follows, per_tie })
+}
+
+/// The constraint rows of the ties, one per secondary node (of one tie or several) and kind in
+/// `kinds` (secondary nodes by slot, kinds in order); `dof(slot, kind)` numbers the degrees of
+/// freedom. The same mortar weights tie displacements (the translations) and temperatures (one
+/// scalar per node). Warnings name the secondary nodes left free and those several ties share.
+pub(crate) fn rows_of<'m, F>(
+    model: &'m Model,
+    nodes: &TieNodes<'_, F>,
+    kinds: &[DofKind],
+    dof: impl Fn(usize, DofKind) -> Result<usize>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Row<'m>>>
+where
+    F: Fn(&str, &str) -> Result<Vec<TieFace>>,
+{
+    let paired = pair(model, nodes, warnings)?;
+    let mut out = Vec::new();
+    for (node, (ties, terms)) in &paired.follows {
+        let Some(&name) = ties.first() else { continue };
+        for &kind in kinds {
+            let pivot = dof(*node, kind)?;
+            let mut row = vec![(pivot, 1.0)];
+            for (j, w) in terms {
+                row.push((dof(*j, kind)?, -w));
+            }
+            out.push(Row { terms: row, pivot, value: 0.0, coupling: name, source: Source::Tie });
+        }
+    }
     Ok(out)
+}
+
+/// The participating secondary and main node slots of tie `tie_name`.
+pub(crate) fn participants(model: &Model, resolved: &Resolved, mesh: &Mesh, tie_name: &str) -> Result<TieParticipants> {
+    if model.tie(tie_name).is_none() {
+        return Err(Error::Invalid(format!("no tie `{tie_name}`")));
+    }
+    if mesh.theory.is_some() {
+        return Err(Error::NotSupported(format!("free-body forces on tie `{tie_name}` in 2D models")));
+    }
+    let nodes = TieNodes {
+        xyz: &mesh.xyz,
+        labels: &mesh.labels,
+        faces: |owner: &str, set: &str| -> Result<Vec<TieFace>> {
+            Ok(faces(model, resolved, mesh, owner, set, true)?.into_iter().map(|f| TieFace { nodes: f.nodes, thickness: f.thickness }).collect())
+        },
+    };
+    let mut paired = pair(model, &nodes, &mut Vec::new())?;
+    paired.per_tie.remove(tie_name).ok_or_else(|| Error::Invalid(format!("no tie `{tie_name}`")))
 }
 
 /// The displacement constraint rows of every tie in a structural analysis (three translations
