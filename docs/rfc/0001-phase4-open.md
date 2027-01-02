@@ -80,12 +80,12 @@ r e^{jkr} E_θ, E_φ, the directivity and, for a plane wave, the bistatic radar 
 For a port-driven step, the solver repeats the transform for each port drive, with every other
 port matched. A propagating port's field is scaled to 1 W incident power; a below-cutoff port has
 no incident power and its field is null. Directivity uses the Huygens-box radiated power. Gain
-uses accepted power, 1 − |S_pp|², and realized gain uses 1 W incident power; the accepted power is
+uses accepted power, 1 − |S_pp|² (on a port of several modes less what returns in the others too), and realized gain uses 1 W incident power; the accepted power is
 exact for the discrete problem, and one within its rounding of none gives no gain (the proof is in
 `driven.rs`, "Far field"). The Huygens box must strictly enclose every port face, as well as the radiating/scattering region, and remain inside
 the vacuum outside the matched layer. Pattern and transformation work limits count each
-frequency and port drive. `results.far_field` selects the port whose stored pattern it returns.
-Port-driven fields and gains are stored in result schema 3; earlier source-driven and lumped-port
+frequency and port drive. `results.far_field` selects the port, and the mode of a port of several, whose stored pattern it returns.
+Port-driven fields and gains are stored in result schema 3, and with a port of several modes in schema 4; earlier source-driven and lumped-port
 schemas remain readable.
 
 ## 3. Verification

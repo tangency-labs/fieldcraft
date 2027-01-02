@@ -87,8 +87,63 @@ fn port_far_fields() -> DrivenResult {
         point.far_field = None;
         point.port_far_fields = Some(vec![port_field(1, 1e-3, 1.25), PortFarField { port: 2, far_field: None }]);
     }
-    assert_eq!(driven::schema(&r), driven::SCHEMA);
+    assert_eq!(driven::schema(&r), driven::PORT_FAR_FIELD_SCHEMA);
     r
+}
+
+/// Port 1 with a second mode: `r`'s first row, column and far field again under another name.
+fn with_two_modes(mut r: DrivenResult) -> DrivenResult {
+    r.ports[0].mode = "TEM even".into();
+    r.ports.insert(1, PortMode { mode: "TEM odd".into(), ..port(1) });
+    for p in &mut r.points {
+        for row in &mut p.s {
+            row.insert(1, [0.25, row[0][1]]);
+        }
+        p.s.insert(1, p.s[0].iter().map(|[re, im]| [re + 0.5, *im]).collect());
+        p.beta.insert(1, p.beta[0]);
+        p.absorbed.insert(1, Some(0.125));
+        if let Some(fields) = &mut p.port_far_fields {
+            let mut odd = fields[0].clone();
+            odd.far_field.as_mut().unwrap().power = 2e-3;
+            fields.insert(1, odd);
+        }
+    }
+    r
+}
+
+/// A port of two modes reads back row by row with and without port far fields, under a schema older versions leave
+/// out; a result whose ports have one mode each keeps its own.
+#[test]
+fn a_port_of_two_modes_reads_back() {
+    for one in [result(), port_far_fields()] {
+        let two = with_two_modes(one.clone());
+        assert!(driven::schema(&one) < driven::SCHEMA);
+        assert_eq!((driven::schema(&two), two.mode_numbers()), (driven::SCHEMA, Some(vec![1, 2, 1])));
+        common::assert_bit_exact(SolvedRef::Implicit(&StepResult::Driven(two)));
+    }
+}
+
+#[test]
+fn modes_a_reader_could_not_tell_apart_are_refused() {
+    let refused = |what: &str, f: &dyn Fn(&mut DrivenResult)| {
+        let mut bad = with_two_modes(port_far_fields());
+        f(&mut bad);
+        let e = common::round_trip(SolvedRef::Implicit(&StepResult::Driven(bad)));
+        assert!(matches!(e, Err(Error::Invalid(_))), "{what}: {e:?}");
+    };
+    refused("two modes of one name", &|r| r.ports[1].mode = "TEM even".into());
+    refused("a port's modes apart", &|r| r.ports.swap(1, 2));
+    refused("a far field a mode short", &|r| {
+        r.points[0].port_far_fields.as_mut().unwrap().remove(1);
+    });
+    refused("a lumped port of two rows", &|r| {
+        for m in &mut r.ports[..2] {
+            *m = PortMode { mode: LUMPED.into(), cutoff: None, next_cutoff: None, resistance: Some(50.0), ..port(1) };
+        }
+        for p in &mut r.points {
+            (p.beta[0], p.beta[1]) = (None, None);
+        }
+    });
 }
 
 #[test]
@@ -233,30 +288,31 @@ fn a_driven_result_readers_could_not_index_is_refused() {
     });
 }
 
-/// A schema-3 result whose `port_points` table is missing or corrupt is refused when read, not indexed past.
+/// A result with port far fields whose `port_points` table is missing or corrupt is refused when read, not indexed past.
 #[test]
-fn schema_three_port_tables_are_required_and_validated() {
+fn port_far_field_tables_are_required_and_validated() {
     use fieldcraft_io::rstore::kinds::{read_solved, write_solved};
     use fieldcraft_io::rstore::{Encoding, ReadBudget};
     use fieldcraft_io::store::{Key, MemoryStore, WriteStore};
 
     const BUDGET: u64 = 1 << 30;
-    let r = port_far_fields();
-    let step = StepResult::Driven(r);
-    let stored = || {
-        let mut store = MemoryStore::new(BUDGET);
-        let w = write_solved(&mut store, Key::new("s-port").unwrap(), SolvedRef::Implicit(&step), driven::KIND, Encoding::LOSSLESS).unwrap();
-        assert_eq!((w.kind, w.schema), (driven::KIND, driven::SCHEMA));
-        store
-    };
-    let read = |store: &MemoryStore| read_solved(store, Key::new("s-port").unwrap(), driven::KIND, driven::SCHEMA, &ReadBudget::new(BUDGET));
+    for (r, schema) in [(port_far_fields(), driven::PORT_FAR_FIELD_SCHEMA), (with_two_modes(port_far_fields()), driven::SCHEMA)] {
+        let step = StepResult::Driven(r);
+        let stored = || {
+            let mut store = MemoryStore::new(BUDGET);
+            let w = write_solved(&mut store, Key::new("s-port").unwrap(), SolvedRef::Implicit(&step), driven::KIND, Encoding::LOSSLESS).unwrap();
+            assert_eq!((w.kind, w.schema), (driven::KIND, schema));
+            store
+        };
+        let read = |store: &MemoryStore| read_solved(store, Key::new("s-port").unwrap(), driven::KIND, schema, &ReadBudget::new(BUDGET));
 
-    let mut missing = stored();
-    missing.erase_prefix(&Key::new("s-port/tables/port_points").unwrap()).unwrap();
-    assert!(read(&missing).is_err(), "the port table is missing");
+        let mut missing = stored();
+        missing.erase_prefix(&Key::new("s-port/tables/port_points").unwrap()).unwrap();
+        assert!(read(&missing).is_err(), "the port table is missing");
 
-    let mut garbage = stored();
-    let meta = Key::new("s-port/tables/port_points/far_field_present/zarr.json").unwrap();
-    garbage.set(&meta, b"not zarr metadata").unwrap();
-    assert!(read(&garbage).is_err(), "the port table metadata is garbage");
+        let mut garbage = stored();
+        let meta = Key::new("s-port/tables/port_points/far_field_present/zarr.json").unwrap();
+        garbage.set(&meta, b"not zarr metadata").unwrap();
+        assert!(read(&garbage).is_err(), "the port table metadata is garbage");
+    }
 }

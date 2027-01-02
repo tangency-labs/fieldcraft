@@ -7,30 +7,41 @@
 //! the S-matrix as ragged (re, im) records row by row (`ports²` of them), β per port as (re, im), the absorbed share per
 //! port, the source far field's flag and power, and its pattern as ragged records. Schema 3 adds
 //! one far field and pattern per port and frequency, including the IEEE gain and realized gain.
+//! Schema 4 has a port of several modes: a row of `ports`, and so of S and of each array per port, for each
+//! mode, a port's rows together and in the order of its mode numbers, which are not stored; its head says
+//! whether there are port far fields.
 //! An absent absorbed share, directivity, cross-section, gain, power or resistance is NaN, as are
 //! a lumped port's cutoffs and β: the check holds every present one finite, so NaN stands for
 //! absent alone.
+
+use std::collections::BTreeSet;
 
 use fieldcraft_solver::analysis::Stats;
 use fieldcraft_solver::driven::{DrivenPoint, DrivenResult, FarFieldPoint, LUMPED, PatternPoint, PortFarField, PortMode};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::common::{ascending, check_count, head_value, next_of, ragged, ragged_offsets, read_head, records, scalars};
+use super::common::{check_count, head_value, next_of, ragged, ragged_offsets, read_head, records, scalars};
 use crate::rstore::{Encoding, StepReader, StepWriter};
 use crate::store::{ReadStore, WriteStore};
 use crate::{Error, Result};
 
 pub const KIND: &str = "driven";
+/// The newest schema.
+pub const SCHEMA: u32 = MODES_SCHEMA;
+/// Schema 4 has ports of several modes.
+pub const MODES_SCHEMA: u32 = 4;
 /// Schema 3 has port-driven far fields and gains.
-pub const SCHEMA: u32 = 3;
+pub const PORT_FAR_FIELD_SCHEMA: u32 = 3;
 pub const LUMPED_SCHEMA: u32 = 2;
 
-/// A driven result's schema: schema 1 has waveguide ports, schema 2 adds lumped ports and schema
-/// 3 adds port-driven far fields.
+/// A driven result's schema: schema 1 has waveguide ports, schema 2 adds lumped ports, schema
+/// 3 port-driven far fields and schema 4 ports of several modes.
 pub fn schema(r: &DrivenResult) -> u32 {
-    if r.points.iter().any(|p| p.port_far_fields.is_some()) {
-        SCHEMA
+    if r.mode_numbers().is_some() {
+        MODES_SCHEMA
+    } else if r.points.iter().any(|p| p.port_far_fields.is_some()) {
+        PORT_FAR_FIELD_SCHEMA
     } else if r.ports.iter().any(|p| p.resistance.is_some()) {
         LUMPED_SCHEMA
     } else {
@@ -49,6 +60,9 @@ struct Head {
     step: String,
     order: u8,
     stats: Stats,
+    /// Whether a result of schema 4 or later has port far fields; schema 3 always has them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    port_far_fields: bool,
 }
 
 /// Checks the result, then writes it.
@@ -71,14 +85,16 @@ pub(super) fn write_unchecked<S: WriteStore + ?Sized>(
         write_points(store, w, &r.points)?;
     }
     w.strings(store, "warnings", &r.warnings)?;
-    let head = Head { step: r.step.clone(), order: r.order, stats: r.stats.clone() };
+    let port_far_fields = schema(r) >= MODES_SCHEMA && r.points.iter().any(|p| p.port_far_fields.is_some());
+    let head = Head { step: r.step.clone(), order: r.order, stats: r.stats.clone(), port_far_fields };
     Ok((head_value(&head, "the driven head")?, Vec::new()))
 }
 
 pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, schema: u32) -> Result<DrivenResult> {
     let head: Head = read_head(r, "the driven head")?;
     let ports = read_ports(r)?;
-    let points = read_points(r, schema, &ports)?;
+    let port_far_fields = schema == PORT_FAR_FIELD_SCHEMA || head.port_far_fields;
+    let points = read_points(r, port_far_fields, &ports)?;
     Ok(DrivenResult { step: head.step, ports, points, order: head.order, stats: head.stats, warnings: r.strings("warnings")? })
 }
 
@@ -163,7 +179,7 @@ fn write_points<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, point
     Ok(())
 }
 
-fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, schema: u32, ports: &[PortMode]) -> Result<Vec<DrivenPoint>> {
+fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, has_port_far_fields: bool, ports: &[PortMode]) -> Result<Vec<DrivenPoint>> {
     let frequency = r.column_f64("points", "frequency", 1)?;
     let count = frequency.len();
     let s = ragged::<_, 2>(r, "tables/points/s", count)?;
@@ -174,10 +190,10 @@ fn read_points<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, schema: u32, ports:
     let power = r.column_f64("points", "far_field_power", 1)?;
     check_count("the far-field powers", power.len(), count, false)?;
     let pattern = ragged::<_, PATTERN>(r, "tables/points/pattern", count)?;
-    let port_far_fields = if schema >= SCHEMA {
+    let port_far_fields = if has_port_far_fields {
         let rows = count.checked_mul(ports.len()).ok_or_else(|| Error::Limit("the port far-field count overflows".into()))?;
         if ports.is_empty() {
-            return Err(Error::Invalid("schema 3 has port far fields but no ports".into()));
+            return Err(Error::Invalid("it has port far fields but no ports".into()));
         }
         let present = r.column_bool("port_points", "far_field_present")?;
         check_count("the port far-field flags", present.len(), rows, false)?;
@@ -307,13 +323,24 @@ fn check_far_field(f: &FarFieldPoint, directions: &mut Option<usize>) -> Result<
     Ok(())
 }
 
-/// A driven result is checked for what its readers index: ascending ports with finite sides and cutoffs; per
+/// A driven result is checked for what its readers index: ascending ports with finite sides and cutoffs, one of several
+/// modes as rows side by side with names of their own; per
 /// frequency (positive, ascending) an S-matrix of ports × ports, a β and an absorbed share per port, and far fields
 /// that all hold the same directions, each value finite.
 pub fn check(d: &DrivenResult) -> Result<()> {
     let n = d.ports.len();
-    if !ascending(&d.ports.iter().map(|m| m.port).collect::<Vec<_>>()) {
+    if !d.ports.is_sorted_by_key(|m| m.port) {
         return Err(Error::Invalid("its ports do not ascend".into()));
+    }
+    let mut names = BTreeSet::new();
+    for (k, m) in d.ports.iter().enumerate() {
+        let beside = k.checked_sub(1).and_then(|k| d.ports.get(k)).is_some_and(|a| a.port == m.port && (a.mode == LUMPED || m.mode == LUMPED));
+        if beside || !names.insert((m.port, m.mode.as_str())) {
+            return Err(Error::Invalid(format!(
+                "port {} has the mode `{}` beside another: a port's modes have names of their own, and a lumped port is one alone",
+                m.port, m.mode
+            )));
+        }
     }
     if d.ports.iter().any(|m| ![Some(m.width), Some(m.height), m.cutoff, m.next_cutoff].iter().flatten().all(|x| x.is_finite())) {
         return Err(Error::Invalid("a port's sides or cutoffs are not finite numbers".into()));
