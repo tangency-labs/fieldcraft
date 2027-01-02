@@ -63,13 +63,13 @@ pub(crate) struct Triangle {
 
 impl Triangle {
     /// The edges, each by its sorted labels.
-    fn edges(&self) -> [[u32; 2]; 3] {
+    pub(crate) fn edges(&self) -> [[u32; 2]; 3] {
         let [a, b, c] = self.labels;
         [edge(a, b), edge(b, c), edge(a, c)]
     }
 
     /// The area and the gradients of the three area coordinates, in the triangle's plane.
-    fn gradients(&self) -> Result<(f64, [Vec3; 3])> {
+    pub(crate) fn gradients(&self) -> Result<(f64, [Vec3; 3])> {
         let [a, b, c] = self.corners;
         let n = cross(sub(b, a), sub(c, a));
         // |n| without squaring its parts, which underflow on a tiny triangle.
@@ -84,12 +84,12 @@ impl Triangle {
     }
 }
 
-fn edge(a: u32, b: u32) -> [u32; 2] {
+pub(crate) fn edge(a: u32, b: u32) -> [u32; 2] {
     [a.min(b), a.max(b)]
 }
 
 /// The triangles on each edge, by the edge's sorted labels.
-fn edge_triangles(triangles: &[Triangle]) -> BTreeMap<[u32; 2], Vec<usize>> {
+pub(crate) fn edge_triangles(triangles: &[Triangle]) -> BTreeMap<[u32; 2], Vec<usize>> {
     let mut edges: BTreeMap<[u32; 2], Vec<usize>> = BTreeMap::new();
     for (i, t) in triangles.iter().enumerate() {
         for e in t.edges() {
@@ -100,7 +100,7 @@ fn edge_triangles(triangles: &[Triangle]) -> BTreeMap<[u32; 2], Vec<usize>> {
 }
 
 /// A place of a Lagrange function: a corner `[n, n]` or an edge's middle `[a, b]`, a < b.
-type FunctionSite = [u32; 2];
+pub(crate) type FunctionSite = [u32; 2];
 
 /// The rims of a ring: each one's corners and edges.
 #[derive(Debug)]
@@ -212,6 +212,33 @@ fn part_of<K: Copy + Ord>(links: impl IntoIterator<Item = (K, K)>) -> BTreeMap<K
     connected(links).into_iter().flat_map(|(part, members)| members.into_iter().map(move |k| (k, part))).collect()
 }
 
+/// The sites of each conductor on a port's faces: the conducting edges, joined where they meet.
+pub(crate) fn conductors(edges: &BTreeMap<[u32; 2], Vec<usize>>, on_conductor: impl Fn([u32; 2]) -> bool) -> Vec<BTreeSet<FunctionSite>> {
+    let conducting: Vec<[u32; 2]> = edges.keys().copied().filter(|e| on_conductor(*e)).collect();
+    let part = part_of(conducting.iter().map(|[a, b]| (*a, *b)));
+    let mut conductors: BTreeMap<u32, BTreeSet<FunctionSite>> = BTreeMap::new();
+    for [a, b] in conducting {
+        conductors.entry(part.get(&a).copied().unwrap_or(a)).or_default().extend([[a, a], [b, b], [a, b]]);
+    }
+    conductors.into_values().collect()
+}
+
+/// The conductor on the faces' outer rim, which holds the corner furthest out along any direction
+/// (here the axis `u` of the faces' plane), and the others.
+pub(crate) fn split_shield(
+    name: &str,
+    mut conductors: Vec<BTreeSet<FunctionSite>>,
+    positions: &BTreeMap<u32, Vec3>,
+    u: usize,
+) -> Result<(BTreeSet<FunctionSite>, Vec<BTreeSet<FunctionSite>>)> {
+    let along = |p: &Vec3| p.get(u).copied().unwrap_or(0.0);
+    let outermost = positions.iter().min_by(|(_, p), (_, q)| along(p).total_cmp(&along(q))).map(|(n, _)| [*n, *n]);
+    let Some(shield) = outermost.and_then(|n| conductors.iter().position(|c| c.contains(&n))) else {
+        return Err(Error::Internal(format!("port `{name}`: no conductor on its outer rim")));
+    };
+    Ok((conductors.remove(shield), conductors))
+}
+
 /// The two strips and the shield round them on the faces `triangles` of the plane normal to
 /// `axis`, from the edges on conductors (`on_conductor`, by an edge's sorted labels); `None` when
 /// fewer than two conductors lie inside the outermost one. Conductors that touch are one. More
@@ -227,13 +254,7 @@ pub(crate) fn find_coupled(
     if edges.values().any(|on| on.len() > 2) {
         return Ok(None);
     }
-    // The conductors: the conducting edges, joined where they meet.
-    let conducting: Vec<[u32; 2]> = edges.keys().copied().filter(|e| on_conductor(*e)).collect();
-    let part = part_of(conducting.iter().map(|[a, b]| (*a, *b)));
-    let mut conductors: BTreeMap<u32, BTreeSet<FunctionSite>> = BTreeMap::new();
-    for [a, b] in conducting {
-        conductors.entry(part.get(&a).copied().unwrap_or(a)).or_default().extend([[a, a], [b, b], [a, b]]);
-    }
+    let conductors = conductors(&edges, &on_conductor);
     if conductors.len() < 3 {
         return Ok(None);
     }
@@ -243,15 +264,9 @@ pub(crate) fn find_coupled(
             conductors.len()
         )));
     }
-    // The shield holds the outer rim, and with it the corner furthest out along any direction.
     let along = |p: &Vec3, d: usize| p.get(d).copied().unwrap_or(0.0);
     let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
-    let outermost = positions.iter().min_by(|(_, p), (_, q)| along(p, u).total_cmp(&along(q, u))).map(|(n, _)| n);
-    let shield = outermost.and_then(|n| part.get(n)).and_then(|n| conductors.remove(n));
-    let Some(shield) = shield else {
-        return Err(Error::Internal(format!("port `{name}`: no conductor on its outer rim")));
-    };
-    let strips: Vec<BTreeSet<FunctionSite>> = conductors.into_values().collect();
+    let (shield, strips) = split_shield(name, conductors, &positions, u)?;
     let count = strips.len();
     let Ok([first, second]) = <[BTreeSet<FunctionSite>; 2]>::try_from(strips) else {
         return Err(Error::NotSupported(format!("port `{name}`: {count} conductors inside its shield (two at most, for now)")));
@@ -277,7 +292,7 @@ pub(crate) fn find_coupled(
 /// the other crosses no conductor; `None` when they are not one part, joined edge to edge off the
 /// conductors. `edges` gives the triangles on each edge. (The two sides of a strip of one edge keep
 /// its middle in common, which like any coarse mesh leaves the cutoff above its own.)
-fn open_along_conductors(
+pub(crate) fn open_along_conductors(
     triangles: &[Triangle],
     edges: &BTreeMap<[u32; 2], Vec<usize>>,
     on_conductor: impl Fn([u32; 2]) -> bool,
@@ -345,7 +360,7 @@ pub(crate) fn solve_coupled(triangles: &[Triangle], coupled: &CoupledStrips, deg
 
 /// The Lagrange functions of `degree` at area coordinates `l`, each with its gradient, `g` those
 /// of the area coordinates: the corners', then at degree 2 those of the edges ab, bc and ac.
-fn lagrange_functions(degree: u8, l: [f64; 3], g: &[Vec3; 3]) -> Vec<(f64, Vec3)> {
+pub(crate) fn lagrange_functions(degree: u8, l: [f64; 3], g: &[Vec3; 3]) -> Vec<(f64, Vec3)> {
     let corners = l.into_iter().zip(*g);
     if degree < 2 {
         return corners.collect();
@@ -354,8 +369,9 @@ fn lagrange_functions(degree: u8, l: [f64; 3], g: &[Vec3; 3]) -> Vec<(f64, Vec3)
     corners.map(|(l, g)| (l * (2.0 * l - 1.0), scale(g, 4.0 * l - 1.0))).chain([middle(0, 1), middle(1, 2), middle(0, 2)]).collect()
 }
 
-/// The stiffness ∫ ∇u · ∇v dS and mass ∫ u v dS of Lagrange triangles, without conditions.
-struct SectionSystem {
+/// The stiffness ∫ s ∇u · ∇v dS and mass ∫ m u v dS of Lagrange triangles, without conditions; the
+/// weights s and m, constant on a triangle, are 1 in a uniform medium.
+pub(crate) struct SectionSystem {
     /// Each function's place, ascending, and its number.
     function_index: BTreeMap<FunctionSite, usize>,
     /// Each triangle's functions, in [`lagrange_functions`]' order.
@@ -370,6 +386,11 @@ struct SectionSystem {
 
 impl SectionSystem {
     fn new(triangles: &[Triangle], degree: u8) -> Result<SectionSystem> {
+        SectionSystem::weighted(triangles, &vec![[1.0; 2]; triangles.len()], degree)
+    }
+
+    /// The matrices with each triangle's weights \[s, m\].
+    pub(crate) fn weighted(triangles: &[Triangle], weights: &[[f64; 2]], degree: u8) -> Result<SectionSystem> {
         let sites_of = |t: &Triangle| -> Vec<FunctionSite> {
             let corners = t.labels.map(|n| [n, n]);
             if degree < 2 { corners.to_vec() } else { corners.into_iter().chain(t.edges()).collect() }
@@ -388,7 +409,7 @@ impl SectionSystem {
         let mut mass = stiffness.clone();
         // Exact for polynomials of degree 4, the mass's at degree 2.
         let rule = Rule::TriConical(3).points();
-        for (t, dofs) in triangles.iter().zip(&triangle_functions) {
+        for ((t, dofs), [s, m]) in triangles.iter().zip(&triangle_functions).zip(weights) {
             let (area, g) = t.gradients()?;
             let width = dofs.len();
             let (mut ke, mut me) = (vec![0.0; width * width], vec![0.0; width * width]);
@@ -398,8 +419,8 @@ impl SectionSystem {
                 let w = 2.0 * q.weight * area;
                 let pairs = f.iter().flat_map(|a| f.iter().map(move |b| (a, b)));
                 for ((ke, me), ((va, ga), (vb, gb))) in ke.iter_mut().zip(&mut me).zip(pairs) {
-                    *ke += w * dot(*ga, *gb);
-                    *me += w * va * vb;
+                    *ke += w * s * dot(*ga, *gb);
+                    *me += w * m * va * vb;
                 }
             }
             add_dofs(&mut stiffness, dofs, &ke)?;
@@ -496,26 +517,45 @@ impl SectionSystem {
         Ok(field)
     }
 
+    /// ∫ s |∇φ|² dS of the φ that is 1 on `live`, 0 on `ground` and has the least of it.
+    #[cfg(test)]
+    pub(crate) fn energy(&self, live: &BTreeSet<FunctionSite>, ground: &BTreeSet<FunctionSite>, limits: &Limits) -> Result<f64> {
+        let [[energy]] = self.energies(&self.potentials([live], ground, limits)?);
+        Ok(energy)
+    }
+
     /// The lowest non-zero eigenvalue of K x = k_c² M x.
     fn next_cutoff2(&self, limits: &Limits) -> Result<f64> {
-        // A shift below the spectrum, whose lowest value is the constant's zero, of the size of
-        // the eigenvalues looked for: the lowest of a box of the faces' diagonal.
-        let shift = -std::f64::consts::PI * std::f64::consts::PI / self.diagonal_squared;
+        let values = self.lowest(&BTreeSet::new(), 2, 1.0, limits)?;
+        values.get(1).copied().ok_or_else(|| Error::NotConverged("the port's next mode was not found".into()))
+    }
+
+    /// The `count` lowest eigenvalues (fewer when there are no more) of K x = k_c² M x with x = 0 on
+    /// `held`. `slowest` is the least s / m of the weights, which scales every eigenvalue from below.
+    pub(crate) fn lowest(&self, held: &BTreeSet<FunctionSite>, count: usize, slowest: f64, limits: &Limits) -> Result<Vec<f64>> {
+        // A shift below the spectrum, whose lowest value with nothing held is the constant's zero, of
+        // the size of the eigenvalues looked for: the lowest of a box of the faces' diagonal.
+        let shift = -std::f64::consts::PI * std::f64::consts::PI / self.diagonal_squared * slowest;
         if !shift.is_finite() {
             return Err(Error::Invalid("the port's faces are too small for its cutoff frequency to be a finite number".into()));
         }
-        let (stiffness, mass) = (restrict(&self.stiffness, &self.order), restrict(&self.mass, &self.order));
+        let held: BTreeSet<usize> = held.iter().filter_map(|p| self.function_index.get(p).copied()).collect();
+        let free: Vec<usize> = self.order.iter().copied().filter(|i| !held.contains(i)).collect();
+        if free.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (stiffness, mass) = (restrict(&self.stiffness, &free), restrict(&self.mass, &free));
         let factor = factor(&stiffness.add_scaled(-shift, &mass)?, limits)?;
         let n = mass.n;
-        let wanted = Wanted { count: 2, min: f64::NEG_INFINITY, max: f64::INFINITY };
+        let wanted = Wanted { count, min: f64::NEG_INFINITY, max: f64::INFINITY };
         // A block of three: the constant and the pair of a section with a symmetry of rotation.
         let pairs = lanczos(&NeumannOperator { mass, factor }, shift, wanted, 3, lanczos_basis(limits, n), TOLERANCE)?;
-        pairs.values.get(1).copied().ok_or_else(|| Error::NotConverged("the port's next mode was not found".into()))
+        Ok(pairs.values)
     }
 }
 
 /// A zero matrix of one unknown a node on `graph`'s pattern.
-fn zero_matrix(graph: &NodeGraph) -> Csr {
+pub(crate) fn zero_matrix(graph: &NodeGraph) -> Csr {
     let mut ptr = Vec::with_capacity(graph.adjacency.len() + 1);
     ptr.push(0);
     let mut idx = Vec::new();

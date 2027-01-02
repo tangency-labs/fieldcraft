@@ -78,7 +78,7 @@ exists:
   has their area (a rectangle, not an L or a circle);
 - no conductor meets the faces inside that rectangle: a thin strip or a septum leaves their area
   whole but gives them another mode, and is refused;
-- the medium behind every port face is the same (εᵣ, μᵣ);
+- the medium behind every port face is the same (εᵣ, μᵣ); with more than one, §3.3 holds;
 - the mode is TE₁₀: E along the short side, e = √(2/(ab)) sin(π u / a), u across the broad
   side a from its edge (Pozar eq. 3.79 with eq. 3.84);
 - the condition holds that one mode: above the next mode's cutoff (TE₂₀ at twice TE₁₀'s
@@ -91,8 +91,8 @@ the factor's cap, so a large port face is refused with the other limits rather t
 factor without bound. A low-rank update (solving with the sparse part and correcting for the
 ports) is the way past that cap if ports grow large.
 
-The general cross-section, higher and degenerate modes and inhomogeneous ports come with the
-2D solver: the matrix terms of §1 do not change, only how e and β are found.
+Ports of more than one medium take the 2D solver (§3.3). The general cross-section in one medium
+and higher and degenerate modes are still to come.
 
 ### 3.1 TEM ports
 
@@ -159,6 +159,30 @@ it, on the model's boundary or inside the model:
   one connected conductor are accepted: a loop fed across a gap is that.
 - **Not here:** a reactance beside R, and faces on a curve or off the coordinate planes.
 
+### 3.3 Ports of more than one medium
+
+Where the media differ across the port, as on a shielded microstrip line, the mode has a field along
+the line and β is not proportional to f (#2454). The port's faces lie in a closed shield on conductors,
+with one conductor inside it or none.
+
+- **Eigenproblem:** e_t on the edge elements' traces and e_z = j w on nodal elements of their order
+  (J.-F. Lee, D.-K. Sun, Z. J. Cendes, IEEE Trans. Microwave Theory Tech. 39(8):1262–1271, 1991):
+
+      ∫ ν (∇ₜ × e_t) · (∇ₜ × W) + ν (β e_t + ∇w) · (β W + ∇v) dS = k₀² ∫ ε (e_t · W + w v) dS.
+
+  For a given β its matrices are symmetric, one semidefinite and one definite, and the lowest
+  eigenvalue but zero is the k₀² of the line's first mode. Newton's method finds the β at which that
+  is the frequency's. A frequency so low that rounding hides k₀² beside 1/h² is refused.
+- **Port condition:** the vector of §1.1 changes, not only e and β. Faraday's law gives
+  h_t × ẑ = β g / (ω μ₀) with g = ν (e_t + ∇w/β), so ν n × curl E = −jβ (a − b) g, and modes are orthogonal in
+  ∫ e_t × h_t · ẑ dS. Scaled to ∫ e_t · g dS = 1, c_i = ∫ g · W_i dS, the matrix term is jβ c cᵀ, the source
+  2 jβ a c, b = cᵀ x − a and the power |a|² β / (2 ω μ₀). In one medium g = ν e_t, which is §1.1.
+- **One mode:** that of the largest β. With a conductor inside the shield it has no cutoff; the next
+  cutoff, and without that conductor the mode's own, are the eigenvalues at β = 0, where the problem
+  parts into H_z and E_z. The step warns above the next one and refuses a frequency below the mode's.
+- **Not here:** two strips or more, lossy media, conductor loss in the port's mode, an open rim, and a
+  characteristic impedance, which depends on its definition when the mode is not TEM.
+
 ## 4. Verification
 
 | Case | Reference | Check |
@@ -173,6 +197,8 @@ it, on the model's boundary or inside the model:
 | Dielectric bead in a coaxial line | Pozar ch. 2: the bead as a line section | S₁₁, S₂₁ in closed form |
 | Parallel-plate line between two lumped ports, PEC plates, open sides | Pozar §3.2 (Z₀ = η d / w), table 4.1 and §4.4 (the line's ABCD matrix and its S) | S matched and mismatched, equal and unequal R, in vacuum and a dielectric; the error's order in h |
 | Lumped port on a sheet across the middle of that line, between two media | Pozar §4.3 (a shunt junction of three ports) | the 3 × 3 S, whichever side names the sheet; the error's order in h |
+| Guide partly filled with a dielectric | R. F. Harrington, *Time-Harmonic Electromagnetic Fields*, McGraw-Hill 1961, §4-6 | β and ∠S₂₁ = −βL, S₁₁ ≈ 0; the errors' order in h |
+| Shielded microstrip, PEC | Pozar §3.8 at low frequency: (β/k₀)² = C/C₀ on the same section | β; S₁₁ ≈ 0, ∠S₂₁ = −βL of the port's own β |
 | Reciprocity, passivity | — | S = Sᵀ, Σ_q \|S_qp\|² ≤ 1 |
 
 ## 5. What this leaves to the owner

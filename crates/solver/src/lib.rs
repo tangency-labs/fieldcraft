@@ -41,6 +41,7 @@ pub mod driven;
 pub(crate) mod edges;
 pub mod eigen;
 pub mod excitation;
+pub(crate) mod guide;
 pub mod harmonic;
 pub mod heat;
 pub mod implicit_dynamic;

@@ -262,7 +262,8 @@ pub enum BoundaryCondition {
     /// (1, 2, … in the S-matrix). The faces lie in one plane; their mode is found from the
     /// cross-section (a rectangle's TE₁₀, the TEM mode of a ring between two conductors, such as a
     /// coaxial line's, or the even and odd TEM modes of two strips inside a closed shield:
-    /// D. M. Pozar, *Microwave Engineering*, 4th ed., Wiley 2012, §3.3, §3.5, §7.6). Other steps
+    /// D. M. Pozar, *Microwave Engineering*, 4th ed., Wiley 2012, §3.3, §3.5, §7.6; or, over more than
+    /// one material in a closed shield, such as a microstrip line's, the mode of largest β). Other steps
     /// ignore it.
     WaveguidePort { target: Target, port: u32 },
     /// A lumped port on the faces of the target set, in driven electromagnetic steps: a source of

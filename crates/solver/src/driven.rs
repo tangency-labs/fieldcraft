@@ -37,6 +37,14 @@
 //! were two. S has a row and a column for each, the even mode's first. Two modes of one β are
 //! absorbed alike whichever orthonormal pair stands for them, as Σ cᵢ cᵢᵀ is the same for all.
 //!
+//! **More than one medium.** The mode of a port with several media behind it, such as a shielded
+//! microstrip line's, has a field along the line too, and its own field and β at each frequency
+//! ([`crate::guide`]). Then ν n × curl E = −jβ (a − b) g on the port's tangential field (a + b) e_t, with
+//! g = ν (e_t + ∇w/β), e_z = j w, in place of ν e_t. Scaled to ∫ e_t · g dS = 1 it also gives b = ∫ E · g dS − a,
+//! for modes of one line are orthogonal in that product. So c_p,i = ∫ g · W_i dS, the matrix
+//! term is j β c cᵀ, the source 2 j β a c and the power |a|² β / (2 ω μ₀): the equations above with ν_p = 1
+//! and μᵣ = 1, and for one medium (g = ν e_t) the same.
+//!
 //! **Conductors.** A good conductor's face holds E_t = Z_s (H × n), n into the metal,
 //! Z_s = (1 + j) R_s, R_s = √(ω μ₀ μ_c / (2σ)) (Pozar eq. 1.131). With H = j curl E / (ω μ₀ μᵣ)
 //! the same boundary term is j k₀ η₀ / Z_s ∮ E_t · W dS, η₀ = μ₀ c₀. Its faces are left free (the
@@ -153,7 +161,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::frame::{Vec3, add, cross, dot, scale, sub};
-use fieldcraft_fem::nedelec::{Barycentric, EdgeTet};
+use fieldcraft_fem::nedelec::{Barycentric, EDGES, EdgeTet, FACES, Role};
 use fieldcraft_fem::pml::{Profile, box_tensor, quotient};
 use fieldcraft_model::{BoundaryCondition, Load, Model, Procedure};
 use num_complex::Complex64;
@@ -163,6 +171,7 @@ use crate::cavity::{SPEED_OF_LIGHT, Tet, VACUUM_PERMEABILITY, factor_error};
 use crate::cholesky::{FactorError, UpperColumns};
 use crate::edges::{EdgeSystem, Face, Impedance, faces_of_tet, geometry};
 use crate::excitation::{PlaneWave, dipole_load};
+use crate::guide::{GuideMode, Section, quadratic};
 use crate::ldlt::LdltFactor;
 use crate::radiation::{FieldElement, Huygens, SurfacePoint, box_surface, evaluate, locate, surface_points};
 use crate::sparse::{Csr, add_entry};
@@ -396,6 +405,8 @@ enum Mode {
     /// A ring's TEM mode or one of the two of two strips in a shield: its name in a result and its
     /// field by the place of the port's faces.
     Tem { name: &'static str, field: Vec<[Vec3; 3]>, next_cutoff2: f64 },
+    /// The mode of a section of more than one medium: its field and β are found at each frequency.
+    Guide(Box<Section>),
     /// A lumped port: the axis of the gap, which way along it the voltage counts (±1), and R.
     Lumped { along: usize, sign: f64, resistance: f64 },
 }
@@ -417,6 +428,15 @@ impl PortWave {
             PortWave::Sheet(_) => None,
         }
     }
+}
+
+/// The names in [`PortMode::mode`] of the mode of a port of more than one medium: round a strip in a
+/// shield, without cutoff, and in a guide with no conductor inside it.
+pub const QUASI_TEM: &str = "quasi-TEM";
+pub const HYBRID: &str = "hybrid";
+
+fn guide_name(section: &Section) -> &'static str {
+    if section.has_strip() { QUASI_TEM } else { HYBRID }
 }
 
 /// What a boundary condition asks of a port: its number, and for a lumped one R and the gap's
@@ -446,6 +466,8 @@ impl Port {
                 }
                 _ => [0.0; 3],
             },
+            // Its field is not one field for the sweep ([`guide_projection`]).
+            Mode::Guide(_) => [0.0; 3],
         }
     }
 
@@ -454,6 +476,7 @@ impl Port {
         match self.mode {
             Mode::Te10 { .. } => "TE10",
             Mode::Tem { name, .. } => name,
+            Mode::Guide(ref section) => guide_name(section),
             Mode::Lumped { .. } => LUMPED,
         }
     }
@@ -463,6 +486,7 @@ impl Port {
         match self.mode {
             Mode::Te10 { .. } => "TE₁₀",
             Mode::Tem { name, .. } => name,
+            Mode::Guide(ref section) => guide_name(section),
             Mode::Lumped { .. } => LUMPED,
         }
     }
@@ -482,7 +506,8 @@ impl Port {
 
     /// k_c², 1/m²: 0 for a lumped port, which has none.
     fn cutoff2(&self) -> f64 {
-        match self.mode {
+        match &self.mode {
+            Mode::Guide(section) => section.cutoff2,
             Mode::Te10 { .. } => {
                 let k = std::f64::consts::PI / self.width;
                 k * k
@@ -500,6 +525,7 @@ impl Port {
                 (k20 * k20).min(k01 * k01)
             }
             Mode::Tem { next_cutoff2, .. } => *next_cutoff2,
+            Mode::Guide(section) => section.next_cutoff2,
             Mode::Lumped { .. } => 0.0,
         }
     }
@@ -509,7 +535,7 @@ impl Port {
         SPEED_OF_LIGHT * (cutoff2 * self.nu / self.eps).sqrt() / (2.0 * std::f64::consts::PI)
     }
 
-    /// β at k₀: real above cutoff, negative imaginary below.
+    /// β at k₀ of a mode in one medium: real above cutoff, negative imaginary below.
     fn beta(&self, k0: f64) -> Complex64 {
         let d = k0 * k0 * self.eps / self.nu - self.cutoff2();
         if d >= 0.0 { Complex64::new(d.sqrt(), 0.0) } else { Complex64::new(0.0, -(-d).sqrt()) }
@@ -528,6 +554,7 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     let mut area = 0.0;
     let mut medium: Option<(f64, f64)> = None;
+    let mut mixed = false;
     for face in &faces {
         let (Some(t), Some(e)) = (tets.get(face.tet), elements.get(face.tet)) else {
             return Err(Error::Internal("a port face's element out of range".into()));
@@ -552,7 +579,7 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
                 }
             }
             Some((nu, eps)) if nu != t.nu || eps != t.eps => {
-                return Err(Error::NotSupported(format!("port `{name}`: more than one material behind its faces (homogeneous ports only, for now)")));
+                mixed = true;
             }
             _ => medium = Some((t.nu, t.eps)),
         }
@@ -609,6 +636,16 @@ fn port(request: Request, name: &str, faces: Vec<Face>, system: &EdgeSystem, ele
         let (across, gap) = if along == u { (ev, eu) } else { (eu, ev) };
         let mode = Mode::Lumped { along, sign: part(along).signum(), resistance };
         return Ok(vec![Port { number, faces, width: across, height: gap, mode, nu, eps, behind }.finite(name)?]);
+    }
+    if mixed {
+        let media = faces
+            .iter()
+            .map(|f| tets.get(f.tet).map(|t| [t.nu, t.eps]).ok_or_else(|| Error::Internal("a port face's element out of range".into())))
+            .collect::<Result<Vec<_>>>()?;
+        let section = Section::new(name, &triangles, &media, axis, |e| system.conductor_edge(&e), degree, limits)?;
+        // ν and ε are within the section's own fields: the port's terms take vacuum's.
+        let (width, height, mode) = (eu.max(ev), eu.min(ev), Mode::Guide(Box::new(section)));
+        return Ok(vec![Port { number, faces, width, height, mode, nu: 1.0, eps: 1.0, behind }.finite(name)?]);
     }
     let line = |mode_name: &'static str, field: Vec<[Vec3; 3]>, next_cutoff2: f64| {
         let mode = Mode::Tem { name: mode_name, field, next_cutoff2 };
@@ -702,7 +739,7 @@ impl Port {
     fn finite(self, name: &str) -> Result<Port> {
         let values = [self.width, self.height, self.hz(self.cutoff2()), self.hz(self.next_cutoff2())];
         let field = match &self.mode {
-            Mode::Te10 { .. } => true,
+            Mode::Te10 { .. } | Mode::Guide(_) => true,
             Mode::Tem { field, .. } => field.iter().flatten().flatten().all(|v| v.is_finite()),
             Mode::Lumped { .. } => self.uniform().is_finite() && self.sheet().is_some_and(|z| z.is_finite() && z > 0.0),
         };
@@ -713,6 +750,42 @@ impl Port {
         }
         Ok(self)
     }
+}
+
+/// The unknowns on `port`'s faces, each with ∫ g · W dS of the mode `mode` of its section, or with 0
+/// without one: every unknown that has a tangential field there, whatever the frequency.
+fn guide_projection(port: &Port, mode: Option<&GuideMode>, system: &EdgeSystem, elements: &[EdgeTet]) -> Result<BTreeMap<usize, f64>> {
+    let mut c: BTreeMap<usize, f64> = BTreeMap::new();
+    for (place, face) in port.faces.iter().enumerate() {
+        let (Some(t), Some(e)) = (system.tets.get(face.tet), elements.get(face.tet)) else {
+            return Err(Error::Internal("a port face's element out of range".into()));
+        };
+        let dofs = system.dofs(face.tet)?;
+        let on = |corners: &[usize]| corners.iter().all(|k| face.corners.contains(k));
+        let reached: Vec<(usize, usize)> = dofs
+            .into_iter()
+            .enumerate()
+            .filter(|(k, _)| match e.order().role(*k) {
+                Some(Role::Whitney { edge } | Role::Gradient { edge }) => EDGES.get(edge).is_some_and(|c| on(c)),
+                Some(Role::Face { face, .. }) => FACES.get(face).is_some_and(|c| on(c)),
+                None => false,
+            })
+            .collect();
+        for (_, d) in &reached {
+            c.entry(*d).or_default();
+        }
+        let Some(mode) = mode else { continue };
+        let field = mode.field.get(place).ok_or_else(|| Error::Internal("a port face without a mode's field".into()))?;
+        let g = geometry(e, face, t.label)?;
+        for (l, _, w) in &g.points {
+            let value = quadratic(field, face.corners.map(|k| l.get(k).copied().unwrap_or(0.0)));
+            let functions = e.values(*l);
+            for (k, d) in &reached {
+                *c.entry(*d).or_default() += w * g.area * functions.get(*k).map_or(0.0, |v| dot(value, *v));
+            }
+        }
+    }
+    Ok(c)
 }
 
 /// The box round `elements`' corners.
@@ -1386,6 +1459,11 @@ fn sweep(
     // Each port's projection c_p,i = ∫ e_p · W_i dS on the layout's unknowns.
     let mut projections: Vec<BTreeMap<usize, f64>> = Vec::new();
     for p in &ports {
+        // At each frequency its own: here the places alone.
+        if matches!(p.mode, Mode::Guide(_)) {
+            projections.push(guide_projection(p, None, &system, &elements)?);
+            continue;
+        }
         let mut c: BTreeMap<usize, f64> = BTreeMap::new();
         for (place, face) in p.faces.iter().enumerate() {
             let (Some(t), Some(e)) = (tets.get(face.tet), elements.get(face.tet)) else {
@@ -1463,14 +1541,12 @@ fn sweep(
         return Err(Error::Invalid("every edge lies on a perfect conductor; there is no field".into()));
     }
     let row_of = EdgeSystem::rows(&free);
-    let projections: Vec<Vec<(usize, f64)>> = projections
-        .iter()
-        .map(|c| {
-            let mut out: Vec<(usize, f64)> = c.iter().filter_map(|(d, v)| Some((*row_of.get(d)?, *v))).collect();
-            out.sort_unstable_by_key(|e| e.0);
-            out
-        })
-        .collect();
+    let on_rows = |c: &BTreeMap<usize, f64>| {
+        let mut out: Vec<(usize, f64)> = c.iter().filter_map(|(d, v)| Some((*row_of.get(d)?, *v))).collect();
+        out.sort_unstable_by_key(|e| e.0);
+        out
+    };
+    let mut projections: Vec<Vec<(usize, f64)>> = projections.iter().map(on_rows).collect();
     // Each drive's complex right-hand side (16 bytes a value, two factor entries) beside the
     // factor, against the same cap: each port's, or the sources' one.
     let drives = ports.len().max(1);
@@ -1554,7 +1630,23 @@ fn sweep(
                 multimode.insert(p.number);
             }
         }
-        let waves: Vec<PortWave> = ports.iter().map(|p| p.wave(k0)).collect();
+        let mut waves: Vec<PortWave> = Vec::with_capacity(ports.len());
+        for (p, c) in ports.iter().zip(&mut projections) {
+            let Mode::Guide(section) = &p.mode else {
+                waves.push(p.wave(k0));
+                continue;
+            };
+            if k0 * k0 < section.cutoff2 {
+                return Err(Error::NotSupported(format!(
+                    "port {}: {f} Hz is below the cutoff of its mode, {} Hz; a port of more than one material carries a propagating mode only, for now",
+                    p.number,
+                    p.hz(section.cutoff2)
+                )));
+            }
+            let mode = section.mode(k0, limits)?;
+            *c = on_rows(&guide_projection(p, Some(&mode), &system, &elements)?);
+            waves.push(PortWave::Mode(Complex64::new(mode.beta, 0.0)));
+        }
         for ((p, c), wave) in ports.iter().zip(&projections).zip(&waves) {
             // A lumped port's sheet is among the face terms.
             let PortWave::Mode(beta) = wave else { continue };
