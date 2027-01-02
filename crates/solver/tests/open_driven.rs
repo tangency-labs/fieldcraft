@@ -22,11 +22,6 @@ const F: f64 = SPEED_OF_LIGHT;
 /// The dipoles' moment, A·m.
 const IL: f64 = 1e-3;
 
-/// The faces on the grid's six sides.
-fn box_faces(g: &Grid) -> Vec<ElementFace> {
-    (0..3).flat_map(|k| [0.0, 1.0].map(|s| (k, s))).flat_map(|(k, s)| g.faces_where(|p| p[k] == s)).collect()
-}
-
 /// The elements whose centre (on the grid, before any map) lies beyond ±`inner` along an axis,
 /// as the step's matched layer, on a perfect conductor over the grid's sides.
 fn layer_on_conductor(g: &mut Grid, half: f64, inner: f64) {
@@ -205,6 +200,11 @@ fn open_problems_that_do_not_fit_are_refused() {
     // entries of patterns.
     assert!(refused_by_small(&far(0.2, 2, vec![[0.3, 0.2]; 100])).contains("transformation"));
     assert!(refused_by_small(&far(0.2, 2, vec![[0.3, 0.2]; 1_000])).contains("patterns"));
+    // A source pattern counts ten entries per point, not fourteen with the unused gains: at
+    // exactly 10 000 entries the patterns fit and the work is what exceeds the cap.
+    let exact_patterns = Limits { max_factor_entries: 10_000, ..Limits::default() };
+    let error = solve_driven_with(&g.model, None, &exact_patterns, Some(&far(0.2, 2, vec![[0.3, 0.2]; 1_000]))).unwrap_err().to_string();
+    assert!(error.contains("transformation") && !error.contains("patterns"), "{error}");
     // Counted before the surface is laid out: two million points are never made.
     let fine = FarFieldRequest { panels: [1000, 1000, 1], points: 1, ..far(0.2, 2, vec![[0.3, 0.2]]) };
     assert!(refused_by_small(&fine).contains("transformation"));

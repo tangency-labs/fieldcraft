@@ -75,28 +75,6 @@ fn cavity(
     g
 }
 
-/// A section per material, the material of each element by its centroid ((εᵣ, μᵣ)).
-fn sections(g: &mut Grid, material: impl Fn([f64; 3]) -> (f64, f64)) {
-    let mut regions: BTreeMap<(u64, u64), Vec<u32>> = BTreeMap::new();
-    for (label, e) in g.model.elements() {
-        let c = e.nodes.iter().fold([0.0; 3], |a, n| {
-            let p = g.model.nodes()[n].xyz;
-            [0, 1, 2].map(|k| a[k] + p[k] / 4.0)
-        });
-        let (eps, mu) = material(c);
-        regions.entry((eps.to_bits(), mu.to_bits())).or_default().push(*label);
-    }
-    for (i, ((eps, mu), elements)) in regions.into_iter().enumerate() {
-        let (set, name) = (format!("region{i}"), format!("medium{i}"));
-        let em = Electromagnetic { permittivity: f64::from_bits(eps), permeability: f64::from_bits(mu), magnetization: [0.0, 0.0] };
-        g.model.add_set(&set, Set { elements, ..Set::default() }).unwrap();
-        g.model.add_material(&name, Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
-        g.model
-            .add_section(&name, Section { set, material: name.clone(), kind: SectionKind::Solid {}, formulation: full(), reference_point: None })
-            .unwrap();
-    }
-}
-
 fn every_wall(_: usize, _: usize) -> bool {
     true
 }

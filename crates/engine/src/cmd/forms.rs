@@ -928,7 +928,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Waveguide port",
                 &[
                     target("target", "Faces")
-                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle, whose TE₁₀ mode enters and leaves there, or across a coaxial line, a ring between two conductors, whose TEM mode does (driven steps).")
+                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle, whose TE₁₀ mode enters and leaves there, or across a coaxial line, a ring between two conductors, whose TEM mode does, or across two strips inside a closed shield, whose even and odd TEM modes both do, or across a shielded microstrip line or another guide of several materials inside a closed shield, whose first mode does (driven steps).")
                         .req(),
                     int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
                 ],
@@ -938,7 +938,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Lumped port",
                 &[
                     target("target", "Faces")
-                        .help("A set of element faces on the model's boundary filling a flat rectangle between two conductors: a source with a resistance feeds the model across it (driven steps). Keep its sides well under a tenth of the wavelength.")
+                        .help("A set of element faces filling a flat rectangle between two conductors, on the model's boundary or inside the model: a source with a resistance feeds the model across it (driven steps). Keep its sides well under a tenth of the wavelength.")
                         .req(),
                     int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
                     positive("resistance", "Resistance", D::Of(Quantity::ElectricalResistance))
@@ -4361,7 +4361,7 @@ pub const SOLVE_CAVITY: &[Field] =
     &[STEP, MAX_DOFS, MAX_FACTOR, int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"), THREADS];
 const FAR_FIELD: &[Field] = &[
     xyz("min", "Box from", D::Length)
-        .help("A corner of the Huygens box: round the sources and scatterers, inside the model and clear of its matched layer.")
+        .help("A corner of the Huygens box: round the sources, scatterers and every driven port, inside the model and clear of its matched layer.")
         .req(),
     xyz("max", "Box to", D::Length).help("The opposite corner of the box.").req(),
     // Whole numbers, so that a count edited in the form reaches the solver as one.
@@ -4375,7 +4375,7 @@ const FAR_FIELD: &[Field] = &[
 ];
 pub const SOLVE_DRIVEN: &[Field] = &[
     STEP,
-    group("far_field", "Far field", FAR_FIELD).help("For a step driven by sources: the far field from a box round them, in the given directions."),
+    group("far_field", "Far field", FAR_FIELD).help("For source-driven steps, the far field round their sources and scatterers; for port-driven steps, the fields of every port normalized to 1 W incident, with other ports matched."),
     MAX_DOFS,
     MAX_FACTOR_DRIVEN,
     THREADS,
@@ -4926,7 +4926,12 @@ const DRIVEN_STEP: Field =
     reference("step", "Step", C::SolvedStep).help("The solved driven step; the driven step shown when empty.").hint("the step shown");
 pub const RESULTS_SPARAMETERS: &[Field] = &[DRIVEN_STEP];
 pub const RESULTS_PORT_MODES: &[Field] = &[DRIVEN_STEP];
-pub const RESULTS_FAR_FIELD: &[Field] = &[DRIVEN_STEP];
+pub const RESULTS_FAR_FIELD: &[Field] = &[
+    DRIVEN_STEP,
+    int("port", "Port", 1, 64).help("The port whose radiated field to read; required for a port-driven step. Below-cutoff fields are null."),
+    int("mode_number", "Mode number", 1, 64)
+        .help("Which of the port's modes is driven, from 1; required for a port of several modes, such as one on two strips (1 even, 2 odd)."),
+];
 pub const REACTIONS: &[Field] = &[
     SOLVED,
     references("sets", "Sets", C::Set)

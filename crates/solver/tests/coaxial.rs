@@ -248,9 +248,10 @@ fn a_magnetic_filling_solves_as_its_dielectric_twin() {
     }
 }
 
-/// Half of port 1 over one medium and half over another: its mode is no longer TEM.
+/// Part of port 1 over one medium and the rest over another: its mode is no longer TEM, and slower
+/// than in the lighter medium, faster than in the denser one.
 #[test]
-fn a_port_over_two_media_is_refused() {
+fn a_port_over_two_media_carries_a_quasi_tem_mode() {
     let mut g = line([1, 8, 2], 1, vacuum, None, (test_frequency(), test_frequency(), 1));
     let elements = g.model.set("region0").unwrap().elements.clone();
     let (lower, upper): (Vec<u32>, Vec<u32>) = elements.iter().partition(|e| **e as usize <= elements.len() / 4);
@@ -260,8 +261,12 @@ fn a_port_over_two_media_is_refused() {
     g.model.add_material("medium1", Material { electromagnetic: Some(em), ..Material::default() }).unwrap();
     let section = Section { set: "region1".into(), material: "medium1".into(), ..g.model.section("medium0").unwrap().clone() };
     g.model.add_section("medium1", section).unwrap();
-    let e = solve_driven(&g.model, None, &Limits::default()).unwrap_err().to_string();
-    assert!(e.contains("port `port1`") && e.contains("more than one material"), "{e}");
+    let r = solve(&g);
+    assert_eq!(r.ports.iter().map(|p| p.mode.as_str()).collect::<Vec<_>>(), ["quasi-TEM", "TEM"]);
+    let slowing = (r.points[0].beta[0].unwrap()[0] / r.points[0].beta[1].unwrap()[0]).powi(2);
+    assert!(slowing > 1.0 && slowing < 2.0, "{slowing}");
+    assert!(r.points[0].absorbed.iter().all(|a| a.unwrap().abs() <= TOLERANCE), "{:?}", r.points[0].absorbed);
+    assert!((s(&r, 0, 1) - s(&r, 1, 0)).norm() <= TOLERANCE);
 }
 
 #[test]

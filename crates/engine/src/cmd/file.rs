@@ -2104,6 +2104,8 @@ mod tests {
                 e_phi: [0.0, 0.0],
                 directivity: Some(1.5),
                 cross_section: None,
+                gain: None,
+                realized_gain: None,
             }],
         });
         s.store_result(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(result.clone())));

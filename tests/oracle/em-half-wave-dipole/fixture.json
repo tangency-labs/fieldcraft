@@ -1,0 +1,33 @@
+{
+  "note": "FieldCraft's accepted results for this case, written by `cargo xtask oracle --bless`. A result outside its band fails CI.",
+  "values": {
+    "broadside": {
+      "band": 1.67412306641777e-9,
+      "value": 1.6741230664177698
+    },
+    "broadside-135": {
+      "band": 1.684973272141109e-9,
+      "value": 1.6849732721411088
+    },
+    "broadside-270": {
+      "band": 1.6907268826346862e-9,
+      "value": 1.6907268826346862
+    },
+    "gain": {
+      "band": 1.6728404222739784e-9,
+      "value": 1.6728404222739783
+    },
+    "oblique": {
+      "band": 6.26e-10,
+      "value": 0.6108150647854044
+    },
+    "oblique-135": {
+      "band": 6.26e-10,
+      "value": 0.6139492149843843
+    },
+    "oblique-270": {
+      "band": 6.26e-10,
+      "value": 0.6136677681289914
+    }
+  }
+}

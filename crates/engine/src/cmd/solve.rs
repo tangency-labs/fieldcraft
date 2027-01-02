@@ -104,7 +104,7 @@ pub const CAVITY: CommandSpec = CommandSpec {
 pub const DRIVEN: CommandSpec = CommandSpec {
     id: "solve.driven",
     label: "Solve Driven Step",
-    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step driven by its sources (dipole and plane_wave loads) radiates through its absorbing boundaries and matched layer: with `far_field`, the reply gives per frequency `far_field` with the `power` out through the Huygens box (min to max, round the sources and scatterers and clear of the layer) and per direction `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), `directivity` and, for one plane wave, the bistatic `cross_section`; otherwise the S-matrix of a driven electromagnetic step's waveguide and lumped ports over its frequency sweep, on Nédélec edge elements of its tetrahedra: each port driven in turn in its mode (TE₁₀ of a rectangle, TEM of a ring between two conductors), or a lumped port through its resistance, with the others matched, perfect_conductor faces held and conductor faces by their surface impedance; the reply gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`; a lumped port's is `lumped`, with its `resistance`, its width across the gap, the gap as its height and no cutoffs or β: null) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalised to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); waveguide ports are rectangles, or rings between two conductors, in a coordinate plane with one medium behind them, for now, a square port and a frequency at a cutoff are refused, and the reply warns when a lumped port is not small against the wavelength, below cutoff and above the next mode's (for a ring an estimate from above, so no warning just under it does not prove one mode); the result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000 (not further with memory: its port matrices and right-hand sides share the cap); `threads` as for solve.static"#,
+    params: r#"{"step": "Sweep", "far_field": {"min": [x, y, z], "max": [x, y, z], "panels": [4, 4, 4], "points": 4, "angles": [[theta, phi], …] (degrees)}, "max_dofs": 6000000, "max_factor_entries": 400000000, "threads": 8} — a driven electromagnetic step on Nédélec edge elements of its tetrahedra: either sources (dipole and plane_wave loads) radiate through absorbing boundaries and a matched layer, or waveguide and lumped ports drive it in turn with the others matched. With `far_field`, source-driven steps return `far_field` per frequency; port-driven steps return one `port_far_fields` entry per port and frequency, each propagating port normalized to 1 W incident with the other ports matched and below-cutoff fields null. The box must enclose the sources and scatterers, or every driven port, and remain clear of the layer. Each pattern gives `e_theta`, `e_phi` (r e^{jkr} E, [re, im], V), directivity, and for port fields gain (normalized to accepted power, left out when the port accepts none) and realized gain (normalized to incident power); for one plane wave it also gives bistatic `cross_section`. The reply always gives each port's mode (`width`, `height`, `cutoff`, `next_cutoff`; a lumped port's is `lumped`, with its `resistance`, its width across the gap, the gap as its height and no cutoffs or β: null) and per frequency `s` (S[q][p] as [re, im], the wave leaving port q when port p is driven, normalized to unit power, reference planes at the ports), each port's propagation constant `beta` ([re, im], 1/m) and `absorbed` (the share of each driven port's power the model absorbs, over the propagating ports; null when the driven port's mode is below cutoff); perfect_conductor faces are held and conductor faces use their surface impedance. Waveguide ports are rectangles, rings between two conductors, or two strips in a shield, in a coordinate plane with one medium behind them, or a closed shield with one conductor inside it (a shielded microstrip line: `quasi-TEM`) or none (`hybrid`) and more than one medium, whose mode of largest β is found at each frequency (a frequency below its cutoff is refused); a port on two strips has two modes, `TEM even` and `TEM odd`, so two entries in `ports` and in every array per port and two rows and columns of S, each mode driven in turn, and the reply adds `mode_numbers`, each entry's from 1 within its port; a square port and a frequency at a cutoff are refused, and the reply warns when a lumped port is not small against the wavelength, below cutoff and above the next mode's (for a ring an estimate from above, so no warning just under it does not prove one mode). The result stays in the session and is saved with the results, read by results.sparameters, results.port_modes and results.far_field; `max_factor_entries` defaults to 400000000 and may be deliberately raised up to 2000000000 (not further with memory: its port matrices and right-hand sides share the cap); `threads` as for solve.static"#,
     form: Some(super::forms::SOLVE_DRIVEN),
     kind: CommandKind::Model,
     requires: &[Requirement::Analysable, Requirement::ElementMaterial, Requirement::ElementSection, Requirement::Step],
@@ -679,9 +679,11 @@ fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
         json!(r.points)
     } else {
         let mut points = r.points.clone();
-        for pattern in points.iter_mut().filter_map(|p| p.far_field.as_mut()) {
-            for (point, [theta, phi]) in pattern.pattern.iter_mut().zip(&degrees) {
-                (point.theta, point.phi) = (*theta, *phi);
+        for point in &mut points {
+            for pattern in point.far_field.iter_mut().chain(point.port_far_fields.iter_mut().flatten().filter_map(|p| p.far_field.as_mut())) {
+                for (direction, [theta, phi]) in pattern.pattern.iter_mut().zip(&degrees) {
+                    (direction.theta, direction.phi) = (*theta, *phi);
+                }
             }
         }
         json!(points)
@@ -696,6 +698,7 @@ fn run_driven(s: &mut Session, p: &Value) -> Result<Value> {
         "points": points,
         "warnings": r.warnings,
     });
+    let summary = super::em_results::with_mode_numbers(summary, &r);
     // The reply goes to the session's units after this returns. One they cannot hold (a far-field
     // power too large for mW) is refused here, before the result replaces the stored one.
     crate::units::convert_reply("solve.driven", &mut summary.clone(), crate::units::si(), s.units())?;
@@ -6075,6 +6078,108 @@ pub(crate) mod tests {
         assert_eq!(s.execute("results.sparameters", &json!({"step": "Sweep"})).unwrap()["modes"], json!(["lumped", "lumped"]));
     }
 
+    /// Ports on two strips in a shield have two modes each: the replies number them, the far field asks which one,
+    /// and the saved result opens with both.
+    #[test]
+    fn a_port_of_two_modes_is_solved_read_and_saved() {
+        let mut s = Session::default();
+        // In the session's millimetres: a shield 5 mm by 2 mm, strips midway up from x = 1 to 2 and 3 to 4.
+        let corners = json!([[0, 0, 0], [5, 0, 0], [5, 2, 0], [0, 2, 0], [0, 0, 4], [5, 0, 4], [5, 2, 4], [0, 2, 4]]);
+        let faces = json!({"1": "z0", "2": "z1", "3": "y0", "4": "x1", "5": "y1", "6": "x0"});
+        let side = |face: &str| json!({"body": "Box", "face": face});
+        let run = |s: &mut Session, steps: Vec<(&str, Value)>| {
+            for (cmd, params) in steps {
+                s.execute(cmd, &params).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+            }
+        };
+        run(
+            &mut s,
+            vec![
+                ("mesh.block", json!({"body": "Box", "kind": "tet4", "corners": corners, "divisions": [5, 2, 2], "faces": faces})),
+                ("model.set.create", json!({"name": "all", "geometry": [{"body": "Box"}]})),
+                ("model.set.create", json!({"name": "shield", "geometry": [side("x0"), side("x1"), side("y0"), side("y1")]})),
+                ("model.set.create", json!({"name": "in", "geometry": [side("z0")]})),
+                ("model.set.create", json!({"name": "out", "geometry": [side("z1")]})),
+                ("model.material.create", json!({"name": "Air", "electromagnetic": {}})),
+                ("model.section.create", json!({"name": "air", "set": "all", "material": "Air", "kind": {"type": "solid"}})),
+            ],
+        );
+        let strips: Vec<fieldcraft_model::ElementFace> = [(1e-3, 2e-3), (3e-3, 4e-3)]
+            .into_iter()
+            .flat_map(|(from, to)| {
+                let on = |n: &u32| {
+                    let p = s.model.nodes()[n].xyz;
+                    (p[1] - 1e-3).abs() < 1e-9 && p[0] > from - 1e-9 && p[0] < to + 1e-9
+                };
+                let faces = s.model.elements().iter().flat_map(|(label, e)| e.kind.faces().iter().enumerate().map(move |(i, f)| (*label, e, i, f)));
+                faces
+                    .filter(|(_, e, _, f)| f.iter().all(|k| on(&e.nodes[*k])))
+                    .map(|(element, _, i, _)| fieldcraft_model::ElementFace { element, face: i as u8 + 1 })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(!strips.is_empty());
+        s.model.add_set("strips", fieldcraft_model::Set { faces: strips, ..Default::default() }).unwrap();
+        let bc = |name: &str, kind: &str, port: Option<u32>| {
+            let mut v = json!({"name": name, "type": kind, "target": {"set": name}});
+            if let Some(port) = port {
+                v["port"] = json!(port);
+            }
+            ("model.boundary_condition.create", v)
+        };
+        run(
+            &mut s,
+            vec![
+                bc("shield", "perfect_conductor", None),
+                bc("strips", "perfect_conductor", None),
+                bc("in", "waveguide_port", Some(1)),
+                bc("out", "waveguide_port", Some(2)),
+                (
+                    "model.step.create",
+                    json!({"name": "Sweep", "procedure": {"type": "driven", "start_hz": 5e9, "stop_hz": 5e9}, "boundary_conditions": ["shield", "strips", "in", "out"]}),
+                ),
+            ],
+        );
+        let solved = s.execute("solve.driven", &json!({})).unwrap();
+        let numbers = json!([1, 2, 1, 2]);
+        assert_eq!((&solved["mode_numbers"], solved["points"][0]["s"].as_array().map(Vec::len)), (&numbers, Some(4)));
+        let read = s.execute("results.sparameters", &json!({})).unwrap();
+        assert_eq!((&read["ports"], &read["mode_numbers"]), (&json!([1, 1, 2, 2]), &numbers));
+        assert_eq!(read["modes"], json!(["TEM even", "TEM odd", "TEM even", "TEM odd"]));
+        assert_eq!(read["points"][0]["s"], solved["points"][0]["s"]);
+        assert_eq!(s.execute("results.port_modes", &json!({})).unwrap()["mode_numbers"], numbers);
+
+        // The ports end the model, so no box encloses them: far fields of 1, 2, 3 and 4 W stand in for solved ones.
+        let Some(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(mut r))) = s.result("Sweep").map(|r| r.as_ref().clone()) else {
+            panic!("a driven result")
+        };
+        let field = |k: usize| Some(fieldcraft_solver::FarFieldPoint { power: k as f64 + 1.0, pattern: Vec::new() });
+        r.points[0].port_far_fields =
+            Some(r.ports.iter().enumerate().map(|(k, m)| fieldcraft_solver::PortFarField { port: m.port, far_field: field(k) }).collect());
+        s.store_result(crate::StepResult::Implicit(fieldcraft_solver::StepResult::Driven(r)));
+        let far = |s: &mut Session, port: u32, n: u32| s.execute("results.far_field", &json!({"port": port, "mode_number": n}));
+        let first = far(&mut s, 1, 1).unwrap()["points"][0]["power"].as_f64().unwrap();
+        for (port, n, mode, ratio) in [(1, 1, "TEM even", 1.0), (1, 2, "TEM odd", 2.0), (2, 1, "TEM even", 3.0), (2, 2, "TEM odd", 4.0)] {
+            let r = far(&mut s, port, n).unwrap();
+            assert_eq!((&r["port"], &r["mode_number"], &r["mode"]), (&json!(port), &json!(n), &json!(mode)));
+            assert!((r["points"][0]["power"].as_f64().unwrap() / first - ratio).abs() < 1e-12, "{r}");
+        }
+        let e = s.execute("results.far_field", &json!({"port": 2})).unwrap_err().to_string();
+        assert!(e.contains("2 modes; choose one with `mode_number`: 1 (TEM even), 2 (TEM odd)"), "{e}");
+        let e = far(&mut s, 2, 3).unwrap_err().to_string();
+        assert!(e.contains("no mode number 3"), "{e}");
+        let e = far(&mut s, 3, 1).unwrap_err().to_string();
+        assert!(e.contains("no port 3; choose one of 1, 2"), "{e}");
+
+        let dir = crate::tests::TempDir::new();
+        let path = dir.path().join("two-modes.fieldcraft").to_string_lossy().into_owned();
+        s.execute("file.save_as", &json!({"path": path})).unwrap();
+        let mut opened = Session::default();
+        opened.execute("file.open", &json!({"path": path})).unwrap();
+        assert_eq!(opened.execute("results.sparameters", &json!({})).unwrap(), read);
+        assert_eq!(far(&mut opened, 2, 2).unwrap(), far(&mut s, 2, 2).unwrap());
+    }
+
     /// Open boundaries and sources through the commands: an absorbing boundary, a matched layer,
     /// a dipole (its point in the session's millimetres, stored in metres) and a plane wave drive
     /// a driven step; ports and sources together, a source in a cavity step and hostile values
@@ -6210,6 +6315,56 @@ pub(crate) mod tests {
         let path = std::env::temp_dir().join(format!("fieldcraft-strong-dipole-{}.fieldcraft", std::process::id()));
         s.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The oracle's half-wave dipole through the commands, at order 1: `solve.driven` echoes the directions in degrees and
+    /// gives the power in the session's unit, `results.far_field` reads the same field of the chosen port, and it is
+    /// read again after a save and an open; a box beside the port is refused, by the port's number.
+    #[test]
+    fn a_port_fed_dipole_radiates_through_the_commands() {
+        let recipe: Vec<Value> = serde_json::from_str(include_str!("../../../../tests/oracle/em-half-wave-dipole/recipe.json")).unwrap();
+        let mut s = Session::default();
+        let mut solved = Value::Null;
+        for step in &recipe {
+            let command = step["command"].as_str().unwrap();
+            let mut params = step["params"].clone();
+            if command == "model.step.create" {
+                params["procedure"]["order"] = json!(1);
+            }
+            let reply = s.execute(command, &params).unwrap_or_else(|e| panic!("{command}: {e}"));
+            if command == "solve.driven" {
+                solved = reply;
+            }
+        }
+        let point = &solved["points"][0];
+        assert!(point.get("far_field").is_none(), "no far field of sources: {point}");
+        let fields = point["port_far_fields"].as_array().unwrap();
+        assert_eq!((fields.len(), &fields[0]["port"]), (1, &json!(1)));
+        let field = &fields[0]["far_field"];
+        // 1 W incident is 1000 mW, the session's unit; no more is radiated.
+        let power = field["power"].as_f64().unwrap();
+        assert!(power > 100.0 && power < 1000.0, "{power}");
+        let angles: Vec<_> = field["pattern"].as_array().unwrap().iter().map(|p| (p["theta"].as_f64(), p["phi"].as_f64())).collect();
+        let requested = [[90.0, 0.0], [45.0, 0.0], [0.0, 0.0], [90.0, 135.0], [45.0, 135.0], [90.0, 270.0], [45.0, 270.0]];
+        assert_eq!(angles, requested.map(|[theta, phi]| (Some(theta), Some(phi))));
+
+        let read = s.execute("results.far_field", &json!({"step": "Radiate", "port": 1})).unwrap();
+        for key in ["directivity", "gain", "realized_gain"] {
+            assert_eq!(read["points"][0]["pattern"][0][key], field["pattern"][0][key], "{key}");
+        }
+        assert!((read["points"][0]["power"].as_f64().unwrap() / power - 1.0).abs() < 1e-12, "{read}");
+        assert_eq!(read["points"][0]["peak"]["theta"].as_f64().map(f64::round), Some(90.0), "{read}");
+
+        let path = std::env::temp_dir().join(format!("fieldcraft-port-dipole-{}.fieldcraft", std::process::id()));
+        s.execute("file.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
+        let mut opened = Session::default();
+        opened.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(opened.execute("results.far_field", &json!({"step": "Radiate", "port": 1})).unwrap(), read);
+
+        let beside = json!({"min": [100, -100, -100], "max": [300, 100, 100], "angles": [[90, 0]]});
+        let e = s.execute("solve.driven", &json!({"far_field": beside})).unwrap_err().to_string();
+        assert!(e.contains("every face of port 1"), "{e}");
     }
 
     /// A straight guide through the commands: a block of tetrahedra, copper on its sides, a

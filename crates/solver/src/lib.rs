@@ -41,6 +41,7 @@ pub mod driven;
 pub(crate) mod edges;
 pub mod eigen;
 pub mod excitation;
+pub(crate) mod guide;
 pub mod harmonic;
 pub mod heat;
 pub mod implicit_dynamic;
@@ -65,8 +66,8 @@ pub use analysis::{
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
 pub use driven::{
-    DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
-    solve_driven, solve_driven_fields, solve_driven_with,
+    DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortFarField, PortMode, TEM_EVEN, TEM_ODD,
+    decibels_and_phase, magnitude_and_phase, solve_driven, solve_driven_fields, solve_driven_with,
 };
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};

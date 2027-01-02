@@ -72,10 +72,21 @@ port's incident wave split from the source's.
 
 `solve.driven` takes `far_field: {min, max, panels, points, angles}`: a box in the vacuum
 between the sources or scatterers and the layer, sampled by `box_surface`, the fields from
-`sample_fields`, the transform `Huygens::far_field` at each `[θ, φ]` of `angles`. The reply
-gives, per frequency, the radiated power, and per angle r e^{jkr} E_θ, E_φ, the directivity and,
-for a plane wave, the bistatic radar cross-section 4π r² |E_s|² / |E₀|². A stored result and
-`results.far_field` wait for the results encoding of phase 3 (its §5.2).
+`sample_fields`, the transform `Huygens::far_field` at each `[θ, φ]` of `angles`. For a
+source-driven step, the reply gives, per frequency, the radiated power, and per angle
+r e^{jkr} E_θ, E_φ, the directivity and, for a plane wave, the bistatic radar cross-section
+4π r² |E_s|² / |E₀|².
+
+For a port-driven step, the solver repeats the transform for each port drive, with every other
+port matched. A propagating port's field is scaled to 1 W incident power; a below-cutoff port has
+no incident power and its field is null. Directivity uses the Huygens-box radiated power. Gain
+uses accepted power, 1 − |S_pp|² (on a port of several modes less what returns in the others too), and realized gain uses 1 W incident power; the accepted power is
+exact for the discrete problem, and one within its rounding of none gives no gain (the proof is in
+`driven.rs`, "Far field"). The Huygens box must strictly enclose every port face, as well as the radiating/scattering region, and remain inside
+the vacuum outside the matched layer. Pattern and transformation work limits count each
+frequency and port drive. `results.far_field` selects the port, and the mode of a port of several, whose stored pattern it returns.
+Port-driven fields and gains are stored in result schema 3, and with a port of several modes in schema 4; earlier source-driven and lumped-port
+schemas remain readable.
 
 ## 3. Verification
 
@@ -84,10 +95,16 @@ for a plane wave, the bistatic radar cross-section 4π r² |E_s|² / |E₀|². A
 | Hertzian dipole in a box with a layer | Balanis, *Antenna Theory* §4.2 | radiated power, D = 1.5 sin²θ | trunk |
 | Dielectric sphere, plane wave | Mie series (Bohren and Huffman §4.4) | bistatic RCS in the E- and H-planes | heavy |
 | PEC sphere, plane wave | Mie series (Stratton §9.25) | bistatic RCS; the layer's reflection | heavy, after the lifting |
-| Half-wave dipole | Balanis §4.6 | pattern, D = 1.64, 73 + j42.5 Ω | with a gap source (lumped port) |
+| Half-wave dipole with a lumped port on one side of its gap | Balanis §4.6 (a thin wire) | pattern, D = 4/Cin(2π) = 1.641, gain = D | solver test in the trunk, refinement heavy |
+| Half-wave dipole with a lumped port on a sheet midway through its gap | Hallén's equation for the rod's radius (Balanis §8.3.2) | pattern in three planes, D = 1.6705 at 90°, gain = D | oracle `em-half-wave-dipole` |
+| Short dipole with a lumped gap port | Balanis §4.3 | D = 1.5 sin²θ | trunk |
 
-The tolerances come from the mesh: a convergence study gives each case's order, and the
-fixture freezes the finest mesh the gate can afford.
+The half-wave dipole's tolerances come from a study of the mesh, the box and the distance of the
+absorbing boundary (the case's README). The rod is thick
+enough to matter: the thin wire's closed form is 1.8 % below its directivity at 90° and 3.4 % above
+it at 45°. Its input impedance is not compared: it depends on how the gap is fed, and no reference
+for this rod and gap has been derived. The other cases'
+tolerances come from their mesh convergence studies, and their fixtures freeze the finest mesh the gate can afford.
 
 ## 4. Open points
 

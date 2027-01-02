@@ -455,6 +455,22 @@ impl EdgeSystem {
         Ok(out)
     }
 
+    /// The elements that hold any of `faces`, by place: for a face inside the model, those on both
+    /// its sides.
+    pub(crate) fn behind(&self, faces: &[Face]) -> Result<BTreeSet<usize>> {
+        let mut behind: BTreeSet<usize> = faces.iter().map(|f| f.tet).collect();
+        let keys: BTreeSet<[u32; 3]> = faces.iter().map(|f| self.key(f)).collect::<Result<_>>()?;
+        // On the boundary a face's own element is the only one.
+        if keys.iter().any(|k| !self.on_boundary(k)) {
+            for (i, t) in self.tets.iter().enumerate() {
+                if faces_of_tet(t.corners).iter().any(|k| keys.contains(k)) {
+                    behind.insert(i);
+                }
+            }
+        }
+        Ok(behind)
+    }
+
     /// The tetrahedra of a boundary condition's element set, by place.
     pub(crate) fn elements_of(&self, resolved: &Resolved, name: &str, target: &fieldcraft_model::Target) -> Result<BTreeSet<usize>> {
         set_of(resolved, name, target)?

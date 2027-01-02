@@ -1,0 +1,20 @@
+[
+ {"command": "mesh.block", "params": {"body": "Slab", "kind": "tet4", "corners": [[0, 0, 0], [20, 0, 0], [20, 4, 0], [0, 4, 0], [0, 0, 20], [20, 0, 20], [20, 4, 20], [0, 4, 20]], "divisions": [6, 2, 8], "faces": {"1": "end1", "2": "end2", "3": "wall", "4": "side1", "6": "side2"}}},
+ {"command": "mesh.block", "params": {"body": "Air", "kind": "tet4", "corners": [[0, 4, 0], [20, 4, 0], [20, 10, 0], [0, 10, 0], [0, 4, 20], [20, 4, 20], [20, 10, 20], [0, 10, 20]], "divisions": [6, 3, 8], "faces": {"1": "end1", "2": "end2", "5": "wall", "4": "side1", "6": "side2"}}},
+ {"command": "model.set.create", "params": {"name": "slab", "geometry": [{"body": "Slab"}]}},
+ {"command": "model.set.create", "params": {"name": "air", "geometry": [{"body": "Air"}]}},
+ {"command": "model.set.create", "params": {"name": "metal", "geometry": [{"body": "Slab", "face": "wall"}, {"body": "Slab", "face": "side1"}, {"body": "Slab", "face": "side2"}, {"body": "Air", "face": "wall"}, {"body": "Air", "face": "side1"}, {"body": "Air", "face": "side2"}]}},
+ {"command": "model.set.create", "params": {"name": "port1", "geometry": [{"body": "Slab", "face": "end1"}, {"body": "Air", "face": "end1"}]}},
+ {"command": "model.set.create", "params": {"name": "port2", "geometry": [{"body": "Slab", "face": "end2"}, {"body": "Air", "face": "end2"}]}},
+ {"command": "model.material.create", "params": {"name": "Slab", "electromagnetic": {"permittivity": 4, "permeability": 1}}},
+ {"command": "model.section.create", "params": {"name": "slab", "set": "slab", "material": "Slab", "kind": {"type": "solid"}}},
+ {"command": "model.material.create", "params": {"name": "Air", "electromagnetic": {"permittivity": 1, "permeability": 1}}},
+ {"command": "model.section.create", "params": {"name": "air", "set": "air", "material": "Air", "kind": {"type": "solid"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "metal", "type": "perfect_conductor", "target": {"set": "metal"}}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port1", "type": "waveguide_port", "target": {"set": "port1"}, "port": 1}},
+ {"command": "model.boundary_condition.create", "params": {"name": "port2", "type": "waveguide_port", "target": {"set": "port2"}, "port": 2}},
+ {"command": "model.step.create", "params": {"name": "Sweep", "procedure": {"type": "driven", "start_hz": 1e10, "stop_hz": 1e10, "points": 1, "order": 2}, "boundary_conditions": ["metal", "port1", "port2"]}},
+ {"command": "solve.driven", "params": {"step": "Sweep"}, "id": "sweep"},
+ {"command": "results.port_modes", "params": {"step": "Sweep"}},
+ {"command": "results.sparameters", "params": {"step": "Sweep"}}
+]
