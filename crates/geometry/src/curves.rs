@@ -524,24 +524,29 @@ fn drawn(c: &solidcraft_doc::sketch::Curve) -> bool {
 }
 
 fn sketch_curves(ss: &SolvedSketch) -> SketchCurves {
+    curves_of(ss.feature, &ss.name, &ss.sketch, &ss.plane)
+}
+
+/// The curves of `sketch` on `plane`, as sketch `feature` called `name`.
+pub(crate) fn curves_of(feature: u64, name: &str, sketch: &solidcraft_doc::sketch::Sketch, plane: &Plane) -> SketchCurves {
     let mut out = SketchCurves {
-        sketch: ss.feature,
-        name: ss.name.clone(),
-        origin: xyz(ss.plane.origin),
-        x_axis: xyz(ss.plane.x),
-        y_axis: xyz(ss.plane.y),
+        sketch: feature,
+        name: name.to_string(),
+        origin: xyz(plane.origin),
+        x_axis: xyz(plane.x),
+        y_axis: xyz(plane.y),
         curves: Vec::new(),
         skipped: Vec::new(),
     };
     let mut found: Vec<(String, std::result::Result<(Vec<Piece>, bool, bool), String>)> = Vec::new();
-    for (ci, c) in ss.sketch.curves.iter().enumerate() {
+    for (ci, c) in sketch.curves.iter().enumerate() {
         if !drawn(c) {
             continue;
         }
         // A free-form curve with no exact pieces comes back as its polyline's lines.
-        let exact = !c.kind.is_freeform() || ss.sketch.exact_segs(ci).is_some();
+        let exact = !c.kind.is_freeform() || sketch.exact_segs(ci).is_some();
         let closed = c.kind.ends().is_none();
-        let mut pieces = ss.sketch.exact_pieces(ci).iter().map(|seg| plane_piece(seg, &ss.plane)).collect::<std::result::Result<Vec<_>, _>>();
+        let mut pieces = sketch.exact_pieces(ci).iter().map(|seg| plane_piece(seg, plane)).collect::<std::result::Result<Vec<_>, _>>();
         // An arc drawn clockwise is stored counter-clockwise, its start and end swapped
         // (`Curve::reversed`): walk it the way it was drawn.
         if c.reversed
@@ -552,7 +557,7 @@ fn sketch_curves(ss: &SolvedSketch) -> SketchCurves {
         found.push((c.id.clone(), pieces.map(|p| (p, exact, closed))));
     }
     let planar = found.len();
-    for w in &ss.sketch.wires {
+    for w in &sketch.wires {
         if w.ink_diameter.is_some() {
             continue;
         }
