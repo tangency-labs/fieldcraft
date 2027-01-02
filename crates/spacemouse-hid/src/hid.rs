@@ -28,8 +28,9 @@ use async_hid::{AsyncHidRead, Device, DeviceReader, HidBackend};
 use futures_lite::StreamExt;
 use futures_lite::future::{block_on, or};
 
-use crate::ids::{display_name, is_known_3d_mouse_of_unknown_usage, is_motion_controller, is_multi_axis_controller};
-use crate::layout::Decoder;
+use crate::driver::{DriverPort, HUB};
+use crate::ids::{VENDOR_3DCONNEXION, display_name, is_known_3d_mouse_of_unknown_usage, is_motion_controller, is_multi_axis_controller};
+use crate::layout::{Decoder, LayoutSource};
 use crate::monitor::{DeviceSummary, Port, Read, Shared, Source};
 
 pub(crate) struct HidSource {
@@ -40,12 +41,36 @@ impl HidSource {
     pub(crate) fn new() -> Self {
         Self { backend: HidBackend::default() }
     }
+
+    /// Which 3D mouse the driver reads. The driver does not say, but a device it holds is still
+    /// listed: the one 3D mouse there is, or 3Dconnexion's vendor id with no product when several
+    /// are attached, as their buttons differ.
+    async fn attached(&self) -> DeviceSummary {
+        let mut found: Option<(u16, u16, String)> = None;
+        let mut several = false;
+        if let Ok(devices) = self.backend.enumerate().await {
+            let mut devices = devices.take(MAX_SCANNED);
+            while let Some(d) = devices.next().await {
+                let listed = is_motion_controller(d.vendor_id, d.usage_page, d.usage_id)
+                    || is_known_3d_mouse_of_unknown_usage(d.vendor_id, d.product_id, d.usage_page, d.usage_id);
+                if listed {
+                    several |= found.as_ref().is_some_and(|(vendor, product, _)| (*vendor, *product) != (d.vendor_id, d.product_id));
+                    found.get_or_insert((d.vendor_id, d.product_id, d.name.clone()));
+                }
+            }
+        }
+        let (vendor_id, product_id, name) = found.filter(|_| !several).unwrap_or((VENDOR_3DCONNEXION, 0, String::new()));
+        DeviceSummary { name: display_name(vendor_id, product_id, &name), vendor_id, product_id, layout: LayoutSource::Fixed }
+    }
 }
 
 impl Source for HidSource {
-    type Port = HidPort;
+    type Port = AnyPort;
 
-    fn find(&mut self) -> Option<(DeviceSummary, HidPort, Decoder)> {
+    fn find(&mut self) -> Option<(DeviceSummary, AnyPort, Decoder)> {
+        if let Some(port) = HUB.open() {
+            return Some((block_on(self.attached()), AnyPort::Driver(port), Decoder::fixed()));
+        }
         block_on(async {
             let mut devices = match self.backend.enumerate().await {
                 Ok(d) => d,
@@ -111,7 +136,7 @@ impl Source for HidSource {
                             product_id: device.product_id,
                             layout: decoder.source(),
                         };
-                        return Some((summary, HidPort { reader }, decoder));
+                        return Some((summary, AnyPort::Hid(HidPort { reader }), decoder));
                     }
                     Err(e) => log::debug!("3D mouse: could not open {:04x}:{:04x}: {e}", device.vendor_id, device.product_id),
                 }
@@ -182,6 +207,21 @@ fn report_descriptor(_device: &Device) -> Option<Vec<u8>> {
     None
 }
 
+/// A device read directly, or through the 3Dconnexion driver.
+pub(crate) enum AnyPort {
+    Hid(HidPort),
+    Driver(DriverPort),
+}
+
+impl Port for AnyPort {
+    fn read(&mut self, buf: &mut [u8], shared: &Shared) -> Read {
+        match self {
+            AnyPort::Hid(port) => port.read(buf, shared),
+            AnyPort::Driver(port) => port.read(buf, shared),
+        }
+    }
+}
+
 pub(crate) struct HidPort {
     reader: DeviceReader,
 }
@@ -198,15 +238,22 @@ impl Port for HidPort {
                 shared.stop_signal().await;
                 Read::Stopped
             },
-            async {
-                match self.reader.read_input_report(buf).await {
-                    Ok(n) => Read::Report(n),
-                    Err(e) => {
-                        log::debug!("3D mouse: read failed: {e}");
-                        Read::Lost
+            // The driver has a device: the next search reads it through the driver.
+            or(
+                async {
+                    HUB.taken_over().await;
+                    Read::Lost
+                },
+                async {
+                    match self.reader.read_input_report(buf).await {
+                        Ok(n) => Read::Report(n),
+                        Err(e) => {
+                            log::debug!("3D mouse: read failed: {e}");
+                            Read::Lost
+                        }
                     }
-                }
-            },
+                },
+            ),
         ))
     }
 }

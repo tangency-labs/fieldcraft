@@ -18,6 +18,8 @@
 //!   otherwise (Windows, macOS: `async-hid` 0.5.3 exposes no descriptor) through 3Dconnexion's
 //!   fixed report format, [`parse_report`] and [`Assembler`]. Both are pure and tested with crafted
 //!   byte buffers, both layouts, buttons and hostile input. [`DeviceSummary::layout`] says which.
+//! - [`driver`]: on macOS the 3Dconnexion driver holds the device while it runs; then the samples
+//!   come from the driver, through the same reader.
 //! - Calibration: [`SpaceMouse::set_calibration`] is the per-device hook for a [`Calibration`]
 //!   (raw axes onto 3Dconnexion's canonical ones, rest and dead zone measured); no wizard here.
 //!
@@ -34,6 +36,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod driver;
 mod hid;
 pub mod ids;
 pub mod layout;

@@ -74,7 +74,7 @@ descriptor parser and calibration. Depending on a crate is not porting code: not
 The exception is narrow:
 - Only `fieldcraft-spacemouse-hid` may depend on `solidcraft-ui-kit` besides the UI crate, and
   only for `space_mouse`; it may not depend on `solidcraft-space-mouse` directly, nor on any other
-  SolidCraft crate (`cargo xtask layers`, `SOLIDCRAFT_SPACE_MOUSE`). The crates above reach its
+  SolidCraft crate but the driver client below (`cargo xtask layers`, `SOLIDCRAFT_SPACE_MOUSE`). The crates above reach its
   calibration and button types through `fieldcraft-spacemouse-hid`'s re-exports.
 - It comes at the same tag as every other SolidCraft crate (the "SolidCraft pin",
   docs/architecture.md), so there is one copy of it, the one SolidCraft draws with.
@@ -82,6 +82,11 @@ The exception is narrow:
   permissive.
 - FieldCraft's own reader thread, hot-plug, read-only open, fixed-format fallback (Windows and
   macOS give the reader no descriptor), motion filter and camera stay its own (ADR 0002).
+
+**3Dconnexion's driver on macOS: SolidCraft's driver client.** *Status: proposed 2027-01-02 on
+tangency-labs/fieldcraft#2414.* `fieldcraft-spacemouse-hid` uses `solidcraft-3dx-client` (MIT OR
+Apache-2.0, no dependencies, at the same tag as the other SolidCraft crates), on macOS only. Why
+it is needed and what it loads are in ADR 0002, "Addendum: the driver on macOS".
 
 **Meshing: our own**, implemented from published papers (`docs/meshing/literature.md`).
 Robust predicates follow Shewchuk's adaptive-precision arithmetic (the paper; his reference

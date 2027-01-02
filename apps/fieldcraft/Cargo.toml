@@ -25,6 +25,7 @@ fieldcraft-engine = { workspace = true }
 fieldcraft-lbm-gpu = { workspace = true }
 fieldcraft-fv-gpu = { workspace = true }
 fieldcraft-mesh-gpu = { workspace = true }
+fieldcraft-spacemouse-hid = { workspace = true }
 fieldcraft-ui-egui = { workspace = true }
 fieldcraft-io = { workspace = true }
 fieldcraft-update = { workspace = true }

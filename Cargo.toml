@@ -88,6 +88,8 @@ pollster = "1.0"
 # (`solidcraft_ui_kit::space_mouse`, tangency-labs/fieldcraft#1143). Tag v0.51.2 was the first
 # release that shares it. The same commit as the geometry crates below.
 solidcraft-ui-kit = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.72.0" }
+# The client of the 3Dconnexion driver on macOS (MIT OR Apache-2.0), for fieldcraft-spacemouse-hid only.
+solidcraft-3dx-client = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.72.0" }
 solidcraft-theme = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.72.0" }
 solidcraft-look = { git = "https://github.com/tangency-labs/solidcraft", tag = "v0.72.0" }
 # The kit's widget registry (where its widgets were drawn, by name; MIT OR Apache-2.0): the UI
