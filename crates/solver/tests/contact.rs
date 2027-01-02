@@ -908,6 +908,7 @@ fn tied_conductor(lower: ElementKind, lower_n: [usize; 3], graded: bool, upper: 
             expansion: Some(Directional::Isotropic(1e-5)),
             // Temperatures here are above a reference of 0 (the default is 0 °C, 273.15 K).
             reference_temperature: 0.0,
+            ..Thermal::default()
         };
         let material = Material {
             elastic: Some(Elastic::Isotropic { young: 1000.0, poisson: 0.3 }),

@@ -110,7 +110,7 @@ fn cooling_cube(s: f64, eps: f64, ambient: f64, t0: f64, end: f64, increments: u
 #[allow(clippy::too_many_arguments)]
 fn cooling_cube_with(s: f64, eps: f64, ambient: f64, t0: f64, end: f64, increments: usize, theta: f64, limits: &Limits) -> HeatResult {
     let mut g = grid([1, 1, 1], ElementKind::Hex8, |p| p.map(|c| s * c));
-    let tr = Transient { end_time: end, increment: end / increments as f64, theta, initial_temperature: t0 };
+    let tr = Transient { end_time: end, increment: end / increments as f64, theta, initial_temperature: t0, initial_left_out: false };
     g.define(iso(2e11, 0.3), Some(7800.0), full(), Procedure::HeatTransfer { transient: Some(tr) });
     conductor(&mut g, Some(7800.0), Some(460.0));
     let skin: Vec<ElementFace> = (0..3).flat_map(|a| [0.0, 1.0].map(|v| g.faces_where(|p| near(p[a], v)))).flatten().collect();
@@ -195,7 +195,7 @@ fn a_radiation_solve_stops_after_its_most_newton_iterations() {
     // method on T⁴ comes back by a quarter per iteration, more than MAX_RADIATION_ITERATIONS
     // of them. The solve stops there, naming the increment.
     let mut g = grid([1, 1, 1], ElementKind::Hex8, |p| p.map(|c| 0.01 * c));
-    let tr = Transient { end_time: 1e8, increment: 1e8, theta: 1.0, initial_temperature: 1.0 };
+    let tr = Transient { end_time: 1e8, increment: 1e8, theta: 1.0, initial_temperature: 1.0, initial_left_out: false };
     g.define(iso(2e11, 0.3), Some(7800.0), full(), Procedure::HeatTransfer { transient: Some(tr) });
     conductor(&mut g, Some(7800.0), Some(460.0));
     g.face_set("skin", |p| near(p[0], 1.0));

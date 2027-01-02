@@ -20,6 +20,21 @@ use super::{name, opt, req};
 use crate::requirement::Requirement;
 use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 
+/// The `procedure` of a step command, if given. Whether a transient heat step's initial temperature was given is
+/// remembered, for the check to say when it was not.
+fn procedure(p: &Value) -> Result<Option<fieldcraft_model::Procedure>> {
+    let Some(mut value) = opt::<Value>(p, "procedure")? else { return Ok(None) };
+    if let Some(transient) = value.get_mut("transient").and_then(Value::as_object_mut) {
+        if transient.contains_key("initial_left_out") {
+            return Err(EngineError::Params("procedure: `initial_left_out` is no parameter: leave `initial_temperature` out".into()));
+        }
+        if !transient.contains_key("initial_temperature") {
+            transient.insert("initial_left_out".into(), json!(true));
+        }
+    }
+    opt(&json!({"procedure": value}), "procedure")
+}
+
 /// The parameters other than `name`, read as a definition's JSON form.
 fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
     let mut obj = p.as_object().cloned().ok_or_else(|| EngineError::Params(format!("the parameters of a {what} are a JSON object")))?;
@@ -30,6 +45,17 @@ fn fields<T: DeserializeOwned>(p: &Value, what: &str) -> Result<T> {
         return Err(EngineError::Params(
             "set: `stale` is set by a remesh, not by a command: leave it out, and defining the set again clears it".into(),
         ));
+    }
+    // Whether a material's reference temperature was given is remembered, for the check to ask when it was not.
+    if what == "material"
+        && let Some(thermal) = obj.get_mut("thermal").and_then(Value::as_object_mut)
+    {
+        if thermal.contains_key("reference_left_out") {
+            return Err(EngineError::Params("material: `reference_left_out` is no parameter: leave `reference_temperature` out".into()));
+        }
+        if !thermal.contains_key("reference_temperature") {
+            thermal.insert("reference_left_out".into(), json!(true));
+        }
     }
     serde_json::from_value(Value::Object(obj)).map_err(|e| EngineError::Params(format!("{what}: {e}")))
 }
@@ -1169,7 +1195,7 @@ pub const ACTIVITY: CommandSpec = CommandSpec {
 
 fn step_create(s: &mut Session, p: &Value) -> Result<Value> {
     let n = name(p)?;
-    let mut step = Step::new(n, req(p, "procedure")?);
+    let mut step = Step::new(n, procedure(p)?.ok_or_else(|| EngineError::param("procedure", crate::schema::ProblemKind::Required))?);
     if let Some(o) = opt(p, "output")? {
         step.output = o;
     }
@@ -1182,7 +1208,7 @@ fn step_create(s: &mut Session, p: &Value) -> Result<Value> {
 fn step_edit(s: &mut Session, p: &Value) -> Result<Value> {
     let n = name(p)?;
     let mut step = s.model.step(n).cloned().ok_or_else(|| EngineError::Params(format!("no step `{n}`")))?;
-    if let Some(procedure) = opt(p, "procedure")? {
+    if let Some(procedure) = procedure(p)? {
         step.set_procedure(procedure);
     }
     if let Some(o) = opt(p, "output")? {
@@ -1255,6 +1281,47 @@ pub(crate) mod tests {
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar"}, "elements": [1, 2]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "left"}, "faces": [{"element": 1, "face": 6}]})).unwrap();
         s.execute("mesh.tag", &json!({"geometry": {"body": "Bar", "face": "right"}, "faces": [{"element": 2, "face": 4}]})).unwrap();
+    }
+
+    /// A transient heat step without an initial temperature starts at 0 °C and the check says so, also after a file;
+    /// with 0 °C given it does not. The mark is no parameter.
+    #[test]
+    fn an_initial_temperature_left_out_is_said() {
+        let mut s = Session::default();
+        let heat = |extra: serde_json::Value| {
+            let mut t = json!({"end_time": 1, "increment": 0.1});
+            t.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            json!({"name": "Heat", "procedure": {"type": "heat_transfer", "transient": t}})
+        };
+        let said = |m: &fieldcraft_model::Model| m.check().iter().filter(|i| i.to_string().contains("no initial temperature was given")).count();
+        s.execute("model.step.create", &heat(json!({}))).unwrap();
+        assert_eq!(said(&s.model), 1);
+        let back: fieldcraft_model::Model = serde_json::from_value(serde_json::to_value(&s.model).unwrap()).unwrap();
+        assert_eq!(said(&back), 1);
+        s.execute("model.step.edit", &heat(json!({"initial_temperature": "0 degC"}))).unwrap();
+        assert_eq!(said(&s.model), 0);
+        s.execute("model.step.edit", &heat(json!({}))).unwrap();
+        assert_eq!(said(&s.model), 1);
+        assert!(s.execute("model.step.edit", &heat(json!({"initial_left_out": false}))).unwrap_err().to_string().contains("no parameter"));
+        assert!(s.execute("model.step.create", &json!({"name": "None"})).is_err());
+    }
+
+    /// A material defined without a reference temperature is remembered as such, also through a file, and one with 0 °C
+    /// given is not; the mark is no parameter.
+    #[test]
+    fn a_reference_temperature_left_out_is_remembered() {
+        let mut s = Session::default();
+        let expansion = json!({"expansion": 1.2e-5});
+        s.execute("model.material.create", &json!({"name": "Left", "thermal": expansion})).unwrap();
+        s.execute("model.material.create", &json!({"name": "Zero", "thermal": {"expansion": 1.2e-5, "reference_temperature": "0 degC"}})).unwrap();
+        let marks = |m: &fieldcraft_model::Model| ["Left", "Zero"].map(|n| m.material(n).unwrap().thermal.unwrap().reference_left_out);
+        assert_eq!(marks(&s.model), [true, false]);
+        let back: fieldcraft_model::Model = serde_json::from_value(serde_json::to_value(&s.model).unwrap()).unwrap();
+        assert_eq!(marks(&back), [true, false]);
+        s.execute("model.material.edit", &json!({"name": "Left", "thermal": {"expansion": 1.2e-5, "reference_temperature": 20}})).unwrap();
+        assert_eq!(marks(&s.model), [false, false]);
+        let e = s.execute("model.material.create", &json!({"name": "M", "thermal": {"expansion": 1e-5, "reference_left_out": false}})).unwrap_err();
+        assert!(e.to_string().contains("no parameter"), "{e}");
     }
 
     /// Only a remesh marks a set stale: the set commands refuse the mark, whatever it says, and

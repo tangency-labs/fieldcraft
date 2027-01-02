@@ -145,6 +145,9 @@ pub(crate) fn moved(now: [f64; 3], at: [f64; 3]) -> bool {
     !now.iter().zip(at).all(|(a, b)| (a - b).abs() <= PLACE_ROUNDING * f64::EPSILON * largest)
 }
 
+/// At most this many times of a step are read from an amplitude to say what it does to a temperature.
+const MAX_AMPLITUDE_LOOKS: f64 = 10_000.0;
+
 impl Model {
     /// The elements of `faces` on the smaller side of a flip: the faces joined by edges that
     /// exactly two of them share (by corner nodes) are taken from the first face of each such
@@ -280,6 +283,153 @@ impl Model {
     /// naming its item.
     pub fn check(&self) -> Vec<Diagnostic> {
         self.analyze().1
+    }
+
+    /// Each material strains from its own stress-free temperature, so two that differ strain against
+    /// each other at any one temperature, room temperature too: the first two such materials that one
+    /// step warms, if any. Where every node of what they
+    /// strain starts at a given temperature, in the steps that take one, that takes the materials' place. When
+    /// none differ, those whose reference temperature was left out are named: it is then 0 °C, seldom the
+    /// temperature a part was built at.
+    fn reference_temperatures(&self, resolved: &Resolved, shown: &crate::units::DisplaySystem) -> Option<String> {
+        let starts =
+            |n: &u32| self.initial_fields.values().any(|f| matches!(f, crate::InitialField::Temperature { values, .. } if values.contains_key(n)));
+        // What the material library sets, 20 °C.
+        const ROOM: f64 = crate::units::CELSIUS_ZERO + 20.0;
+        let shows = |t: f64| crate::units::Quantity::Temperature.format(t, shown).unwrap_or_else(|_| format!("{} K", crate::units::format_number(t)));
+        let named = |(m, t): (&str, f64)| format!("`{m}` ({})", shows(t));
+        let mut left_out: BTreeSet<&str> = BTreeSet::new();
+        let differ = self.steps.iter().find_map(|s| {
+            // What the step strains with its temperatures: shells and beams never, trusses not in
+            // explicit dynamics.
+            let explicit = matches!(s.procedure, Procedure::ExplicitDynamic(_));
+            let heats = || {
+                s.boundary_conditions.iter().any(|b| self.boundary_conditions.get(b).is_some_and(BoundaryCondition::is_thermal))
+                    || s.loads.iter().any(|l| self.loads.get(l).is_some_and(Load::is_thermal))
+            };
+            let whole = match s.procedure {
+                Procedure::CoupledTemperatureDisplacement {} => true,
+                Procedure::NonlinearStatic(_) => heats(),
+                Procedure::Static {} | Procedure::Buckle { .. } | Procedure::ExplicitDynamic(_) => false,
+                _ => return None,
+            };
+            let warmed: BTreeSet<u32> = s
+                .loads
+                .iter()
+                .filter_map(|l| self.loads.get(l).and_then(crate::loads::NodalTemperature::of)?.ok())
+                .flat_map(|(target, _)| resolved.target_nodes(target).iter().copied())
+                .collect();
+            if !whole && warmed.is_empty() {
+                return None;
+            }
+            let strained = |section: &crate::Section| {
+                (section.kind.is_continuum() || (!explicit && matches!(section.kind, SectionKind::Rod { .. })))
+                    && resolved.sets.get(&section.set).is_some_and(|r| {
+                        let mut elements = r.elements.iter().filter_map(|e| self.elements.get(e));
+                        if whole { elements.next().is_some() } else { elements.any(|e| e.nodes.iter().any(|n| warmed.contains(n))) }
+                    })
+            };
+            let expands = |t: &crate::Thermal| t.expansion.is_some_and(|a| a.axes().iter().any(|v| *v != 0.0));
+            let sections: Vec<&crate::Section> = self.sections.values().filter(|x| strained(x)).collect();
+            // The nodes whose starting temperature stands in for the references: those of the
+            // sections that expand, and in a step that warms only some nodes, those it warms (the
+            // rest keep a change of zero).
+            let expanding = |x: &&&crate::Section| self.materials.get(&x.material).and_then(|m| m.thermal.as_ref()).is_some_and(expands);
+            let mut nodes = sections
+                .iter()
+                .filter(expanding)
+                .filter_map(|x| resolved.sets.get(&x.set))
+                .flat_map(|r| &r.elements)
+                .filter_map(|e| self.elements.get(e))
+                .flat_map(|e| &e.nodes)
+                .filter(|n| whole || warmed.contains(n));
+            if crate::initial::acts_in(&s.procedure) && !self.initial_fields.is_empty() && nodes.all(starts) {
+                return None;
+            }
+            let materials: BTreeSet<&str> = sections.iter().map(|x| x.material.as_str()).collect();
+            let free: Vec<(&str, crate::Thermal)> = materials
+                .into_iter()
+                .filter_map(|m| self.materials.get(m).and_then(|x| x.thermal).filter(expands).map(|t| (m, t)))
+                .collect();
+            let first = free.first()?;
+            let differs = |a: f64, b: f64| (a - b).abs() > 1e-9 * a.abs().max(b.abs()); // unit-factors: round-off of a temperature
+            let Some(other) = free.iter().find(|(_, t)| differs(t.reference_temperature, first.1.reference_temperature)) else {
+                left_out.extend(free.iter().filter(|(_, t)| t.reference_left_out).map(|(m, _)| *m));
+                return None;
+            };
+            Some(format!(
+                "{} and {} have different reference temperatures, so where they are joined they strain against each other even when the whole part is at one temperature. Give them the same one, unless they were joined free of stress at different temperatures (left out it is {}; the material library sets {})",
+                named((first.0, first.1.reference_temperature)),
+                named((other.0, other.1.reference_temperature)),
+                shows(crate::units::CELSIUS_ZERO),
+                shows(ROOM)
+            ))
+        });
+        differ.or_else(|| {
+            (!left_out.is_empty()).then(|| {
+                let (zero, room) = (shows(crate::units::CELSIUS_ZERO), shows(ROOM));
+                format!(
+                    "{}: no reference temperature was given, so {zero} is taken as the temperature free of stress. A part built at {room} is then strained as if it were that much too warm. Give the temperature at which it was built, or {zero} if that is meant (the material library sets {room})",
+                    crate::listed(left_out.into_iter())
+                )
+            })
+        })
+    }
+
+    /// An amplitude multiplies the temperature a boundary condition holds as it is stored, in kelvin.
+    /// Where temperatures are shown in °C or °F that is not what the number typed suggests: half of
+    /// 100 °C is −86.6 °C. The first such boundary condition of each transient heat step, with the
+    /// temperature the factor farthest from 1 gives.
+    fn scaled_temperatures(&self, shown: &crate::units::DisplaySystem) -> Vec<(String, String)> {
+        use crate::units::Quantity::{Temperature, Time};
+        if shown.express(Temperature, 0.0).is_ok_and(|zero| zero == 0.0) {
+            return Vec::new();
+        }
+        let show = |q: crate::units::Quantity, v: f64| q.format(v, shown).unwrap_or_else(|_| crate::units::format_number(v));
+        self.steps
+            .iter()
+            .filter_map(|s| {
+                let Procedure::HeatTransfer { transient: Some(t) } = &s.procedure else { return None };
+                let increments = (t.end_time / t.increment).ceil().clamp(1.0, MAX_AMPLITUDE_LOOKS);
+                s.boundary_conditions.iter().find_map(|name| {
+                    let Some(BoundaryCondition::Temperature { value, .. }) = self.boundary_conditions.get(name) else { return None };
+                    let amplitude = self.amplitude_of_boundary_condition(name)?;
+                    let times = (1..=increments as usize).map(|i| t.end_time * i as f64 / increments);
+                    let (time, factor) = times.map(|t| (t, amplitude.value(t))).max_by(|a, b| (a.1 - 1.0).abs().total_cmp(&(b.1 - 1.0).abs()))?;
+                    (factor != 1.0).then(|| {
+                        (
+                            format!("boundary condition `{name}`"),
+                            format!(
+                                "amplitude `{}` multiplies its temperature in kelvin, not in the unit it was typed in: {} times {} at {} is {}. For a temperature T(t) give the factors T(t) / T with both in kelvin",
+                                self.boundary_condition_amplitude(name).unwrap_or_default(),
+                                show(Temperature, *value),
+                                crate::units::format_number(factor),
+                                show(Time, time),
+                                show(Temperature, value * factor),
+                            ),
+                        )
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The transient heat steps that start at 0 °C because no initial temperature was given.
+    fn starts_left_out(&self, shown: &crate::units::DisplaySystem) -> Option<String> {
+        let steps: Vec<&str> = self
+            .steps
+            .iter()
+            .filter(|s| matches!(&s.procedure, Procedure::HeatTransfer { transient: Some(t) } if t.initial_left_out))
+            .map(|s| s.name.as_str())
+            .collect();
+        let zero = crate::units::CELSIUS_ZERO;
+        let zero = crate::units::Quantity::Temperature.format(zero, shown).unwrap_or_else(|_| format!("{} K", crate::units::format_number(zero)));
+        (!steps.is_empty()).then(|| {
+            format!(
+                "{}: no initial temperature was given, so the whole part starts at {zero}. Give the temperature it starts from, or {zero} if that is meant",
+                crate::listed(steps.into_iter())
+            )
+        })
     }
 
     /// The static steps (static, nonlinear static, buckling) that activate none of the model's
@@ -649,6 +799,11 @@ impl Model {
                     d.warning(format!("material `{m}`"), "has no expansion coefficient, so temperatures do not strain it");
                 }
             }
+        }
+        d.warning_if("materials", self.reference_temperatures(&resolved, &shown));
+        d.warning_if("steps", self.starts_left_out(&shown));
+        for (what, said) in self.scaled_temperatures(&shown) {
+            d.warning(what, said);
         }
 
         // Initial fields: one value per node, at nodes the mesh has.

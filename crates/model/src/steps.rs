@@ -1131,6 +1131,10 @@ pub struct Transient {
     /// The uniform temperature at the start (kelvin; 0 °C when left out).
     #[serde(default = "default_initial_temperature")]
     pub initial_temperature: f64,
+    /// The command that defined the step left the initial temperature out, so the 0 °C it has is nobody's word: the
+    /// check says so, and not of a 0 °C that was given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initial_left_out: bool,
 }
 
 fn default_theta() -> f64 {
@@ -1144,7 +1148,7 @@ fn default_initial_temperature() -> f64 {
 impl Transient {
     /// Backward Euler from 0.
     pub fn new(end_time: f64, increment: f64) -> Transient {
-        Transient { end_time, increment, theta: default_theta(), initial_temperature: default_initial_temperature() }
+        Transient { end_time, increment, theta: default_theta(), initial_temperature: default_initial_temperature(), initial_left_out: false }
     }
 
     /// The number of increments (the last one may be shorter).
@@ -2003,8 +2007,8 @@ pub struct StepInputs<'a> {
     elements: &'a BTreeMap<u32, crate::Element>,
     classification: &'a crate::Classification,
     sets: BTreeMap<&'a str, &'a crate::Set>,
-    /// Without their fatigue data, which no solver reads: adding or changing it keeps results
-    /// current (a material without it serializes as before, so older results' hashes hold).
+    /// Without their fatigue data and whether their reference temperature was left out, which no solver
+    /// reads: adding or changing it keeps results current (a material without it serializes as before, so older results' hashes hold).
     materials: std::borrow::Cow<'a, BTreeMap<String, crate::Material>>,
     sections: &'a BTreeMap<String, crate::Section>,
     reference_points: &'a BTreeMap<String, crate::ReferencePoint>,
@@ -2109,8 +2113,22 @@ impl Model {
             elements: &self.elements,
             classification: &self.classification,
             sets: own.sets,
-            materials: if self.materials.values().any(|m| m.fatigue.is_some()) {
-                std::borrow::Cow::Owned(self.materials.iter().map(|(n, m)| (n.clone(), crate::Material { fatigue: None, ..m.clone() })).collect())
+            materials: if self.materials.values().any(|m| m.fatigue.is_some() || m.thermal.is_some_and(|t| t.reference_left_out)) {
+                std::borrow::Cow::Owned(
+                    self.materials
+                        .iter()
+                        .map(|(n, m)| {
+                            (
+                                n.clone(),
+                                crate::Material {
+                                    fatigue: None,
+                                    thermal: m.thermal.map(|t| crate::Thermal { reference_left_out: false, ..t }),
+                                    ..m.clone()
+                                },
+                            )
+                        })
+                        .collect(),
+                )
             } else {
                 std::borrow::Cow::Borrowed(&self.materials)
             },

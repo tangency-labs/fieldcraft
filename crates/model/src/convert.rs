@@ -129,7 +129,7 @@ impl Quantities for Material {
         }
         // Johnson–Cook damage constants and the erosion strain are dimensionless.
         let _: (&mut Option<Damage>, &mut Option<Erosion>) = (damage, erosion);
-        if let Some(Thermal { conductivity, specific_heat, expansion, reference_temperature }) = thermal {
+        if let Some(Thermal { conductivity, specific_heat, expansion, reference_temperature, reference_left_out: _ }) = thermal {
             directional(conductivity, Q::ThermalConductivity, f);
             if let Some(c) = specific_heat {
                 f(Q::SpecificHeat, c);
@@ -671,7 +671,7 @@ impl Quantities for Step {
                 }
             }
             Procedure::HeatTransfer { transient } => {
-                if let Some(Transient { end_time, increment, theta: _, initial_temperature }) = transient {
+                if let Some(Transient { end_time, increment, theta: _, initial_temperature, initial_left_out: _ }) = transient {
                     f(Q::Time, end_time);
                     f(Q::Time, increment);
                     f(Q::Temperature, initial_temperature);

@@ -691,7 +691,8 @@ fn other_analyses_refuse_a_sector() {
     assert!(e.contains("cyclic symmetry `cyc`"), "{e}");
     let mut m = with(Procedure::CoupledTemperatureDisplacement {});
     let conducts = Directional::Isotropic(1.0);
-    let thermal = Thermal { conductivity: Some(conducts), specific_heat: None, expansion: Some(conducts), reference_temperature: 293.0 };
+    let thermal =
+        Thermal { conductivity: Some(conducts), specific_heat: None, expansion: Some(conducts), reference_temperature: 293.0, ..Thermal::default() };
     m.replace_material("Mat", Material { thermal: Some(thermal), ..m.material("Mat").unwrap().clone() }).unwrap();
     let e = solve_static(&m, Some("Other"), &limits).unwrap_err().to_string();
     assert!(e.contains("cyclic symmetry `cyc`"), "{e}");

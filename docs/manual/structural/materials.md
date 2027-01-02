@@ -77,7 +77,7 @@ for the Soderberg correction and its yield check.
 | `conductivity` | k > 0, or [kx, ky, kz] | none | q = −k ∇T |
 | `specific_heat` | c > 0 | none | with the density, the capacity ρc of transient heat transfer |
 | `expansion` | α, or [αx, αy, αz] | none | ε_th = α (T − T_ref) |
-| `reference_temperature` | finite | 0 °C | the temperature of zero thermal strain |
+| `reference_temperature` | finite | 0 °C | the temperature of zero thermal strain; the material library sets 20 °C, and the check names materials that differ, and asks when a warmed material was defined without one (a 0 °C that is given is taken as meant) |
 
 At least one of `conductivity`, `specific_heat`, `expansion` is required.
 
