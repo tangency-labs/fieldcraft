@@ -66,7 +66,9 @@
 //! circle.
 //!
 //! Every curve along a mapped or submapped face's sides has its nodes spaced evenly by arc length
-//! between the corners and virtual vertices on it (a move that would fold a triangle is not made).
+//! between the corners and virtual vertices on it. A move that would fold a triangle of a face
+//! meshed freely is not made; the triangles of the faces the grids replace do not hold a node
+//! back, and a face whose grid then cannot be made is planned again without one.
 //! Either grid is built on the side nodes the split gives every face (each triangle edge and its
 //! midpoint), so it conforms with its neighbours whichever method they use; a grid whose boundary
 //! nodes are not its lattice's, or with a corner that does not turn left about the face normal, is
@@ -74,7 +76,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{MAX_SUBPASSES, Place, Work, edge_groups, edge_list, index};
+use super::{MAX_SUBPASSES, Place, SAME_ARC, Work, edge_groups, edge_list, index};
 use crate::Result;
 use crate::predicates::{Sign, corner_turn_sign};
 use crate::quad::transfinite_grid;
@@ -774,7 +776,14 @@ impl Work<'_> {
             self.interval_groups(r).is_some_and(|groups| groups.iter().all(|g| g.iter().all(|seg| seg.len() == g.first().map_or(0, Vec::len))))
         });
         let chains = self.grid_chains(&sided, &rects, &rings, &disks);
-        self.space_curves(&chains);
+        let grids: BTreeSet<u32> = sided
+            .iter()
+            .map(|s| s.face)
+            .chain(rects.iter().map(|r| r.face))
+            .chain(rings.iter().map(|r| r.face))
+            .chain(disks.iter().map(|d| d.face))
+            .collect();
+        self.space_curves(&chains, &grids);
         // A ring, band or butterfly is kept only when its grid is valid and the elements of the
         // free faces beside it, on the nodes it held, split and spaced, are too: each grid built
         // on a trial copy and dropped again, so the planning decides what the meshing will do.
@@ -786,20 +795,35 @@ impl Work<'_> {
         const POOR_GRID: &str = "an element of its grid would have a corner within 20 degrees of 0 or 180";
         let poor = |w: &Self, g: &Grid| g.iter().any(|(q, _)| crate::quality::shape::quad_eta(q.map(|v| w.pt(v))) < 2.0 * super::POOR_ANGLE / 180.0);
         // In the meshing's order (mapped, submapped, rings, butterflies): the mid nodes are shared.
+        // A face without a grid here goes back to its triangles, which the spacing did not keep
+        // from folding: it is planned again without one, and they are kept then.
+        const TURNED: &str = "its grid would turn a corner over";
         for s in &sided {
-            if self.mapped_grid(s, &curve_of, &mut mids)?.is_some_and(|g| poor(self, &g)) {
-                failed.insert(s.face, POOR_GRID);
+            match self.mapped_grid(s, &curve_of, &mut mids)? {
+                None => {
+                    failed.insert(s.face, TURNED);
+                }
+                Some(g) if poor(self, &g) => {
+                    failed.insert(s.face, POOR_GRID);
+                }
+                Some(_) => {}
             }
         }
         for r in &rects {
-            if self.submapped_grid(r, &curve_of, &mut mids)?.is_some_and(|g| poor(self, &g)) {
-                failed.insert(r.face, POOR_GRID);
+            match self.submapped_grid(r, &curve_of, &mut mids)? {
+                None => {
+                    failed.insert(r.face, TURNED);
+                }
+                Some(g) if poor(self, &g) => {
+                    failed.insert(r.face, POOR_GRID);
+                }
+                Some(_) => {}
             }
         }
         for r in &rings {
             match self.ring_grid(r, &curve_of, &mut mids)? {
                 None => {
-                    failed.insert(r.face, "its grid would turn a corner over");
+                    failed.insert(r.face, TURNED);
                 }
                 Some(g) if poor(self, &g) => {
                     failed.insert(r.face, POOR_GRID);
@@ -810,7 +834,7 @@ impl Work<'_> {
         for d in &disks {
             match self.disk_grid(d, &curve_of, &mut mids)? {
                 None => {
-                    failed.insert(d.face, "its grid would turn a corner over");
+                    failed.insert(d.face, TURNED);
                 }
                 Some(g) if poor(self, &g) => {
                     failed.insert(d.face, POOR_GRID);
@@ -819,13 +843,6 @@ impl Work<'_> {
             }
         }
         trial.restore(self);
-        let grids: BTreeSet<u32> = sided
-            .iter()
-            .map(|s| s.face)
-            .chain(rects.iter().map(|r| r.face))
-            .chain(rings.iter().map(|r| r.face))
-            .chain(disks.iter().map(|d| d.face))
-            .collect();
         // The ring, band and butterfly faces each node of their loops belongs to.
         let mut owners: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
         for (face, chain) in rings
@@ -914,6 +931,86 @@ impl Work<'_> {
         out
     }
 
+    /// The circles the runs of the sides of `sided` lie on, by run, and for each circle that they go
+    /// all the way round (a hole whose plate is cut from it outwards, and its wall) the faces on it.
+    /// The faces in `dropped` are not counted.
+    fn circles(&self, sided: &[Sided], dropped: &BTreeSet<u32>) -> (BTreeMap<(u32, u32, u32), usize>, Vec<BTreeSet<u32>>) {
+        struct Circle {
+            centre: P,
+            normal: P,
+            radius: f64,
+            angle: f64,
+            faces: BTreeSet<u32>,
+        }
+        let tol = LATTICE_MATCH * self.size;
+        let mut circles: Vec<Circle> = Vec::new();
+        let mut on: BTreeMap<(u32, u32, u32), usize> = BTreeMap::new();
+        for (face, side) in sided.iter().filter(|s| !dropped.contains(&s.face)).flat_map(|s| s.sides.iter().map(move |side| (s.face, side))) {
+            for (key, run) in self.chain_runs(side) {
+                let (Some(&a), Some((centre, normal))) = (run.first(), self.circle_of(&run)) else { continue };
+                let from = |v: u32| sub(self.pt(v), centre);
+                let radius = norm(from(a));
+                let known = circles.iter().position(|c| {
+                    dist(c.centre, centre) <= tol && (c.radius - radius).abs() <= tol && norm(cross(c.normal, normal)) <= LATTICE_MATCH
+                });
+                let at = known.unwrap_or(circles.len());
+                if known.is_none() {
+                    circles.push(Circle { centre, normal, radius, angle: 0.0, faces: BTreeSet::new() });
+                }
+                let Some(c) = circles.get_mut(at) else { continue };
+                c.faces.insert(face);
+                // Runs end at corners, so two never overlap.
+                if on.insert(key, at).is_none() {
+                    // Node by node: the angle between the ends of more than half a turn is the rest's.
+                    c.angle += run.windows(2).map(|w| (from(w[0]), from(w[1]))).map(|(x, y)| libm::atan2(norm(cross(x, y)), dot(x, y))).sum::<f64>();
+                }
+            }
+        }
+        let round = circles.into_iter().filter(|c| c.angle >= std::f64::consts::TAU - LATTICE_MATCH).map(|c| c.faces).collect();
+        (on, round)
+    }
+
+    /// Pairs of sides of `sided` of one length that carry one arc on from one to the other (round a
+    /// hole from block to block, or over a fillet cut in two), as run keys: first their runs on
+    /// the arc, when those have one length too, then the whole sides.
+    fn arc_pairs(&self, sided: &[Sided], on: &BTreeMap<(u32, u32, u32), usize>) -> Vec<(u32, [Vec<(u32, u32, u32)>; 2])> {
+        type Runs = Vec<((u32, u32, u32), Vec<u32>)>;
+        let length = |nodes: &[u32]| nodes.windows(2).map(|w| dist(self.pt(w[0]), self.pt(w[1]))).sum::<f64>();
+        // At each end of a side that lies on a circle: the circle, the face, the side's other end,
+        // its runs and which of them ends here.
+        let mut ends: BTreeMap<(u32, usize), Vec<(u32, u32, Runs, usize)>> = BTreeMap::new();
+        for (face, side) in sided.iter().flat_map(|s| s.sides.iter().map(move |side| (s.face, side))) {
+            let runs = self.chain_runs(side);
+            let (Some(&a), Some(&b), Some(last)) = (side.first(), side.last(), runs.len().checked_sub(1)) else { continue };
+            for (here, there, at) in [(a, b, 0), (b, a, last)] {
+                if let Some(&circle) = runs.get(at).and_then(|(k, _)| on.get(k)) {
+                    ends.entry((here, circle)).or_default().push((face, there, runs.clone(), at));
+                }
+            }
+        }
+        // Counts in proportion to the lengths then meet every pair, so the pairs never ask for a + b = a.
+        let alike = |x: f64, y: f64| (x - y).abs() <= SAME_ARC * x.max(y);
+        let keys = |r: &Runs| r.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        let whole = |r: &Runs| r.iter().map(|(_, n)| length(n)).sum::<f64>();
+        let mut out = Vec::new();
+        for list in ends.values() {
+            for (i, (face, there, x, p)) in list.iter().enumerate() {
+                for (_, other, y, q) in list.iter().skip(i + 1) {
+                    let (Some(a), Some(b)) = (x.get(*p), y.get(*q)) else { continue };
+                    // One side seen from two faces, or two over the same arc, carries nothing on.
+                    if there == other || a.0 == b.0 || !alike(whole(x), whole(y)) {
+                        continue;
+                    }
+                    if alike(length(&a.1), length(&b.1)) {
+                        out.push((*face, [vec![a.0], vec![b.0]]));
+                    }
+                    out.push((*face, [keys(x), keys(y)]));
+                }
+            }
+        }
+        out
+    }
+
     /// Interval assignment on the grids' runs (Mitchell, *High fidelity interval assignment*,
     /// 6th IMR, 1997, increments only): each constraint (a four-sided face's opposite sides, a
     /// submapped face's segments across one interval, an O-grid's side and the arc facing it, a
@@ -925,7 +1022,9 @@ impl Work<'_> {
     /// its length field allows before the remesher would collapse them
     /// ([`super::COLLAPSE_BELOW`]), or its count as it is when that is more: the face whose
     /// constraint asks for more is not a grid, and the assignment starts over without it, so a
-    /// fine count never runs on through grids into a coarse free mesh. A run between grids is
+    /// fine count never runs on through grids into a coarse free mesh. The four-sided faces round a
+    /// whole circle ([`Work::circles`]) are not left out for that: the grid round a hole is
+    /// even all the way round or not at all, and the free face takes its count. A run between grids is
     /// not bounded: the grid on its other side takes the count. Returns the faces left out and
     /// each run's count.
     fn assign_counts(
@@ -945,6 +1044,10 @@ impl Work<'_> {
                 constraints.push((s.face, false, vec![keys(s.sides[k].as_slice()), keys(s.sides[k + 2].as_slice())]));
             }
         }
+        // As many on both sides of a cut across an arc, so the rows stand evenly round a hole and
+        // over a fillet.
+        let (on, _) = self.circles(sided, &BTreeSet::new());
+        constraints.extend(self.arc_pairs(sided, &on).into_iter().map(|(face, pair)| (face, true, pair.to_vec())));
         for r in rects {
             for g in self.interval_groups(r).into_iter().flatten() {
                 constraints.push((r.face, false, g.iter().map(|seg| keys(seg.as_slice())).collect()));
@@ -992,6 +1095,8 @@ impl Work<'_> {
             let grids: BTreeSet<u32> = constraints.iter().map(|c| c.0).filter(|f| !dropped.contains(f)).collect();
             let bounded =
                 |k: &(u32, u32, u32)| held.contains(k) || self.curves.get(k.2 as usize).is_some_and(|c| c.faces.iter().any(|f| !grids.contains(f)));
+            // The faces round a circle that those still in go all the way round.
+            let webs: BTreeSet<u32> = self.circles(sided, &dropped).1.into_iter().flatten().collect();
             count = first.clone();
             for _ in 0..MAX_SUBPASSES {
                 let mut changed = false;
@@ -1018,7 +1123,7 @@ impl Work<'_> {
                             let n = count.entry(k).or_insert(0);
                             *n += 1;
                             changed = true;
-                            if bounded(&k) && *n > most.get(&k).copied().unwrap_or(0) {
+                            if bounded(&k) && *n > most.get(&k).copied().unwrap_or(0) && (held.contains(&k) || !webs.contains(face)) {
                                 if *soft {
                                     relaxed.insert(ci);
                                 } else {
@@ -2101,9 +2206,13 @@ impl Work<'_> {
     }
 
     /// Space evenly, by arc length, the nodes of every curve along `chains` between the corners
-    /// (and held nodes) on it.
-    fn space_curves(&mut self, chains: &[Vec<u32>]) {
-        let around = self.vertex_tris();
+    /// (and held nodes) on it, whatever becomes of the triangles of `grids`: those faces' grids
+    /// replace them.
+    fn space_curves(&mut self, chains: &[Vec<u32>], grids: &BTreeSet<u32>) {
+        let free = |t: &usize| self.face.get(*t).is_none_or(|f| !grids.contains(f));
+        let around = super::Rows::build(self.points.len(), || {
+            self.tris.iter().enumerate().filter(|(t, _)| free(t)).flat_map(|(t, tri)| tri.iter().map(move |&v| (v, t as u32)))
+        });
         let mut done: BTreeSet<(u32, u32)> = BTreeSet::new();
         for side in chains {
             let mut i = 0;
@@ -2124,8 +2233,8 @@ impl Work<'_> {
     }
 
     /// Move the nodes inside `run` (nodes of curve `c` between two held ones) to even
-    /// arc-length steps along the curve between its ends, each where its triangles (`around`)
-    /// keep their facing and area.
+    /// arc-length steps along the curve between its ends, each where its triangles that stay
+    /// (`around`) keep their facing and area.
     fn space_run(&mut self, c: u32, run: &[u32], around: &super::Rows) {
         let (Some(&first), Some(&last)) = (run.first(), run.last()) else { return };
         if self.place_of(first) != Place::Corner || self.place_of(last) != Place::Corner {
