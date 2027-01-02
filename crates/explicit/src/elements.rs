@@ -82,12 +82,13 @@ use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::material::stress;
 use fieldcraft_fem::plane::Theory;
-use fieldcraft_fem::plasticity::{Increment, PointState};
+use fieldcraft_fem::plasticity::{Flow, Increment, PointState};
 use fieldcraft_fem::rotation::{self, IDENTITY, Mat3, Polar};
-use fieldcraft_fem::shell::{ExplicitShellResponse, ShellStress};
+use fieldcraft_fem::shell::{ExplicitShellResponse, SectionHistory, ShellStress, Station, StationLaw};
 use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, UniformStrain};
 use fieldcraft_model::{BulkViscosity, Hourglass, HourglassKind, StressRate};
 
+use crate::discrete::RodHistory;
 use crate::system::{Material, System};
 use crate::{Error, Result};
 
@@ -164,6 +165,20 @@ pub struct ElementState {
     pub has_temperature: bool,
 }
 
+/// The history of a shell element whose material flows: one material point per station through
+/// the thickness.
+#[derive(Debug, Clone)]
+pub struct ShellHistory {
+    pub section: SectionHistory,
+    /// Per station from the −e₃ side, its state (stresses in the element's frame).
+    pub points: Vec<PointState>,
+    /// Per station, why it stopped carrying stress.
+    pub failed: Vec<Option<Failure>>,
+    /// Work of the stresses (the transverse shear and drilling with them), and the plastic work, on the element.
+    pub energy: f64,
+    pub plastic_work: f64,
+}
+
 /// The element states and the erosions of a run.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -177,6 +192,11 @@ pub struct State {
     pub beams: Vec<BeamForces>,
     /// Section forces and surface stresses of each shell element, in [`System::shells`] order.
     pub shells: Vec<ShellStress>,
+    /// The through-thickness history of each shell element, in [`System::shells`] order: `None`
+    /// for an elastic one (empty when they all are).
+    pub shell_histories: Vec<Option<ShellHistory>>,
+    /// The history of each truss, in [`System::rods`] order: `None` for an elastic one.
+    pub rod_histories: Vec<Option<RodHistory>>,
 }
 
 impl State {
@@ -190,6 +210,7 @@ impl State {
             .chain(sys.quads.iter().map(|q| (q.index, q.material, q.thickness)))
             .chain(sys.tris.iter().map(|t| (t.index, t.material, t.thickness)))
             .chain(sys.shells.iter().map(|s| (s.index, s.material, s.shell.shell().section().thickness)))
+            .chain(sys.rods.iter().map(|r| (r.index, r.material, 1.0)))
         {
             if let Some(slot) = info.get_mut(index) {
                 *slot = (m, t);
@@ -226,7 +247,26 @@ impl State {
                 top: vec![[0.0; 6]; s.node_count],
             })
             .collect();
-        State { elements, eroded: Vec::new(), triads, beams, shells }
+        let mut shell_histories: Vec<Option<ShellHistory>> = sys
+            .shells
+            .iter()
+            .map(|s| {
+                let j2 = sys.materials.get(s.material).and_then(|m| m.j2.as_ref()).filter(|j| j.flow.is_some())?;
+                let count = s.shell.points_count();
+                Some(ShellHistory {
+                    section: SectionHistory::default(),
+                    points: vec![PointState::new(j2.initial_temperature()); count],
+                    failed: vec![None; count],
+                    energy: 0.0,
+                    plastic_work: 0.0,
+                })
+            })
+            .collect();
+        if shell_histories.iter().all(Option::is_none) {
+            shell_histories = Vec::new();
+        }
+        let rod_histories = sys.rods.iter().map(|r| r.history(sys.materials.get(r.material)?)).collect();
+        State { elements, eroded: Vec::new(), triads, beams, shells, shell_histories, rod_histories }
     }
 }
 
@@ -363,12 +403,121 @@ fn rotate_state(es: &mut ElementState, q: &Mat3) {
 
 fn check_erosion(mat: &Material, es: &mut ElementState) {
     if es.failed.is_none() {
-        if es.point.damage >= 1.0 {
-            es.failed = Some(Failure::Damage);
-        } else if mat.erosion.is_some_and(|e| es.point.plastic_strain >= e) {
-            es.failed = Some(Failure::PlasticStrain);
+        es.failed = point_failure(mat, &es.point);
+    }
+}
+
+/// Whether a material point has failed, and why.
+pub(crate) fn point_failure(mat: &Material, point: &PointState) -> Option<Failure> {
+    if point.damage >= 1.0 {
+        Some(Failure::Damage)
+    } else if mat.erosion.is_some_and(|e| point.plastic_strain >= e) {
+        Some(Failure::PlasticStrain)
+    } else {
+        None
+    }
+}
+
+/// The increment of one station of a plastic shell: the plane-stress update of its material point
+/// under the strain increment `d` (ε_x, ε_y, γ_xy), with its work on `volume` added to `energy`
+/// and `plastic_work`. A station that fails carries no stress from then on. With nonlinear
+/// geometry its heating runs at the current density (the body says how).
+#[allow(clippy::too_many_arguments)]
+fn shell_station(
+    mat: &Material,
+    point: &mut PointState,
+    failed: &mut Option<Failure>,
+    d: [f64; 3],
+    dt: f64,
+    volume: f64,
+    energy: &mut f64,
+    plastic_work: &mut f64,
+    nonlinear: bool,
+    spin: [[f64; 3]; 3],
+) -> Result<Station> {
+    let gone = Station { stress: [0.0; 3], normal_strain: 0.0, intact: false };
+    if failed.is_some() {
+        return Ok(gone);
+    }
+    let Some(j2) = &mat.j2 else { return Err(Error::Internal("plastic shell material".into())) };
+    let e = &mat.elasticity;
+    // The stored stress and back stress turn with the element's in-plane spin, by the Cayley transform of the spin
+    // increment as a solid's state does (rotate_state): the stress is then in the frame of this increment.
+    if spin != [[0.0; 3]; 3] {
+        let q = rotation::cayley(&spin).ok_or_else(|| Error::Internal("the spin of a shell is not finite".into()))?;
+        point.stress = rotation::rotate(&q, &point.stress);
+        if point.back != [0.0; 6] {
+            point.back = rotation::rotate(&q, &point.back);
         }
     }
+    let before = point.stress;
+    // Heating runs at the current density: the station's elastic volume change exp(tr σ / 3K) of its reference
+    // volume (plastic flow is isochoric), taken from its stress before this increment. K = (C11 + 2 C12)/3 for isotropy.
+    let density = if nonlinear {
+        let bulk = (e[0][0] + 2.0 * e[0][1]) / 3.0;
+        mat.density * libm::exp(-(before[0] + before[1] + before[2]) / (3.0 * bulk))
+    } else {
+        mat.density
+    };
+    let elastic = -(e[2][0] * d[0] + e[2][1] * d[1]) / e[2][2];
+    let (normal_strain, inc) = j2_plane_stress(j2, point, d[0], d[1], d[2], elastic, e[2][2], dt, density)?;
+    let s = point.stress;
+    *energy += 0.5 * volume * ((before[0] + s[0]) * d[0] + (before[1] + s[1]) * d[1] + (before[3] + s[3]) * d[2]);
+    *plastic_work += volume * inc.plastic_work;
+    *failed = point_failure(mat, point);
+    if failed.is_some() {
+        point.stress = [0.0; 6];
+        // The increment that breaks it still strains it: the section's thickness and strain take it.
+        return Ok(Station { normal_strain, ..gone });
+    }
+    Ok(Station { stress: [s[0], s[1], s[3]], normal_strain, intact: true })
+}
+
+/// Evaluate a plastic shell: `forces` is given its section history and the law of its stations.
+/// A plane-stress update that does not converge is reported as itself, not as an element error.
+fn with_stations(
+    mat: &Material,
+    history: &mut ShellHistory,
+    label: u32,
+    dt: f64,
+    nonlinear: bool,
+    forces: impl FnOnce(&mut SectionHistory, &mut StationLaw<'_>) -> fieldcraft_fem::Result<ExplicitShellResponse>,
+) -> Result<ExplicitShellResponse> {
+    let ShellHistory { section, points, failed, energy, plastic_work } = history;
+    let mut stopped = None;
+    let mut law = |k: usize, volume: f64, d: [f64; 3], spin: [[f64; 3]; 3]| {
+        let (Some(point), Some(gone)) = (points.get_mut(k), failed.get_mut(k)) else {
+            return Err(fieldcraft_fem::Error::Invalid(format!("a shell has no station {k}")));
+        };
+        shell_station(mat, point, gone, d, dt, volume, energy, plastic_work, nonlinear, spin).map_err(|e| {
+            let text = e.to_string();
+            stopped = Some(e);
+            fieldcraft_fem::Error::Invalid(text)
+        })
+    };
+    let response = forces(section, &mut law);
+    match stopped {
+        Some(Error::Unstable(why)) => Err(Error::Unstable(format!("element {label}: {why}"))),
+        Some(e) => Err(e),
+        None => response.inspect(|r| *energy += r.elastic_work).map_err(|e| Error::element(label, e)),
+    }
+}
+
+/// What an element reports of its material points (a shell's stations, a truss's integration
+/// points): the largest plastic strain, damage and temperature, the work, and its erosion once
+/// every point has failed. Returns that failure (the first point's) in the evaluation it happens.
+fn points_state(es: &mut ElementState, points: &[PointState], failed: &[Option<Failure>], energy: f64, plastic_work: f64) -> Option<Failure> {
+    es.energy = energy;
+    es.plastic_work = plastic_work;
+    let most = |f: fn(&PointState) -> f64| points.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+    es.point.plastic_strain = most(|p| p.plastic_strain);
+    es.point.damage = most(|p| p.damage);
+    es.point.temperature = most(|p| p.temperature);
+    if es.failed.is_some() || !failed.iter().all(Option::is_some) {
+        return None;
+    }
+    es.failed = failed.first().copied().flatten();
+    es.failed
 }
 
 /// Rotate an element's state with `q`, then add the constitutive increment for the strain
@@ -414,7 +563,7 @@ fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f6
 
 /// Relative stress residual tolerance for scalar plane-stress root finding (`~1e3 * f64::EPSILON`).
 const PLANE_STRESS_STRESS_TOL: f64 = 1e-12; // unit-factors: dimensionless relative stress residual tolerance
-/// Strain-bracket collapse tolerance near `f64::EPSILON`.
+/// Strain-bracket collapse tolerance relative to the strain increment, near `f64::EPSILON`.
 const PLANE_STRESS_STEP_TOL: f64 = 1e-14;
 /// Minimum initial bracket expansion seed (in strain units) when the trial residual is tiny.
 const PLANE_STRESS_MIN_SPAN: f64 = 1e-12; // unit-factors: dimensionless strain bracket expansion seed
@@ -426,6 +575,14 @@ const PLANE_STRESS_MAX_ITERS: usize = 48;
 /// Positive lower bound on thickness stretch `λ_z` preventing singular `F_zz <= 0`.
 const LAMBDA_Z_MIN: f64 = 1e-6; // unit-factors: dimensionless thickness stretch lower bound
 const LAMBDA_Z_MAX_ITERS: usize = 32;
+/// Whether the yield stress of a shell falls faster than E/4(1 − ν) with plastic strain. In plane stress the tangent
+/// D − D a aᵀD/(h + aᵀD a), a the gradient of the equivalent stress and h the slope, is h/(h + aᵀD a) of the elastic D along a
+/// (J. C. Simo, T. J. R. Hughes, *Computational Inelasticity*, Springer 1998, §3.4): no more than D in size, which
+/// the stable increment covers, while −h ≤ aᵀD a/2. aᵀD a is least in equal biaxial stress, E/2(1 − ν).
+pub(crate) fn shell_softens_too_fast(flow: &Flow, young: f64, poisson: f64) -> bool {
+    !(flow.steepest_fall() <= 0.25 * young / (1.0 - poisson))
+}
+
 /// Relative step convergence tolerance for `λ_z` Newton iteration.
 const LAMBDA_Z_STEP_TOL: f64 = 1e-14;
 
@@ -455,7 +612,10 @@ fn j2_plane_stress(
         return Ok((d_zz_elastic, inc0));
     }
     let scale = d33 * (PLANE_STRESS_MIN_SPAN + d_xx.abs() + d_yy.abs() + g_xy.abs() + d_zz_elastic.abs());
-    let tol = PLANE_STRESS_STRESS_TOL * scale;
+    // Also relative to the stress the increment starts from: σ_zz is a difference of numbers of
+    // that size, so a small increment of a stressed point cannot bring it below their round-off.
+    let level = point.stress.iter().fold(0.0f64, |m, s| m.max(s.abs()));
+    let tol = PLANE_STRESS_STRESS_TOL * (scale + level);
     let (mut xa, mut sa, mut inca) = (d_zz_elastic, s0, inc0);
     let mut fa = sa.stress[2];
     if fa.abs() <= tol {
@@ -490,7 +650,7 @@ fn j2_plane_stress(
     }
     let (mut best_x, mut best_s, mut best_inc) = if fa.abs() < fb.abs() { (xa, sa, inca) } else { (xb, sb, incb) };
     for _ in 0..PLANE_STRESS_MAX_ITERS {
-        if best_s.stress[2].abs() <= tol || (xb - xa).abs() <= PLANE_STRESS_STEP_TOL * (1.0 + best_x.abs()) {
+        if best_s.stress[2].abs() <= tol || (xb - xa).abs() <= PLANE_STRESS_STEP_TOL * best_x.abs() {
             break;
         }
         let secant = if (fb - fa).abs() > 0.0 { xa - fa * (xb - xa) / (fb - fa) } else { 0.5 * (xa + xb) };
@@ -1530,7 +1690,25 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
             },
         )?;
     }
-    for r in &sys.rods {
+    for (i, r) in sys.rods.iter().enumerate() {
+        if let Some(history) = state.rod_histories.get_mut(i).and_then(Option::as_mut) {
+            if history.failed.iter().all(Option::is_some) {
+                // Eroded: no forces.
+                continue;
+            }
+            let mat = sys.materials.get(r.material).ok_or_else(|| Error::Internal("truss material".into()))?;
+            let resp = r.plastic_forces(&sys.xyz, m.u, sys.nonlinear, m.dt, mat, history, &mut ws.stress_force)?;
+            if let Some(es) = state.elements.get_mut(r.index) {
+                es.point.stress = resp.stress;
+                es.strain = resp.strain;
+                if let Some(failure) = points_state(es, &history.points, &history.failed, history.energy, history.plastic_work) {
+                    state.eroded.push((r.index, failure));
+                    continue;
+                }
+            }
+            critical = critical.min(resp.length / mat.wave_speed);
+            continue;
+        }
         let (sigma, strain) = r.forces(&sys.xyz, m.u, sys.nonlinear, &mut ws.stress_force);
         if let Some(es) = state.elements.get_mut(r.index) {
             es.point.stress = sigma;
@@ -1600,13 +1778,21 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
             let round_len = round_end - round_start;
             results.clear();
             results.resize_with(round_len, || None);
-            let mut chunks: Vec<&mut [Option<Result<ExplicitShellResponse>>]> = results.chunks_mut(BLOCK).collect();
-            fieldcraft_parallel::for_each_mut(&mut chunks, |c, slots| {
+            // One history per shell, or none at all when every shell is elastic.
+            let mut histories = state.shell_histories.get_mut(round_start..round_end).unwrap_or_default().chunks_mut(BLOCK);
+            let mut chunks: Vec<_> = results.chunks_mut(BLOCK).map(|slots| (slots, histories.next().unwrap_or_default())).collect();
+            fieldcraft_parallel::for_each_mut(&mut chunks, |c, (slots, histories)| {
                 let start = round_start + c * BLOCK;
                 for (k, slot) in slots.iter_mut().enumerate() {
                     let Some(s) = sys.shells.get(start + k) else { continue };
                     let nc = s.node_count;
-                    let rho = sys.materials.get(s.material).map_or(0.0, |mat| mat.density) * s.mass_factor;
+                    let Some(mat) = sys.materials.get(s.material) else { continue };
+                    let rho = mat.density * s.mass_factor;
+                    let history = histories.get_mut(k).and_then(Option::as_mut);
+                    if history.as_ref().is_some_and(|h| h.failed.iter().all(Option::is_some)) {
+                        // Eroded: no forces.
+                        continue;
+                    }
                     *slot = Some(if sys.nonlinear {
                         let mut x = [[0.0; 3]; 4];
                         let mut r = [IDENTITY; 4];
@@ -1624,20 +1810,49 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                             }
                             r[i] = triads.get(n).copied().unwrap_or(IDENTITY);
                         }
-                        s.shell
-                            .corotational_forces(&x[..nc], &r[..nc], &vt[..nc], &vr[..nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass)
-                            .map_err(|e| Error::element(s.label, e))
+                        let (x, r, vt, vr) = (&x[..nc], &r[..nc], &vt[..nc], &vr[..nc]);
+                        let (mass, rotary) = (&s.mass[..nc], &s.rotary[..nc]);
+                        match history {
+                            Some(h) => with_stations(mat, h, s.label, m.dt, sys.nonlinear, |section, law| {
+                                s.shell.corotational_rate_forces(x, r, vt, vr, mass, rotary, rho, hourglass, section, law)
+                            }),
+                            None => s.shell.corotational_forces(x, r, vt, vr, mass, rotary, rho, hourglass).map_err(|e| Error::element(s.label, e)),
+                        }
                     } else {
                         let u_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.u.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
                         let v_el: [f64; 24] = std::array::from_fn(|d| if d < 6 * nc { m.v.get(s.dofs[d]).copied().unwrap_or(0.0) } else { 0.0 });
-                        s.shell
-                            .small_forces(&u_el[..6 * nc], &v_el[..6 * nc], &s.mass[..nc], &s.rotary[..nc], rho, hourglass)
-                            .map_err(|e| Error::element(s.label, e))
+                        let (u_el, v_el) = (&u_el[..6 * nc], &v_el[..6 * nc]);
+                        let (mass, rotary) = (&s.mass[..nc], &s.rotary[..nc]);
+                        match history {
+                            Some(h) => with_stations(mat, h, s.label, m.dt, sys.nonlinear, |section, law| {
+                                s.shell.small_rate_forces(u_el, v_el, mass, rotary, rho, hourglass, section, law)
+                            }),
+                            None => s.shell.small_forces(u_el, v_el, mass, rotary, rho, hourglass).map_err(|e| Error::element(s.label, e)),
+                        }
                     });
                 }
             });
             for (s, res) in sys.shells[round_start..round_end].iter().zip(results.drain(..)) {
-                let resp = res.ok_or_else(|| Error::Internal("shell evaluation".into()))??;
+                let Some(res) = res else {
+                    if state.elements.get(s.index).is_some_and(|e| e.failed.is_some()) {
+                        continue;
+                    }
+                    return Err(Error::Internal("shell evaluation".into()));
+                };
+                let resp = res?;
+                let history = state.shell_histories.get(s.shell_index).and_then(Option::as_ref);
+                if let (Some(history), Some(es)) = (history, state.elements.get_mut(s.index))
+                    && let Some(failure) = points_state(es, &history.points, &history.failed, history.energy, history.plastic_work)
+                {
+                    // The history has taken this increment: its strain is reported, the forces are not.
+                    es.strain = resp.top_strain;
+                    es.point.stress = [0.0; 6];
+                    if let Some(slot) = state.shells.get_mut(s.shell_index) {
+                        *slot = resp.shell_stress;
+                    }
+                    state.eroded.push((s.index, failure));
+                    continue;
+                }
                 let ndofs = 6 * s.node_count;
                 for (d, f) in s.dofs.iter().zip(resp.global_forces).take(ndofs) {
                     if let Some(slot) = ws.stress_force.get_mut(*d) {
@@ -1745,13 +1960,42 @@ impl<const N: usize> Element<'_, N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, orthonormalize, spring_displacements, update_rotational_triads};
+    use super::{Flow, PointState, State, j2_plane_stress, orthonormalize, shell_softens_too_fast, spring_displacements, update_rotational_triads};
     use crate::Error;
     use crate::system::System;
+    use fieldcraft_fem::plasticity::J2;
     use fieldcraft_fem::rotation::{self, IDENTITY};
     use fieldcraft_model::{
-        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Material, Model, Procedure, Section, SectionKind, Set, Step,
+        BeamProfile, BeamTheory, Elastic, ElementKind, ExplicitDynamic, Hardening, Material, Model, Plastic, Procedure, Section, SectionKind, Set,
+        Step,
     };
+
+    /// Down to the steepest table a shell takes, the plane-stress tangent is no larger than the elastic stiffness in
+    /// any direction of the stress; past it, it is larger in equal biaxial stress.
+    #[test]
+    fn the_tangent_of_a_softening_shell_stays_under_the_elastic_one() {
+        let young = 1.0e4;
+        let table = |h: f64| Flow::Table(vec![(0.0, 1000.0), (0.01, 1000.0 + 0.01 * h)]);
+        for poisson in [-0.9, 0.0, 0.3, 0.49] {
+            let steepest = 0.25 * young / (1.0 - poisson);
+            assert!(!shell_softens_too_fast(&table(500.0), young, poisson));
+            assert!(!shell_softens_too_fast(&table(-0.99 * steepest), young, poisson));
+            assert!(shell_softens_too_fast(&table(-1.01 * steepest), young, poisson));
+            // The tangent over the elastic stiffness along the flow, for principal stresses in the proportion of `turn`.
+            let ratio = |h: f64, turn: f64| {
+                let (s1, s2) = (libm::cos(turn), libm::sin(turn));
+                let equivalent = (s1 * s1 - s1 * s2 + s2 * s2).sqrt();
+                let a = [(s1 - 0.5 * s2) / equivalent, (s2 - 0.5 * s1) / equivalent];
+                let along = young / (1.0 - poisson * poisson) * (a[0] * a[0] + 2.0 * poisson * a[0] * a[1] + a[1] * a[1]);
+                h / (h + along)
+            };
+            for k in 0..360 {
+                let r = ratio(-steepest, f64::from(k).to_radians());
+                assert!(r.abs() <= 1.0 + 1e-12, "{poisson}, {k}: {r}");
+            }
+            assert!(ratio(-1.05 * steepest, std::f64::consts::FRAC_PI_4) < -1.0, "{poisson}");
+        }
+    }
 
     #[test]
     fn orthonormalize_returns_none_on_degenerate_or_non_finite_matrix() {
@@ -1763,6 +2007,37 @@ mod tests {
         assert!(orthonormalize(&collinear_diag).is_none());
         let nan_mat = [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         assert!(orthonormalize(&nan_mat).is_none());
+    }
+
+    /// A yielding plane-stress point takes strain increments however small (a slow run on a fine
+    /// mesh): the residual it can reach is the round-off of its stress, not of the increment.
+    #[test]
+    fn plane_stress_yields_under_tiny_increments() {
+        let elastic = Elastic::Isotropic { young: 2.0e5, poisson: 0.3 };
+        let (lambda_2mu, ratio) = (2.0e5 * 0.7 / (1.3 * 0.4), 0.3 / 0.7);
+        for modulus in [0.0, 2000.0] {
+            let plastic = Plastic::Bilinear { yield_stress: 200.0, hardening_modulus: modulus, hardening: Hardening::Isotropic };
+            let j2 = J2::from_model(&elastic, Some(&plastic), None).unwrap();
+            for d in [[1.0, 0.5, 0.3], [0.2, -1.0, 0.1], [1.0, 1.0, 0.0], [-0.4, 0.3, 1.0]] {
+                let mut point = PointState::new(0.0);
+                let mut go = |size: f64| {
+                    let [x, y, g] = d.map(|c| c * size);
+                    j2_plane_stress(&j2, &mut point, x, y, g, -ratio * (x + y), lambda_2mu, 1.0, 1.0).unwrap();
+                };
+                for _ in 0..4 {
+                    go(2.0e-3);
+                }
+                for size in [1.0e-7, 1.0e-8, 1.0e-10, 1.0e-13] {
+                    for _ in 0..100 {
+                        go(size);
+                    }
+                }
+                let s = point.stress;
+                let mises = (s[0] * s[0] - s[0] * s[1] + s[1] * s[1] + 3.0 * s[3] * s[3]).sqrt();
+                let flow = 200.0 + modulus * point.plastic_strain;
+                assert!((mises - flow).abs() < 1.0e-8 * flow, "{d:?}, H = {modulus}: {mises} against {flow}");
+            }
+        }
     }
 
     /// A beam with its own orientation takes it as its local y axis in the explicit system; one

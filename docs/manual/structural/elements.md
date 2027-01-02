@@ -642,10 +642,10 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
-| shell tri3, quad4 | yes | refused | refused | refused | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic linear elastic |
+| shell tri3, quad4 | yes | refused | refused | refused | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic elastic or J2 plastic |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
 | beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
-| rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; elastic only |
+| rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; isotropic elastic or J2 plastic |
 | point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones, plus diagonal rotary inertia (`I11`, `I22`, `I33`; off-diagonal refused) and rotational springs/dashpots on beam and shell nodes |
 
 A pipe pressure acts in linear static steps; frequency steps ignore loads, and explicit dynamics refuses it.
@@ -918,8 +918,8 @@ explicit, engine and io test suites hashed identically before and after.
 - Shells: tri3 and quad4 only (tri6 and quad8 shells are refused); flat facets (warped quadrilaterals
   tied to their mean plane by rigid links; a twisted thick shell is soft by (t τ)² / (6 (1 − ν) γ/G),
   see Shells); isotropic,
-  homogeneous sections; explicit dynamics supports isotropic linear-elastic shells (plasticity,
-  damage, erosion, hyperelasticity, orthotropic/composite layups, contact on shell faces, and
+  homogeneous sections; explicit dynamics supports isotropic elastic and J2 plastic shells, with
+  damage and erosion (hyperelasticity, orthotropic/composite layups, contact on shell faces, and
   thermal strain are refused or warned as unsupported); buckling uses the initial-stress stiffness
   of the membrane forces only, nonlinear static refuses shells, no heat conduction.
 - Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; refused in

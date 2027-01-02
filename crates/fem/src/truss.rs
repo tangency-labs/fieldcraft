@@ -224,6 +224,11 @@ impl<'a> Truss<'a> {
         Ok(self.points()?.iter().map(|p| ((0..3 * n).map(|a| p.ds[a / 3] * p.tangent[a % 3]).collect(), p.tangent)).collect())
     }
 
+    /// The arc length each integration point stands for (they add up to [`Self::length`]).
+    pub fn point_lengths(&self) -> Result<Vec<f64>> {
+        Ok(self.points()?.iter().map(|p| p.weight * p.jacobian).collect())
+    }
+
     /// The axial strain at each integration point for nodal displacements `u`.
     pub fn axial_strains(&self, u: &[[f64; 3]]) -> Result<Vec<f64>> {
         if u.len() != self.nodes() {

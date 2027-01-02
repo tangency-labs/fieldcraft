@@ -22,7 +22,9 @@ use fieldcraft_model::{
 
 use crate::contact::Interface;
 use crate::discrete::{Discrete, Rod};
-use crate::elements::{HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales};
+use crate::elements::{
+    HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales, shell_softens_too_fast,
+};
 use crate::{Error, Limits, Result};
 
 /// Most nodes whose histories a step records.
@@ -858,12 +860,6 @@ impl System {
                 }
                 (ElementKind::Rod2 | ElementKind::Rod3, SectionShape::Rod(area)) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("truss material".into()))?;
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on trusses (material `{}`, element {label}): explicit trusses are elastic so far",
-                            mat.name
-                        )));
-                    }
                     if kind == ElementKind::Rod3 && settings.nonlinear_geometry {
                         return Err(Error::NotSupported(format!(
                             "three-node trusses with nonlinear geometry (element {label}); set the step's nonlinear_geometry to false"
@@ -872,6 +868,12 @@ impl System {
                     let young =
                         fieldcraft_fem::truss::young_modulus(source.elastic.as_ref().ok_or_else(|| Error::Internal("truss material".into()))?)
                             .map_err(|e| invalid(format!("material `{}` of element {label}: {e}", mat.name)))?;
+                    if mat.j2.as_ref().and_then(|j| j.flow.as_ref()).is_some_and(|f| crate::discrete::softens_too_fast(f, young)) {
+                        return Err(Error::NotSupported(format!(
+                            "a yield stress that falls faster than half of Young's modulus with plastic strain on trusses (material `{}`, element {label}): no stable increment bounds it",
+                            mat.name
+                        )));
+                    }
                     let x: Vec<[f64; 3]> = idx.iter().map(|i| sys.xyz.get(*i).copied().unwrap_or_default()).collect();
                     let rod = Rod::new(
                         label,
@@ -946,19 +948,25 @@ impl System {
                 }
                 (ElementKind::Tri3 | ElementKind::Quad4, SectionShape::Shell { thickness, offset, points }) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("shell material".into()))?;
-                    if source.erosion.is_some() {
-                        return Err(Error::NotSupported(format!("element erosion on shells (material `{}`, element {label})", mat.name)));
-                    }
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on shells (material `{}`, element {label}): explicit shells are linear-elastic so far",
-                            mat.name
-                        )));
-                    }
                     if source.hyperelastic.is_some() {
                         return Err(Error::NotSupported(format!("hyperelastic materials on shells (material `{}`, element {label})", mat.name)));
                     }
+                    if source.plastic.is_some() && settings.nonlinear_geometry && settings.stress_rate == StressRate::GreenNaghdi {
+                        return Err(Error::NotSupported(format!(
+                            "the Green–Naghdi stress rate on plastic shells (material `{}`, element {label}): they turn their stress with the spin; choose the Jaumann rate",
+                            mat.name
+                        )));
+                    }
                     let elastic = source.elastic.as_ref().ok_or_else(|| Error::Internal("shell material".into()))?;
+                    if let Some(flow) = mat.j2.as_ref().and_then(|j| j.flow.as_ref())
+                        && let Elastic::Isotropic { young, poisson } = elastic
+                        && shell_softens_too_fast(flow, *young, *poisson)
+                    {
+                        return Err(Error::NotSupported(format!(
+                            "a yield stress that falls faster than E/4(1 − ν) with plastic strain on shells (material `{}`, element {label}): the stable increment does not bound it",
+                            mat.name
+                        )));
+                    }
                     let section = ShellSection::new(thickness, offset, elastic).map_err(|e| match e {
                         fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
                         other => invalid(format!("section `{section_name}`, material `{}`: {other}", mat.name)),
