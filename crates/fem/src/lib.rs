@@ -21,6 +21,7 @@
 //! - [`finite`]: total Lagrangian solid and 2D elements (internal forces, the consistent tangent
 //!   with its geometric part, mixed u–p at finite strain, Cauchy stress and logarithmic strain),
 //!   and the same with small strain for inelastic materials;
+//! - [`piezo`]: poled ceramics that strain in an electric field and charge under stress;
 //! - [`plane`]: 2D elements (plane stress, plane strain, axisymmetric) on tri3, tri6, quad4 and
 //!   quad8, with two displacement components per node;
 //! - [`twist`]: axisymmetric elements with twist (the hoop displacement as a third unknown per node, torsion of
@@ -91,6 +92,7 @@ pub mod magnetostatic;
 pub mod material;
 pub mod mortar;
 pub mod nedelec;
+pub mod piezo;
 pub mod pipe;
 pub mod plane;
 pub mod plasticity;

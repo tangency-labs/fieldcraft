@@ -62,6 +62,7 @@ pub(crate) mod octree;
 pub(crate) mod openfoam;
 mod orphan;
 mod path;
+mod piezo;
 pub(crate) mod plan;
 mod project;
 mod psd;
@@ -322,6 +323,7 @@ pub static ALL: &[CommandSpec] = &[
     static_grid::STATIC_GRID,
     solve::NONLINEAR,
     solve::FREQUENCY,
+    piezo::PIEZOELECTRIC,
     solve::HARMONIC,
     psd::PSD,
     solve::CAVITY,
