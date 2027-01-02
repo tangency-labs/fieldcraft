@@ -1169,7 +1169,8 @@ fn the_quantity_pickers_draw_without_changing_the_units() {
     let ctx = egui::Context::default();
     let units = DisplaySystem::default().with_override(Quantity::Density, "lb/ft³").unwrap().with_override(Quantity::Frequency, AUTO).unwrap();
     let mut changed = Some(DisplaySystem::default());
-    let _ = ctx.run_ui(egui::RawInput::default(), |ui| changed = quantity_units(ui, &units));
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| changed = quantity_units(ui, &units));
+    out.textures_delta.clear();
     assert_eq!(changed, None);
 }
 
