@@ -1241,7 +1241,12 @@ fn body_loads_on_an_offset_shell_have_a_moment_about_its_nodes() {
 
     // A spin of 2 about the X axis: the mid-surface is e off the axis plane, so the Z resultant is rho t A w^2 e = -0.01,
     // and the moment about X is -e times the Y resultant 0.2.
-    let spin = |offset: f64| loaded(offset, Load::Centrifugal { angular_velocity: 2.0, point: [0.0, 0.0, 0.0], axis: [1.0, 0.0, 0.0], set: None });
+    let spin = |offset: f64| {
+        loaded(
+            offset,
+            Load::Centrifugal { angular_velocity: 2.0, angular_acceleration: None, point: [0.0, 0.0, 0.0], axis: [1.0, 0.0, 0.0], set: None },
+        )
+    };
     let (force, moment) = spin(0.25);
     assert!(close(force[1], 0.2) && close(force[2], 0.1 * 4.0 * e) && close(moment[0], -e * 0.2), "{force:?} {moment:?}");
     let (force, moment) = spin(0.0);

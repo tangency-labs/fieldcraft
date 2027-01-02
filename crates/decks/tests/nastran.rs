@@ -982,7 +982,7 @@ fn a_rotation_s_speed_does_not_depend_on_the_axis_length() {
     let speed = 2.0 * std::f64::consts::PI * 50.0;
     for axis in [[0.0, 0.0, 1.0], [0.0, 0.0, 4.0], [3e100, 0.0, 4e100], [0.0, -1e-3, 0.0]] {
         let mut m = cantilever();
-        m.add_load("Spin", Load::Centrifugal { angular_velocity: speed, point: [0.0; 3], axis, set: None }).unwrap();
+        m.add_load("Spin", Load::Centrifugal { angular_velocity: speed, angular_acceleration: None, point: [0.0; 3], axis, set: None }).unwrap();
         let step = m.steps()[0].name.clone();
         m.set_load_active(&step, "Spin", true).unwrap();
         let read = read(&nastran::write(&m).unwrap());
