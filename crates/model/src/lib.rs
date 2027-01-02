@@ -66,6 +66,7 @@ pub mod mesh_plans;
 pub mod nodal;
 pub mod progress;
 pub mod pvt;
+pub mod reaction_targets;
 pub mod relaxations;
 pub mod rename;
 pub mod sections;
@@ -120,6 +121,7 @@ pub use mesh::{
 };
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
+pub use reaction_targets::{ReactionTarget, TargetBasis, TargetRecord};
 pub use relaxations::{Relaxation, RelaxationCell};
 pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
 pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
@@ -316,6 +318,10 @@ pub struct Model {
     /// Fatigue assessments of linear static steps, by step name ([`fatigue`]).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     fatigue: BTreeMap<String, FatigueAssessment>,
+    /// Hand-calculated support reactions to check static steps against, by name
+    /// ([`reaction_targets`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    reaction_targets: BTreeMap<String, ReactionTarget>,
 }
 
 /// A [`Model`] as stored, before it is checked.
@@ -406,6 +412,8 @@ struct ModelData {
     instances: Vec<PartInstance>,
     #[serde(default)]
     fatigue: BTreeMap<String, FatigueAssessment>,
+    #[serde(default)]
+    reaction_targets: BTreeMap<String, ReactionTarget>,
 }
 
 impl TryFrom<ModelData> for Model {
@@ -551,6 +559,9 @@ impl TryFrom<ModelData> for Model {
         }
         for (step, a) in d.fatigue {
             m.set_fatigue(&step, a)?;
+        }
+        for (name, t) in d.reaction_targets {
+            m.insert_reaction_target(&name, t)?;
         }
         Ok(m)
     }
@@ -709,6 +720,7 @@ impl Model {
             midsurfaces: self.midsurfaces.clone(),
             instances: self.instances.clone(),
             fatigue: self.fatigue.clone(),
+            reaction_targets: self.reaction_targets.clone(),
         }
     }
 

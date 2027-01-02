@@ -875,6 +875,14 @@ pub static CATALOGUE: &[Capability] = &[
         &["model.step.edit", "model.step.delete"],
     ),
     ready("model.step.activate", "Activate", Steps, "Steps", "Choose which loads and boundary conditions act in a step"),
+    ready_more(
+        "model.reaction_target.set",
+        "Reaction Target",
+        Steps,
+        "Steps",
+        "The support reaction a hand calculation expects of a static step, to check the solve against",
+        &["model.reaction_target.compare", "model.reaction_target.keep", "model.reaction_target.delete"],
+    ),
     ready("model.activity", "Step Table", Steps, "Steps", "The step by load and boundary condition table").short("Table"),
     // Each procedure is a row of the Steps drop-down, its form preset to it; the Step form chooses
     // among them too, so they are not buttons of their own (#1586).

@@ -430,6 +430,9 @@ pub struct Session {
     external_range: Arc<std::sync::Mutex<Option<view::ExternalRange>>>,
     /// The fatigue fields last evaluated ([`Session::field_values`]).
     fatigue_fields: fatigue::Shared,
+    /// While a History edit runs the journal again: the reaction targets as they were after each
+    /// command, so that one written again rests on the model it was first written for.
+    replayed_targets: history::TargetHistory,
     /// Field, frame, and displacement shown on the imported grid.
     pub external_view: Option<external_view::ExternalView>,
     saved_external_view: Option<external_view::ExternalView>,

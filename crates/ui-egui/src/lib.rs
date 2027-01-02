@@ -1171,7 +1171,7 @@ impl ModelApp {
         if id == "results.reactions"
             && let Ok(v) = &r
         {
-            self.reactions = Some(v.clone());
+            self.reactions = Some(results_panel::stamped(&self.session, v.clone()));
             self.shown_units = self.session.units().label();
         }
         if id == "results.fluid.forces"
@@ -1211,7 +1211,8 @@ impl ModelApp {
         if r.is_ok() && id == "deck.read" {
             self.imported_document = Some(self.session.opened());
         }
-        if r.is_ok() && (changed || display) {
+        // Keeping a target from the results panel stays in Results, where its comparison shows.
+        if r.is_ok() && (changed || display) && id != "model.reaction_target.keep" {
             self.follow_stage(id);
         }
         self.open_solved(id, result);
@@ -1955,7 +1956,8 @@ impl ModelApp {
         }
         self.fluid_forces = None;
         if let Some(step) = self.reactions.as_ref().and_then(|r| r["step"].as_str()).map(str::to_string) {
-            self.reactions = self.session.execute("results.reactions", &json!({"step": step})).ok();
+            let read = self.session.execute("results.reactions", &json!({"step": step})).ok();
+            self.reactions = read.map(|v| results_panel::stamped(&self.session, v));
         }
         if let Some(xy) = self.xy.as_mut() {
             (xy.key, xy.series) = (None, None);

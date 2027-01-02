@@ -140,6 +140,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 |---|---|---|---|
 | Steps | Step — A static, buckling, frequency, dynamic, heat, magnetostatic or fluid step with its output | ready | `model.step.create`, `model.step.edit`, `model.step.delete` |
 | Steps | Activate — Choose which loads and boundary conditions act in a step | ready | `model.step.activate` |
+| Steps | Reaction Target — The support reaction a hand calculation expects of a static step, to check the solve against | ready | `model.reaction_target.set`, `model.reaction_target.compare`, `model.reaction_target.keep`, `model.reaction_target.delete` |
 | Steps | Step Table — The step by load and boundary condition table | ready | `model.activity` |
 | Steps | Nonlinear — A nonlinear static step: large deformation, increments and load paths | ready | `model.step.create {"procedure":{"type":"nonlinear_static"}}` |
 | Steps | Explicit — An explicit dynamic step: impact and fast transients by central differences | ready | `model.step.create {"procedure":{"type":"explicit_dynamic"}}` |

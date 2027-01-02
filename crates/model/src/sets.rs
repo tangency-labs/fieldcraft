@@ -166,6 +166,14 @@ impl Model {
 
     /// The definitions that refer to a set, as `kind \`name\`` strings.
     pub fn set_users(&self, set: &str) -> Vec<String> {
+        let mut users = self.set_physical_users(set);
+        users.extend(self.reaction_targets.iter().filter(|(_, t)| t.now.set == set).map(|(n, _)| format!("reaction target `{n}`")));
+        users
+    }
+
+    /// The users of a set that the solve reads: [`Model::set_users`] but not the reaction targets,
+    /// which only compare with the result and never block it.
+    pub(crate) fn set_physical_users(&self, set: &str) -> Vec<String> {
         let mut users = self.set_model_users(set);
         users
             .extend(self.boundary_conditions.iter().filter(|(_, b)| b.target().set() == Some(set)).map(|(n, _)| format!("boundary condition `{n}`")));

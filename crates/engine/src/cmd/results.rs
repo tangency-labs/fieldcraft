@@ -64,7 +64,7 @@ pub const FRAME: CommandSpec = CommandSpec {
 pub const REACTIONS: CommandSpec = CommandSpec {
     id: "results.reactions",
     label: "Reaction Sums",
-    params: r#"{"step": "Load", "sets": ["root"], "about": [0, 0, 0], "frame": 3} — reaction force and moment (about the point) summed over each node set, and over the whole model; `sets` (none or empty) defaults to the sets the step's boundary conditions hold; `frame` (nonlinear static steps, from 0 as in results.frame; default the final state) reads the reactions of that converged increment and adds its `load_factor` (solve.history gives every frame's sums at once). A step solved on a grid (solve.static.grid) keeps the force of each supported face: each set (of faces of the solved body) sums its faces' forces with their count as `faces`, with no moment, and `about` and `frame` are refused"#,
+    params: r#"{"step": "Load", "sets": ["root"], "about": [0, 0, 0], "frame": 3} — reaction force and moment (about the point) summed over each node set, and over the whole model; `sets` (none or empty) defaults to the sets the step's boundary conditions hold; `frame` (nonlinear static steps, from 0 as in results.frame; default the final state) reads the reactions of that converged increment and adds its `load_factor` (solve.history gives every frame's sums at once). A step solved on a grid (solve.static.grid) keeps the force of each supported face: each set (of faces of the solved body) sums its faces' forces with their count as `faces`, with no moment, and `about` and `frame` are refused. When the step has reaction targets (model.reaction_target.set), `targets` compares each with the final state, as model.reaction_target.compare does"#,
     form: Some(super::forms::REACTIONS),
     kind: CommandKind::Session,
     requires: &[Requirement::Result, Requirement::StressResult],
@@ -946,12 +946,25 @@ fn clear(s: &mut Session, _: &Value) -> Result<Value> {
 
 fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
     let step = step_for(s, p, Want::Any)?;
+    let mut out = reaction_sums(s, &step, p)?;
+    // The reactions a hand calculation expects of the step's final state, beside the solved ones.
+    if p.get("frame").is_none() && s.model.step(&step).is_some() {
+        let targets = super::reaction_target::compare(s, None, Some(step))?;
+        if !targets.is_empty() {
+            out["targets"] = json!(targets);
+        }
+    }
+    Ok(out)
+}
+
+/// The reactions of `step`'s latest result summed over sets (`p`: `sets`, `about`, `frame`), in SI.
+pub(crate) fn reaction_sums(s: &Session, step: &str, p: &Value) -> Result<Value> {
     let about = if p.get("about").is_some() { xyz(p, "about")? } else { [0.0; 3] };
     if !about.iter().all(|c| c.is_finite()) {
         return Err(EngineError::param("about", ProblemKind::NotAVector { len: 3 }));
     }
     let frame_index: Option<usize> = opt(p, "frame")?;
-    let Some((result, current)) = s.latest_result(&step) else { return Err(EngineError::Params(solved_list(s))) };
+    let Some((result, current)) = s.latest_result(step) else { return Err(EngineError::Params(solved_list(s))) };
     if let Some(grid) = result.grid() {
         if frame_index.is_some() {
             return Err(EngineError::invalid("frame", "is for nonlinear static steps"));
@@ -959,8 +972,8 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
         if p.get("about").is_some() {
             return Err(EngineError::invalid("about", "is for results solved on a mesh: a grid solve keeps no moment"));
         }
-        let sets = reaction_sets(s, &step, p)?;
-        return grid_reactions(s, &step, grid, &sets, current);
+        let sets = reaction_sets(s, step, p)?;
+        return grid_reactions(s, step, grid, &sets, current);
     }
     let Kind::Static(r) = result.kind() else {
         return Err(EngineError::Params(format!(
@@ -969,9 +982,9 @@ fn reactions(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let frame = match frame_index {
         None => None,
-        Some(k) => Some(nonlinear_frame(&step, r, k)?),
+        Some(k) => Some(nonlinear_frame(step, r, k)?),
     };
-    let sets = reaction_sets(s, &step, p)?;
+    let sets = reaction_sets(s, step, p)?;
     let reaction = |i: usize| -> Option<[f64; 3]> {
         match frame {
             Some(f) => Some(f.reaction_at(i)),

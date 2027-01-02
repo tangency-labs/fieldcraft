@@ -379,7 +379,7 @@ impl Model {
                     "lists {} by label, but {why}: the labels now name other elements, or none; define it again (by geometry, which follows a remesh)",
                     listed.join(", ")
                 );
-                if self.set_users(name).is_empty() {
+                if self.set_physical_users(name).is_empty() {
                     d.warning(format!("set `{name}`"), message);
                 } else {
                     d.error(format!("set `{name}`"), message);
@@ -400,7 +400,7 @@ impl Model {
                         gone.join(", ")
                     )
                 };
-                if self.set_users(name).is_empty() {
+                if self.set_physical_users(name).is_empty() {
                     d.warning(format!("set `{name}`"), message);
                 } else {
                     d.error(format!("set `{name}`"), message);

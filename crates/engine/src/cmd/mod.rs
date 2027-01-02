@@ -65,6 +65,7 @@ mod path;
 pub(crate) mod plan;
 mod project;
 mod psd;
+mod reaction_target;
 pub(crate) mod relax;
 mod render;
 pub mod replace;
@@ -299,6 +300,9 @@ pub static ALL: &[CommandSpec] = &[
     define::STEP_ACTIVATE,
     fatigue::SET,
     fatigue::DELETE,
+    reaction_target::SET,
+    reaction_target::KEEP,
+    reaction_target::DELETE,
     define::RENAME,
     define::ACTIVITY,
     file::NEW,
@@ -366,6 +370,7 @@ pub static ALL: &[CommandSpec] = &[
     linearize::LINEARIZE,
     difference::DIFFERENCE,
     fatigue::REPORT,
+    reaction_target::COMPARE,
     diagnostics::CRASH_REPORTS,
     diagnostics::CRASH_REPORT,
     diagnostics::CRASH_REPORTS_DELETE,
