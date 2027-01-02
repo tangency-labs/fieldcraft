@@ -59,6 +59,27 @@ pub enum BeamProfile {
         shear_y: f64,
         shear_z: f64,
     },
+    /// Any shape: the solved properties of the outline the model keeps beside the section
+    /// ([`crate::SectionOutline`]). The shear areas depend on the material: A / A_s = c₀ + c₁ n + c₂ n²
+    /// with n = ν / (2 (1 + ν)), c the coefficients for shear along local 1 (`shear_y`) and local 2
+    /// (`shear_z`) (`fieldcraft_solver::section`).
+    Outline {
+        area: f64,
+        iy: f64,
+        iz: f64,
+        torsion: f64,
+        shear_y: [f64; 3],
+        shear_z: [f64; 3],
+        /// Left out when the local axes are principal axes and the shear centre is the centroid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asymmetry: Option<OutlineAsymmetry>,
+    },
+}
+
+/// A / A_s at a Poisson's ratio, from the coefficients of an outline's shear flexibility.
+fn shear_ratio(c: [f64; 3], poisson: f64) -> f64 {
+    let n = 0.5 * poisson / (1.0 + poisson);
+    c[0] + n * (c[1] + n * c[2])
 }
 
 /// Roundings in the largest bound expression of [`general_bounds`]: the disc's A²/2π takes two
@@ -109,7 +130,7 @@ fn general_bounds(area: f64, iy: f64, iz: f64, torsion: f64, shear_y: f64, shear
 }
 
 impl BeamProfile {
-    /// `rectangle`, `circle`, `pipe`, `i`, `box` or `general` (the `type` it is written with).
+    /// `rectangle`, `circle`, `pipe`, `i`, `box`, `general` or `outline` (the `type` it is written with).
     pub fn name(&self) -> &'static str {
         match self {
             BeamProfile::Rectangle { .. } => "rectangle",
@@ -118,7 +139,19 @@ impl BeamProfile {
             BeamProfile::I { .. } => "i",
             BeamProfile::Box { .. } => "box",
             BeamProfile::General { .. } => "general",
+            BeamProfile::Outline { .. } => "outline",
         }
+    }
+
+    /// Whether the profile couples its bending planes, or bending with torsion: [`ASYMMETRIC`].
+    pub fn is_asymmetric(&self) -> bool {
+        matches!(self, BeamProfile::Outline { asymmetry: Some(_), .. })
+    }
+
+    /// Whether the profile is known by its section properties, not by the dimensions of a shape:
+    /// what a deck writes as numbers.
+    pub fn is_by_properties(&self) -> bool {
+        matches!(self, BeamProfile::General { .. } | BeamProfile::Outline { .. })
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -161,6 +194,37 @@ impl BeamProfile {
                 }
                 general_bounds(area, iy, iz, torsion, shear_y, shear_z)?;
             }
+            BeamProfile::Outline { area, iy, iz, torsion, shear_y, shear_z, asymmetry } => {
+                for (what, v) in [("area", area), ("iy", iy), ("iz", iz), ("torsion", torsion)] {
+                    positive(what, v)?;
+                }
+                for (what, c) in [("shear_y", shear_y), ("shear_z", shear_z)] {
+                    for v in c {
+                        finite(what, v)?;
+                    }
+                    // A strain energy: positive whatever Poisson's ratio.
+                    if !(c[0] > 0.0 && c[2] >= 0.0 && (c[1] == 0.0 || c[1] * c[1] < 4.0 * c[0] * c[2])) {
+                        return Err(Error::Invalid(format!(
+                            "an outline profile's {what} = {c:?} is not a shear flexibility: it must be positive for every Poisson's ratio"
+                        )));
+                    }
+                }
+                general_bounds(area, iy, iz, torsion, area / shear_y[0], area / shear_z[0])?;
+                if let Some(OutlineAsymmetry { iyz, shear_yz, shear_centre }) = asymmetry {
+                    for v in [iyz].iter().chain(&shear_yz).chain(&shear_centre) {
+                        finite("asymmetry", *v)?;
+                    }
+                    if iyz * iyz >= iy * iz {
+                        return Err(Error::Invalid(format!(
+                            "an outline profile's iyz = {iyz} is too large for its iy and iz: iyz² must be below iy iz"
+                        )));
+                    }
+                    // Without Poisson's effect, and far beyond any material's: what lies between is checked for the material.
+                    if shear_yz[0] * shear_yz[0] >= shear_y[0] * shear_z[0] || shear_yz[2] * shear_yz[2] > shear_y[2] * shear_z[2] {
+                        return Err(Error::Invalid("an outline profile's shear flexibility must be positive in every direction".into()));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -173,7 +237,7 @@ impl BeamProfile {
             BeamProfile::Pipe { radius, thickness } => std::f64::consts::PI * (radius * radius - (radius - thickness).powi(2)),
             BeamProfile::I { height, width, web, flange } => 2.0 * width * flange + (height - 2.0 * flange) * web,
             BeamProfile::Box { width, height, thickness } => width * height - (width - 2.0 * thickness) * (height - 2.0 * thickness),
-            BeamProfile::General { area, .. } => area,
+            BeamProfile::General { area, .. } | BeamProfile::Outline { area, .. } => area,
         }
     }
 
@@ -187,7 +251,7 @@ impl BeamProfile {
     }
 
     /// The section properties ([`BeamProperties`]); `poisson` enters the shear coefficients of
-    /// the shapes (a `general` profile's are its own).
+    /// the shapes and of an outline (a `general` profile's are its own).
     pub fn properties(&self, poisson: f64) -> BeamProperties {
         let pi = std::f64::consts::PI;
         let area = self.area();
@@ -201,19 +265,20 @@ impl BeamProfile {
                     torsion: rectangle_torsion(width, height),
                     shear_y: k * area,
                     shear_z: k * area,
+                    asymmetry: None,
                 }
             }
             BeamProfile::Circle { radius } => {
                 let i = pi * radius.powi(4) / 4.0;
                 let k = 6.0 * (1.0 + poisson) / (7.0 + 6.0 * poisson);
-                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area }
+                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area, asymmetry: None }
             }
             BeamProfile::Pipe { radius, thickness } => {
                 let inner = radius - thickness;
                 let i = pi * (radius.powi(4) - inner.powi(4)) / 4.0;
                 let m2 = (inner / radius).powi(2);
                 let k = 6.0 * (1.0 + poisson) * (1.0 + m2).powi(2) / ((7.0 + 6.0 * poisson) * (1.0 + m2).powi(2) + (20.0 + 12.0 * poisson) * m2);
-                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area }
+                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area, asymmetry: None }
             }
             BeamProfile::I { height, width, web, flange } => {
                 let inside = height - 2.0 * flange;
@@ -224,6 +289,7 @@ impl BeamProfile {
                     torsion: (2.0 * width * flange.powi(3) + (height - flange) * web.powi(3)) / 3.0,
                     shear_y: 5.0 / 6.0 * 2.0 * width * flange,
                     shear_z: (height - flange) * web,
+                    asymmetry: None,
                 }
             }
             BeamProfile::Box { width, height, thickness: t } => {
@@ -236,9 +302,21 @@ impl BeamProfile {
                     torsion: 4.0 * (wm * hm).powi(2) * t / (2.0 * (wm + hm)),
                     shear_y: 2.0 * wm * t,
                     shear_z: 2.0 * hm * t,
+                    asymmetry: None,
                 }
             }
-            BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => BeamProperties { area, iy, iz, torsion, shear_y, shear_z },
+            BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => {
+                BeamProperties { area, iy, iz, torsion, shear_y, shear_z, asymmetry: None }
+            }
+            BeamProfile::Outline { area, iy, iz, torsion, shear_y, shear_z, asymmetry } => BeamProperties {
+                area,
+                iy,
+                iz,
+                torsion,
+                shear_y: area / shear_ratio(shear_y, poisson),
+                shear_z: area / shear_ratio(shear_z, poisson),
+                asymmetry: asymmetry.map(|a| Asymmetry { iyz: a.iyz, shear_yz: shear_ratio(a.shear_yz, poisson), shear_centre: a.shear_centre }),
+            },
         }
     }
 }
@@ -272,6 +350,33 @@ pub struct BeamProperties {
     /// Shear areas for shear along y and along z.
     pub shear_y: f64,
     pub shear_z: f64,
+    /// What couples the two bending planes and the twist; `None` where nothing does.
+    pub asymmetry: Option<Asymmetry>,
+}
+
+/// What a section without two axes of symmetry along its local axes adds to its [`BeamProperties`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Asymmetry {
+    /// ∫ y z dA about the centroid.
+    pub iyz: f64,
+    /// A / A_s of the shear along y caused by a force along z, and the other way round.
+    pub shear_yz: f64,
+    /// (y, z) from the centroid to the shear centre.
+    pub shear_centre: [f64; 2],
+}
+
+/// What a feature that cannot take a [`BeamProfile::is_asymmetric`] profile calls it.
+pub const ASYMMETRIC: &str =
+    "a beam section whose principal axes are turned or whose shear centre is off its centroid (as in channels, angles and tees)";
+
+/// [`Asymmetry`] as an outline profile holds it, for any material.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineAsymmetry {
+    pub iyz: f64,
+    /// The coefficients of A / A_s, as those of `shear_y` and `shear_z`.
+    pub shear_yz: [f64; 3],
+    pub shear_centre: [f64; 2],
 }
 
 /// Saint-Venant's torsion constant of a solid rectangle.
@@ -602,8 +707,18 @@ impl Model {
         self.sections.get(name)
     }
 
-    fn check_section(&self, name: &str, section: &Section) -> Result<()> {
+    /// Whether `section` can be the model's, with `outline` the shape of an outline profile.
+    pub(crate) fn check_section(&self, name: &str, section: &Section, outline: Option<&crate::SectionOutline>) -> Result<()> {
         section.validate().map_err(|e| context("section", name, e))?;
+        let shape = match (&section.kind, outline) {
+            (SectionKind::Beam { profile, .. }, Some(outline)) => outline.validate(profile),
+            (_, Some(_)) => Err(Error::Invalid(format!("a {} section has no outline", section.kind.name()))),
+            (_, None) if crate::outline::needs_outline(section) => Err(Error::Invalid(
+                "an outline profile is computed from its shape: make the section with model.section.outline.create, or change its shape with model.section.outline.edit".into(),
+            )),
+            (_, None) => Ok(()),
+        };
+        shape.map_err(|e| context("section", name, e))?;
         require(&self.sets, "set", &section.set).map_err(|e| context("section", name, e))?;
         require(&self.materials, "material", &section.material).map_err(|e| context("section", name, e))?;
         if let Some(point) = &section.reference_point {
@@ -613,18 +728,34 @@ impl Model {
     }
 
     pub fn add_section(&mut self, name: &str, section: Section) -> Result<()> {
-        self.check_section(name, &section)?;
+        self.check_section(name, &section, None)?;
         insert_new(&mut self.sections, "section", name, section)
     }
 
+    /// Replace a section. One with an outline profile keeps its shape while the profile stays as it
+    /// is ([`Model::replace_outline_section`] changes both); any other profile drops it.
     pub fn replace_section(&mut self, name: &str, section: Section) -> Result<()> {
-        self.check_section(name, &section)?;
-        replace_existing(&mut self.sections, "section", name, section)
+        let keeps = crate::outline::needs_outline(&section);
+        // Its numbers were solved for the shape: another torsion constant or shear flexibility is not that shape's.
+        if let (true, Some(current), SectionKind::Beam { profile, .. }) = (keeps, self.sections.get(name), &section.kind)
+            && !matches!(&current.kind, SectionKind::Beam { profile: own, .. } if crate::outline::same_numbers(own, profile))
+        {
+            return Err(Error::Invalid(format!(
+                "section `{name}`: an outline profile's numbers are solved from its shape: change the shape with model.section.outline.edit"
+            )));
+        }
+        self.check_section(name, &section, if keeps { self.section_outlines.get(name) } else { None })?;
+        replace_existing(&mut self.sections, "section", name, section)?;
+        if !keeps {
+            self.section_outlines.remove(name);
+        }
+        Ok(())
     }
 
     pub fn remove_section(&mut self, name: &str) -> Result<()> {
         remove_existing(&mut self.sections, "section", name)?;
         self.made_sections.remove(name);
+        self.section_outlines.remove(name);
         Ok(())
     }
 

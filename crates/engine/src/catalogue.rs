@@ -724,8 +724,16 @@ pub static CATALOGUE: &[Capability] = &[
         "Section Properties",
         Materials,
         "Sections",
-        "A beam section's area, second moments, principal axes, torsion constant, shear centre and warping constant, computed from its outline",
+        "A beam section's area, second moments, principal axes, torsion constant, shear centre, warping constant and shear flexibility, computed from its outline",
     ).short("Compute"),
+    ready_more(
+        "model.section.outline.create",
+        "Outline Section",
+        Materials,
+        "Sections",
+        "A beam section of any shape, angles, channels and tees included, from the points of its outline or a closed sketch",
+        &["model.section.outline.edit"],
+    ).short("Outline"),
     soon("model.orientation", "Orientation", Materials, "Sections", "M8", "Material orientations"),
     ready_more(
         "interaction.bond",

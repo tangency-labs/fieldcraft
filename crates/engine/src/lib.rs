@@ -1331,6 +1331,10 @@ mod tests {
             json!({"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "holes": [[[1e308, 0], [0, 1], [1, 1]]], "size": 1e-300}),
             json!({"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "size": 1e-9, "max_elements": 4}),
             json!({"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "holes": [[[1, 1], [2, 1], [1, 2]]], "size": 2, "max_elements": 1000}),
+            // Beam sections of an outline or a sketch (model.section.outline.create).
+            json!({"name": "o", "set": "all", "material": "Steel", "orientation": [0, 0, 1], "outline": [[0, 0], [1e308, 0], [0, 1e-308]]}),
+            json!({"name": "o", "set": "all", "material": "Steel", "orientation": [0, 0, 0], "outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "max_elements": 1000}),
+            json!({"name": "o", "set": "all", "material": "Steel", "orientation": [0, 0, 1], "sketch": "nope", "curves": [], "chord_tolerance": 1e-300}),
             // Stress classification lines.
             json!({"step": "Bend", "from": [f64::NAN, 0, 0], "to": [1, 0, 0]}),
             json!({"step": "Bend", "from": [1e308, 0, 0], "to": [-1e308, 0, 0]}),
