@@ -17,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::curves::TemperatureDependent;
+use crate::polymer::{MAX_POLYMER_MODES, PolymerMode};
 use crate::pvt::Pvt;
 use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, not_in_use, positive, remove_existing, replace_existing};
 
@@ -812,6 +813,10 @@ pub struct Material {
     /// How it flows, for fluid domains (needs a density).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fluid: Option<Fluid>,
+    /// The elasticity of a polymer in the fluid, which is then its Newtonian solvent
+    /// ([`crate::polymer`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub polymer: Option<Vec<PolymerMode>>,
     /// Von Mises plasticity (explicit dynamics and nonlinear static steps; the linear solvers use
     /// the elastic constants alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -865,6 +870,15 @@ impl Material {
             if self.density.is_none() {
                 return Err(Error::Invalid("a fluid needs a density".into()));
             }
+        }
+        if let Some(modes) = &self.polymer {
+            if self.fluid.and_then(|f| f.newtonian()).is_none() {
+                return Err(Error::Invalid("a polymer needs a Newtonian fluid to be its solvent".into()));
+            }
+            if modes.is_empty() || modes.len() > MAX_POLYMER_MODES {
+                return Err(Error::Invalid(format!("a polymer has from 1 to {MAX_POLYMER_MODES} modes, got {}", modes.len())));
+            }
+            modes.iter().try_for_each(PolymerMode::validate)?;
         }
         if let Some(e) = &self.elastic {
             e.validate()?;
@@ -1327,6 +1341,26 @@ mod tests {
         assert!(serde_json::from_str::<Material>(r#"{"density":1,"plastic":{"type":"bilinear","yield_stress":1,"oops":2}}"#).is_err());
         let text = serde_json::to_string(&Material { plastic: Some(jc()), damage: Some(damage), ..steel() }).unwrap();
         assert_eq!(serde_json::from_str::<Material>(&text).unwrap(), Material { plastic: Some(jc()), damage: Some(damage), ..steel() });
+    }
+
+    #[test]
+    fn a_polymer_is_dissolved_in_a_newtonian_fluid() {
+        let m: Material = serde_json::from_value(serde_json::json!({
+            "density": 1000, "fluid": {"type": "newtonian", "viscosity": 10},
+            "polymer": [{"viscosity": 90, "relaxation_time": 0.1}, {"viscosity": 50, "relaxation_time": 0.01, "mobility": 0.2}]
+        }))
+        .unwrap();
+        m.validate().unwrap();
+        let mode = m.polymer.as_ref().unwrap()[0];
+        for bad in [
+            Material { fluid: None, ..m.clone() },
+            Material { fluid: Some(Fluid::PowerLaw { consistency: 1.0, index: 0.5, reference_shear_rate: None }), ..m.clone() },
+            Material { polymer: Some(Vec::new()), ..m.clone() },
+            Material { polymer: Some(vec![mode; MAX_POLYMER_MODES + 1]), ..m.clone() },
+            Material { polymer: Some(vec![PolymerMode { viscosity: -1.0, ..mode }]), ..m.clone() },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

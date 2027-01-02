@@ -734,6 +734,29 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.creeping_flow",
+        &[
+            ("/openings/*/pressure", Dim::Stress),
+            ("/openings/*/flow_rate", Dim::VolumeFlow),
+            ("/openings/*/temperature", Dim::Temperature),
+            ("/temperature/*", Dim::Temperature),
+            ("/heat/*/power", Dim::Power),
+            ("/solids/*/temperature/*", Dim::Temperature),
+            ("/nodes/*/temperature", Dim::Temperature),
+            ("/max_velocity/value", Dim::Velocity),
+            ("/pressure/*", Dim::Stress),
+            ("/shear_rate", Dim::StrainRate),
+            ("/viscosity/*", Dim::Viscosity),
+            ("/velocities/*/force", Dim::Force),
+            ("/polymer/max_tension/value", Dim::Stress),
+            ("/power", Dim::Power),
+            ("/volume", Dim::Of(Quantity::Volume)),
+            ("/nodes/*/velocity", Dim::Velocity),
+            ("/nodes/*/polymer_stress", Dim::Stress),
+            ("/nodes/*/pressure", Dim::Stress),
+        ],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),
@@ -1165,6 +1188,19 @@ pub fn convert_reply(id: &str, reply: &mut Value, from: &DisplaySystem, to: &Dis
     Ok(())
 }
 
+/// Restate in `to` the reply of command `id` that [`convert_reply`] gave in `from`, labels included. One it has no rules
+/// for keeps its values and the labels it came with.
+pub fn restate_reply(id: &str, reply: &mut Value, from: &DisplaySystem, to: &DisplaySystem) -> Result<()> {
+    if !REPLIES.iter().chain(GEOMETRY_REPLIES).any(|(c, rules)| *c == id && !rules.is_empty()) {
+        return Ok(());
+    }
+    // `convert_reply` leaves the labels that are there: those it made in the old units go.
+    if let Some(fields) = reply.as_object_mut() {
+        fields.remove("units");
+    }
+    convert_reply(id, reply, from, to)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reply_values(
     v: &mut Value,
@@ -1391,6 +1427,23 @@ mod tests {
                 assert_eq!(actual.as_f64(), Some(display.express(Quantity::Time, time).unwrap()));
             }
         }
+    }
+
+    /// A reply restated in other units takes their labels; one whose command has no rules keeps its values with its own.
+    #[test]
+    fn a_restated_reply_keeps_its_values_and_labels_together() {
+        let (mm, m) = (DisplaySystem::default(), si());
+        let si_reply = json!({"step": "Flow", "max_speed": 2.0});
+        let (mut there, mut want) = (si_reply.clone(), si_reply);
+        convert_reply("solve.fluid", &mut there, m, &mm).unwrap();
+        restate_reply("solve.fluid", &mut there, &mm, m).unwrap();
+        convert_reply("solve.fluid", &mut want, m, m).unwrap();
+        assert!(there["units"] == want["units"] && there["units"]["velocity"] == m.symbol(Quantity::Velocity), "{there}");
+        assert!((there["max_speed"].as_f64().unwrap() - 2.0).abs() < 1e-12, "{there}");
+        let probe = json!({"value": 3.0, "units": {"value": "mm"}});
+        let mut kept = probe.clone();
+        restate_reply("solve.probe", &mut kept, &mm, m).unwrap();
+        assert_eq!(kept, probe);
     }
 
     #[test]

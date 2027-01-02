@@ -86,7 +86,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Materials | Material — Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes | ready | `model.material.create`, `model.material.edit`, `model.material.delete`, `model.material.pvt`, `model.material.specific_volume`, `model.material.phase_change` |
+| Materials | Material — Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes; the elasticity of a polymer melt | ready | `model.material.create`, `model.material.edit`, `model.material.delete`, `model.material.pvt`, `model.material.specific_volume`, `model.material.phase_change` |
 | Materials | Material strength — Explicit yield and ultimate tensile strengths | ready | `model.material.strength` |
 | Materials | Plasticity — Von Mises plasticity: bilinear, hardening table or Johnson–Cook | ready | `model.material.plasticity` |
 | Materials | Fatigue Data — Stress-life (S-N) data: a Basquin or tabulated curve and endurance limit, for fatigue post-processing | ready | `model.material.fatigue` |
@@ -150,7 +150,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Steps | Magnetostatic — Linear 2D magnetostatics: nodal A_z, coil current, magnetization, B and Maxwell-stress force | ready | `model.step.create {"procedure":{"type":"magnetostatic"}}` |
 | Studies | Parameter Study — Run a model over a range of parameters | coming soon (M22) |  |
 | Studies | Optimise — Optimise parameters against a goal | coming soon (M22) |  |
-| Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic` |
+| Run | Solve — Solve every step in order and show the results; the drop-down lists every solver, each opening its form | ready | `solve.run`, `solve.static`, `solve.nonlinear`, `solve.buckle`, `solve.heat`, `solve.static.grid`, `solve.frequency`, `solve.harmonic`, `solve.explicit`, `solve.fluid`, `solve.settings`, `solve.outlet_reflection`, `solve.psd`, `solve.cavity`, `solve.driven`, `results.sparameters`, `results.port_modes`, `results.far_field`, `solve.implicit_dynamic`, `solve.magnetostatic`, `solve.creeping_flow` |
 | Run | Check Model — Name every missing or bad definition before writing or solving | ready | `model.check`, `model.mass` |
 | Run | Blast & Impact — EOS-driven fluids with fluid–structure contact (ALE or SPH) | coming soon (M14) |  |
 | Run | Fluid–Structure — Coupled fluid and structure solve | coming soon (M13) |  |

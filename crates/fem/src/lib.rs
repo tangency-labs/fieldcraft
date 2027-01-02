@@ -42,6 +42,10 @@
 //!   counting, mean stress corrections, Palmgren–Miner damage;
 //! - [`heat`]: heat conduction (conductivity, capacity, sources, surface flux and convection,
 //!   heat flux); thermal strain loads and stresses are in [`element`];
+//! - [`creeping`]: slow flow of generalised Newtonian fluids (viscous forces and their tangent,
+//!   the pressure's coupling);
+//! - [`polymer`]: a polymer's stress and its change along a flow, by the logarithm of its
+//!   conformation tensor (Oldroyd-B, Giesekus, Phan-Thien–Tanner);
 //! - [`magnetostatic`]: 2D magnetostatics (reluctivity, current, magnetization, \(\mathbf{B}=\nabla\times A_z\),
 //!   Maxwell stress; docs/rfc/0004-magnetostatics.md);
 //! - [`uniform`]: uniform-strain (one-point) hexahedron and tetrahedron kinematics, hourglass
@@ -74,6 +78,7 @@ pub mod beam;
 pub mod beam3;
 pub mod constitutive;
 pub mod contact;
+pub mod creeping;
 pub mod dense;
 pub mod dof;
 pub mod dual;
@@ -95,6 +100,7 @@ pub mod pipe;
 pub mod plane;
 pub mod plasticity;
 pub mod pml;
+pub mod polymer;
 pub mod quadrature;
 pub mod rotation;
 pub mod shape;

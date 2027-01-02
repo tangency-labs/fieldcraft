@@ -54,6 +54,7 @@ properties.
 | `elastic.type` | `engineering_constants` | — | orthotropic: `young` [E1, E2, E3] > 0, `poisson` [ν12, ν13, ν23], `shear` [G12, G13, G23] > 0; ν_ij is the contraction in j under stress in i |
 | `density` | > 0 | none | mass per volume: needed by frequency steps, gravity, centrifugal loads, transient heat transfer and explicit dynamics |
 | `fluid` | `{"type": "newtonian", "viscosity"}` | none | dynamic viscosity, for fluid domains (needs a density; [Lattice Boltzmann flow](../fluid/lattice-boltzmann.md)) |
+| `polymer` | up to 8 of `{"viscosity", "relaxation_time", "mobility", "elongation", "exponential"}` | none | the relaxation modes of a polymer in the fluid, whose Newtonian viscosity is then the solvent's: Oldroyd-B, Giesekus with a `mobility` (0 to 1) or Phan-Thien–Tanner with an `elongation` ([Creeping flow](../fluid/creeping-flow.md#elastic-melts)) |
 
 ### Strength for post-processing (`strength`)
 

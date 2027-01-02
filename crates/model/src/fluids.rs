@@ -671,6 +671,11 @@ fn material_fits_fluid_domain(m: &Material, name: &str, d: &FluidDomain) -> Resu
             fluid.name()
         )));
     }
+    if m.polymer.is_some() {
+        return Err(Error::Invalid(format!(
+            "material `{name}` has a polymer's elasticity, which a fluid domain leaves out: solve.creeping_flow has it"
+        )));
+    }
     if m.density.is_none() {
         return Err(Error::Invalid(format!("material `{name}` has no density")));
     }

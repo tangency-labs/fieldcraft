@@ -35,6 +35,7 @@ pub mod cavity;
 pub mod cholesky;
 pub mod constraints;
 pub mod contact;
+pub mod creeping;
 mod cyclic;
 pub mod discrete;
 pub mod driven;
@@ -64,6 +65,10 @@ pub use analysis::{
 };
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
+pub use creeping::{
+    ConductingSolid, CreepingHeat, CreepingInput, CreepingPolymer, CreepingResult, GivenTemperature, GivenVelocity, Opening, OpeningCondition,
+    OpeningFlow, SolidTemperature, solve_creeping_flow,
+};
 pub use driven::{
     DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
     solve_driven, solve_driven_fields, solve_driven_with,

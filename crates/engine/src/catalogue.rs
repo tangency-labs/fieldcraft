@@ -646,7 +646,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Material",
         Materials,
         "Materials",
-        "Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes",
+        "Elastic (isotropic, orthotropic) material with density; hyperelasticity for nonlinear steps; temperature tables; Tait PVT behaviour; a fluid's viscosity, and latent heat where it melts and freezes; the elasticity of a polymer melt",
         &[
             "model.material.edit",
             "model.material.delete",
@@ -976,6 +976,7 @@ pub static CATALOGUE: &[Capability] = &[
             "results.far_field",
             "solve.implicit_dynamic",
             "solve.magnetostatic",
+            "solve.creeping_flow",
         ],
     ),
     ready_more(

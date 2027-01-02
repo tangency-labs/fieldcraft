@@ -64,6 +64,7 @@ pub mod materials;
 mod mesh;
 pub mod mesh_plans;
 pub mod nodal;
+pub mod polymer;
 pub mod progress;
 pub mod pvt;
 pub mod relaxations;
@@ -119,6 +120,7 @@ pub use mesh::{
     tet4_jacobian,
 };
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
+pub use polymer::PolymerMode;
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
 pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};

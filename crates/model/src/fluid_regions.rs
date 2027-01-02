@@ -215,6 +215,11 @@ fn material_fits_fluid_region(m: &Material, name: &str) -> Result<()> {
             fluid.name()
         )));
     }
+    if m.polymer.is_some() {
+        return Err(Error::Invalid(format!(
+            "material `{name}` has a polymer's elasticity, which the finite-volume solver leaves out: solve.creeping_flow has it"
+        )));
+    }
     if m.density.is_none() {
         return Err(Error::Invalid(format!("material `{name}` has no density")));
     }
