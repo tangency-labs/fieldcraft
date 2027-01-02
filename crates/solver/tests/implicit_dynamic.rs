@@ -563,6 +563,61 @@ fn shells_and_beams_keep_no_stress_and_say_so() {
     assert!(!r.warnings.iter().any(|w| w.contains("shell and beam")), "{:?}", r.warnings);
 }
 
+/// A propped cantilever whose tip is pinned to a node that only its translations hold: the node's own rotation has
+/// neither stiffness nor mass, and it stays still. The beam moves as with that rotation held, which nothing notices.
+#[test]
+fn a_pinned_tip_needs_no_hold_on_its_rotation() {
+    let model = |held: bool| {
+        let step = ImplicitDynamic { history_nodes: Some("middle".into()), ..ImplicitDynamic::new(0.02, 0.0005) };
+        let mut model = Model::default();
+        for label in 1..=5u32 {
+            model.set_node(label, [0.5 * f64::from(label - 1), 0.0, 0.0]).unwrap();
+        }
+        for e in 1..=4 {
+            model.set_element(e, ElementKind::Beam2, vec![e, e + 1]).unwrap();
+        }
+        model.set_beam_releases(4, BeamReleases([[false; 6], BeamReleases::PINNED])).unwrap();
+        model.add_set("beam", Set { elements: vec![1, 2, 3, 4], ..Set::default() }).unwrap();
+        model.add_material("Steel", Material { elastic: Some(iso(2.1e11, 0.3)), density: Some(7850.0), ..Material::default() }).unwrap();
+        let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 0.05, height: 0.1 }, orientation: [0.0, 1.0, 0.0] };
+        let section = Section { set: "beam".into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None };
+        model.add_section("beam", section).unwrap();
+        for (name, node) in [("root", 1), ("middle", 3), ("tip", 5)] {
+            model.add_set(name, Set { nodes: vec![node], ..Set::default() }).unwrap();
+        }
+        model.add_step(Step::new("Step", Procedure::ImplicitDynamic(step)), None).unwrap();
+        model.add_boundary_condition("root", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        let turn = held.then_some(0.0);
+        let values = [Some(0.0), Some(0.0), Some(0.0), None, turn, turn];
+        model.add_boundary_condition("tip", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values }).unwrap();
+        let push = Load::Force { target: Target::Set("middle".into()), vector: [0.0, 300.0, -1000.0], distribution: Distribution::Total };
+        model.add_load("push", push).unwrap();
+        for name in ["root", "tip"] {
+            model.set_boundary_condition_active("Step", name, true).unwrap();
+        }
+        model.set_load_active("Step", "push", true).unwrap();
+        model
+    };
+    let (free, held) = (solve(&model(false)), solve(&model(true)));
+    let moves = |r: &DynamicResult| -> Vec<[f64; 3]> { r.history.displacement.iter().map(|d| d[0]).collect() };
+    let (free, held) = (moves(&free), moves(&held));
+    let largest = held.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(largest > 5e-5 && free.len() == held.len(), "{largest}");
+    for (a, b) in free.iter().flatten().zip(held.iter().flatten()) {
+        assert!((a - b).abs() < 1e-9 * largest, "{a} {b}");
+    }
+
+    // A dashpot moves that rotation, so it is not held: without an inertia the step cannot start, and says so.
+    let mut damped = model(false);
+    let (tip, middle) = (Target::Set("tip".into()), Target::Set("middle".into()));
+    let link = Spring::Dashpot { first: tip.clone(), second: Some(middle), direction: Direction::Dof(5), coefficient: 10.0 };
+    damped.add_spring("link", link).unwrap();
+    let refused = solve_implicit_dynamic(&damped, None, &ImplicitDynamicOptions::default(), &Limits::default()).unwrap_err().to_string();
+    assert!(refused.contains("the mass is singular at") && refused.contains("rotary inertia"), "{refused}");
+    damped.add_mass("wheel", PointMass { target: tip, mass: None, inertia: Some([0.1, 0.1, 0.1, 0.0, 0.0, 0.0]) }).unwrap();
+    assert!(solve(&damped).history.displacement.iter().flatten().flatten().all(|u| u.is_finite()));
+}
+
 /// A model large enough for every parallel path (element rounds, row blocks of the products, the
 /// factorization's tasks), damped and dissipative, with stress output: the same bits on 1 and 4
 /// threads.

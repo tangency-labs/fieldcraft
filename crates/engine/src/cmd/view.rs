@@ -244,7 +244,7 @@ impl Session {
                 Definition::ReferencePoint => (ItemKind::ReferencePoint, None),
                 Definition::Coupling => (ItemKind::Coupling, None),
                 Definition::Step => return step.is_some_and(|s| s.is_none_or(|s| s.name != name)),
-                Definition::Contact | Definition::Tie => return false,
+                Definition::Contact | Definition::Tie | Definition::BeamEnds => return false,
             };
             used == Some(false) || self.view.is_hidden(kind, name)
         })

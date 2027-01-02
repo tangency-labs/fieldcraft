@@ -6,10 +6,10 @@
 use std::f64::consts::PI;
 
 use fieldcraft_model::{
-    BoundaryCondition, Distribution, Elastic, ElementEdge, ElementKind, Formulation, Load, Material, Model, Procedure, Section, SectionKind, Set,
-    Step, Symmetry, Target,
+    BeamReleases, BoundaryCondition, Distribution, Elastic, ElementEdge, ElementKind, Formulation, Load, Material, Model, Procedure, Section,
+    SectionKind, Set, Step, Symmetry, Target,
 };
-use fieldcraft_solver::{FrequencyOptions, Limits, StaticResult, solve_frequency, solve_static};
+use fieldcraft_solver::{Error, FrequencyOptions, Limits, StaticResult, solve_frequency, solve_static};
 
 const YOUNG: f64 = 2.0e11;
 const POISSON: f64 = 0.3;
@@ -105,6 +105,16 @@ fn a_closed_cylinder_under_pressure_is_the_membrane_state() {
         // The pressure on the wall totals nothing axially; the reaction takes the caps' pull.
         assert!((r.reaction_total[1] + p * PI * radius * radius).abs() < 1e-9 * p * radius * radius);
     }
+}
+
+/// Its elements are beam2, but no beams: released ends are refused, not ignored.
+#[test]
+fn an_axisymmetric_shell_has_no_ends_to_release() {
+    let mut m = meridian(&[[0.8, 0.0], [0.8, 0.5], [0.8, 1.0]], 0.01, static_step());
+    hold(&mut m, "bottom", "first", &[1, 2, 6]);
+    m.set_beam_releases(2, BeamReleases([BeamReleases::PINNED, [false; 6]])).unwrap();
+    let refused = solve_static(&m, Some("Step"), &Limits::default()).unwrap_err();
+    assert!(matches!(&refused, Error::NotSupported(why) if why.contains("element 2") && why.contains("axisymmetric_shell")), "{refused}");
 }
 
 /// A sphere (R, t) under internal pressure p, a quarter meridian from the equator (held

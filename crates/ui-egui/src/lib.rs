@@ -3595,6 +3595,7 @@ impl ModelApp {
             selection::Item::Element(e) => model.element(*e).is_some(),
             selection::Item::Face(f) => model.face_nodes(*f).is_some(),
             selection::Item::Edge(e) => model.edge_nodes(*e).is_some(),
+            selection::Item::BeamEnd(e) => model.element(e.element).is_some_and(|el| el.kind == fieldcraft_model::ElementKind::Beam2),
         });
         if self.pick.selection.len() != before {
             self.pick.generation = self.pick.generation.wrapping_add(1);
@@ -3643,6 +3644,9 @@ impl ModelApp {
             selection::Target::Members => selection::with_members(&params, &self.pick.selection),
             selection::Target::Edges => {
                 selection::with_edges(&params, &self.pick.selection).ok_or("no edge is selected: pick edges with Select: Edges")?
+            }
+            selection::Target::BeamEnds => {
+                selection::with_beam_ends(&params, &self.pick.selection).ok_or("no beam end is selected: click the half of a beam in the view")?
             }
             selection::Target::Position | selection::Target::DatumPoint => {
                 // A query that fills the form: it changes nothing and has no reply panel of its own.
@@ -4099,7 +4103,15 @@ impl ModelApp {
             return;
         }
         let Ok(params) = serde_json::from_str::<Value>(&d.text) else { return };
-        let Some(target) = selection::target(d.command, &params) else { return };
+        let Some(target) = selection::target(d.command, &params) else {
+            // A set stands in for the picked beam ends: once it is taken out again, they come back.
+            if d.command == pick_form::BEAM_ENDS
+                && let Some(d) = self.dialog.as_mut()
+            {
+                d.picks_seen = None;
+            }
+            return;
+        };
         if target == selection::Target::Members {
             return;
         }
@@ -4140,6 +4152,9 @@ impl ModelApp {
         match target {
             selection::Target::Edges => {
                 out.remove("edges");
+            }
+            selection::Target::BeamEnds => {
+                out.remove("ends");
             }
             selection::Target::Faces => {
                 out.remove("faces");
@@ -5102,6 +5117,29 @@ mod tests {
         let reply = json!({"points": [{"velocity": [1.0, 0.0, 0.0], "speed": 1.0, "pressure": 2.0, "vorticity": 3.0}]});
         let rows = probe_rows(&reply, None, &DisplaySystem::default(), 1, 1);
         assert!(rows.iter().any(|(k, _)| k.starts_with('p')), "{rows:?}");
+    }
+
+    /// Naming a set in the Beam Ends form takes the picked ends out; clearing it puts them back, still selected.
+    #[test]
+    fn picked_beam_ends_come_back_when_the_set_goes() {
+        let mut app = ModelApp::new(Session::default());
+        for (label, x) in [(1, 0.0), (2, 1.0)] {
+            app.session.model.set_node(label, [x, 0.0, 0.0]).unwrap();
+        }
+        app.session.model.set_element(1, fieldcraft_model::ElementKind::Beam2, vec![1, 2]).unwrap();
+        app.open_form(pick_form::BEAM_ENDS, json!({"release": "pinned"}));
+        app.follow_form_picks();
+        let end = selection::Item::BeamEnd(fieldcraft_engine::cmd::BeamEnd { element: 1, end: 1 });
+        app.select([end], selection::Mode::Replace);
+        app.follow_form_picks();
+        let held = |app: &ModelApp| serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap().get("ends").cloned();
+        let picked = Some(json!([{"element": 1, "end": 2}]));
+        assert_eq!(held(&app), picked);
+        for (text, ends) in [(json!({"release": "pinned", "set": "Braces"}), None), (json!({"release": "pinned"}), picked)] {
+            app.dialog.as_mut().unwrap().text = text.to_string();
+            app.follow_form_picks();
+            assert_eq!(held(&app), ends, "{text}");
+        }
     }
 
     #[test]

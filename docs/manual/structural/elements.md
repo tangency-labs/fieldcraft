@@ -454,6 +454,21 @@ z = x × y (its `height` direction).
   The planar beam is a Timoshenko beam: an Euler–Bernoulli section and a pipe pressure in a 2D model are refused.
   A moment is about Z; end forces are N, V_z and M_y (V_y, T, M_z zero).
 
+- **Released ends** (`model.beam.ends`, two-node beams). An end passes all six section forces on to its node unless
+  it is released in some: pinned (no M_y or M_z; torsion is still carried) or any choice of N, V_y, V_z, T, M_y, M_z in
+  the beam's local axes. The end's own motion in a released direction is then an unknown of the element, not of the
+  node; it is condensed out of the element's stiffness with the force there zero,
+  K = K_aa − K_ab K_bb⁻¹ K_ba (McGuire, Gallagher & Ziemian 2000, ch. 13), its body-force load with it, and its mass by
+  the same transformation (Guyan 1965). Recovery finds the end's own motion again, so section forces and stresses are
+  those of the released beam. Releases that leave the beam free to move are refused: N or T at both ends, or more than
+  two of a plane's four end supports (a shear and a moment at each end), or both its shears. A joint every beam is
+  pinned to keeps a rotation nothing resists: it is held at zero, which changes nothing else, and a moment put on it is
+  refused; where the node has a rotary inertia or a dashpot of its own it turns freely in the dynamic steps that use it
+  (an implicit dynamic step refuses the dashpot without an inertia).
+  In the window, Materials › Sections › Beam Ends picks the half of a beam nearest its end; released ends
+  are drawn with a hinge beside the joint. In linear static, frequency, harmonic and implicit dynamic steps;
+  explicit steps refuse released ends. Meshing the beams' curves again carries them over.
+
 ![Beam local axes from the orientation vector](../../media/manual/elements-3.svg)
 
 ### Beam section properties from an outline
@@ -675,6 +690,9 @@ a general profile (its section properties given directly) to B31 with a BEAM GEN
 TRANSVERSE SHEAR STIFFNESS (B21 in a 2D model, its first section axis (0, 0, −1)), CBEAM with a uniform
 PBEAM, and the same resultant beam (its stress and strain output in Abaqus are the section forces SF and
 section strains SE, a general section having no section points to give S and E at);
+a beam's released ends to the pin flags PA and PB of CBEAM and CBAR, and to Abaqus RELEASE (moments and torque
+only: a released force is refused; a rotation every beam at a node releases has no stiffness in that deck, and Abaqus
+warns of a zero pivot there), refused for LS-DYNA;
 pyramid5 to C3D5, CPYRAM and an LS-DYNA degenerate solid. Pyramid13 is a CPYRAM
 with all thirteen grids. Abaqus and LS-DYNA exports report pyramid13
 as unsupported. The Euler–Bernoulli beam (`beam_theory`
@@ -995,6 +1013,8 @@ explicit, engine and io test suites hashed identically before and after.
 - P.-S. Lee, K.-J. Bathe. *Development of MITC isotropic triangular shell finite elements.* Computers & Structures 82(11–13):945–962, 2004.
 - T. J. R. Hughes, F. Brezzi. *On drilling degrees of freedom.* CMAME 72(1):105–121, 1989.
 - J. S. Przemieniecki. *Theory of Matrix Structural Analysis.* McGraw-Hill, 1968.
+- W. McGuire, R. H. Gallagher, R. D. Ziemian. *Matrix Structural Analysis*, 2nd ed. Wiley, 2000.
+- R. J. Guyan. *Reduction of stiffness and mass matrices.* AIAA Journal 3(2):380, 1965.
 - O. C. Zienkiewicz, J. Bauer, K. Morgan, E. Oñate. *A simple and efficient element for axisymmetric shells.* IJNME 11(10):1545–1558, 1977.
 - T. J. R. Hughes, R. L. Taylor, W. Kanoknukulchai. *A simple and efficient finite element for plate bending.* IJNME 11(10):1529–1543, 1977.
 - S. Timoshenko, S. Woinowsky-Krieger. *Theory of Plates and Shells*, 2nd ed. McGraw-Hill, 1959.

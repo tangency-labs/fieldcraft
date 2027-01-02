@@ -5,7 +5,7 @@ mod common;
 use std::io::{Cursor, Read, Write};
 
 use fieldcraft_io::{Error, Geometry, Item, ItemKind, ModelFile, SourceFile, View, mesh, read, write};
-use fieldcraft_model::{DisplaySystem, ElementKind, Entity, GeometryRef, Model, Procedure, Step};
+use fieldcraft_model::{BeamReleases, DisplaySystem, ElementKind, Entity, GeometryRef, Model, Procedure, Step};
 use serde_json::{Value, json};
 
 /// A hex and a tet sharing a face, tagged on geometry, with a few definitions.
@@ -422,6 +422,37 @@ fn mesh_beam_orientation_round_trips_and_only_on_beams() {
     assert_eq!(rod[kind_at], 2, "beam2's code");
     rod[kind_at] = 1;
     assert!(mesh::decode_into(&mut Model::default(), &rod).is_err());
+}
+
+/// Released beam ends round-trip through `mesh.bin`, whose table is there only when a beam has one: a mesh without
+/// keeps the bytes it had. Hostile tables are refused.
+#[test]
+fn mesh_beam_releases_round_trip_and_a_mesh_without_keeps_its_bytes() {
+    let mut model = Model::default();
+    for i in 1..=3 {
+        model.set_node(i, [i as f64, 0.0, 0.0]).unwrap();
+    }
+    model.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+    model.set_element(2, ElementKind::Rod2, vec![2, 3]).unwrap();
+    let joined = mesh::encode(&model).unwrap();
+    model.set_beam_releases(1, BeamReleases([BeamReleases::PINNED, [true, false, false, true, false, false]])).unwrap();
+    let bytes = mesh::encode(&model).unwrap();
+    assert_eq!(bytes[..joined.len()], joined[..], "a table after the others");
+    assert_eq!(bytes[joined.len()..], [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0b11_0000, 0b00_1001]);
+    let mut decoded = Model::default();
+    mesh::decode_into(&mut decoded, &bytes).unwrap();
+    assert_eq!(decoded, model);
+    let at = joined.len();
+    // No rows, a rod, an unknown direction, nothing released, a beam free to turn about itself, bytes missing.
+    for (place, byte) in [(at, 0), (at, 2), (at + 8, 2), (at + 12, 0b100_0000), (at + 12, 0b11_1000)] {
+        let mut hostile = bytes.clone();
+        hostile[place] = byte;
+        assert!(mesh::decode_into(&mut Model::default(), &hostile).is_err(), "byte {place} = {byte}");
+    }
+    let mut nothing = bytes.clone();
+    nothing[at + 12..].fill(0);
+    assert!(mesh::decode_into(&mut Model::default(), &nothing).is_err());
+    assert!(mesh::decode_into(&mut Model::default(), &bytes[..bytes.len() - 1]).is_err());
 }
 
 /// A format 8 file whose mesh part is still MCMESH02 (saved before oriented beams) opens as the same

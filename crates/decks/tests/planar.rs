@@ -6,8 +6,8 @@ mod common;
 use common::{abaqus, lsdyna, nastran};
 use fieldcraft_decks::{Error, edge_pressure_loads};
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Distribution, Elastic, ElementEdge, ElementKind, Formulation, Integration, Load, Material, Model,
-    Procedure, Section, SectionKind, Set, Step, Symmetry, Target,
+    BeamProfile, BeamReleases, BeamTheory, BoundaryCondition, Distribution, Elastic, ElementEdge, ElementKind, Formulation, Integration, Load,
+    Material, Model, Procedure, Section, SectionKind, Set, Step, Symmetry, Target,
 };
 
 /// Two quad4 over [1, 3] × [0, 1] (or the given kind on the same corners), the left edge held,
@@ -696,6 +696,11 @@ fn axisymmetric_shells_are_sax1_with_element_pressures() {
     assert!(deck.contains("*DLOAD, OP=NEW\n1, P, 5.0\n2, P, 5.0\n"), "{deck}");
     assert!(!deck.contains("NAME=press"), "{deck}");
     assert!(!deck.contains("*DSLOAD"), "{deck}");
+    // Its elements are beam2, but no beams: they have no ends to release.
+    let mut released = m.clone();
+    released.set_beam_releases(2, BeamReleases([BeamReleases::PINNED, [false; 6]])).unwrap();
+    let why = unsupported(abaqus::write(&released));
+    assert!(why.contains("element 2: released ends of an axisymmetric shell"), "{why}");
     let why = unsupported(nastran::write(&m));
     assert!(
         why.contains(

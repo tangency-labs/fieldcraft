@@ -34,6 +34,14 @@
 //! the wall's Poisson strain as loads, the wall force N (the closed-end force is an external
 //! load, the Poisson strain an initial one) and Lamé's radial and hoop stresses as results.
 //!
+//! **Released ends** ([`Beam::with_releases`]). An end released in some of its section forces is joined to its node in
+//! the others only. The element's own displacement there is one more unknown, found from its force being zero, so it is
+//! condensed out before assembly: with r the released and n the kept unknowns, u_r = K_rr⁻¹ (f_r − K_rn u_n), and
+//! T u_n for u with f = 0, the element gives its nodes Tᵀ K T, Tᵀ f and Tᵀ M T (R. J. Guyan, *Reduction of stiffness
+//! and mass matrices*, AIAA Journal 3(2):380, 1965; W. McGuire, R. H. Gallagher, R. D. Ziemian, *Matrix Structural
+//! Analysis*, 2nd ed., Wiley 2000, ch. 13). In statics that is exact. In dynamics the released motion's own inertia is
+//! approximated, less so the shorter the element.
+//!
 //! **Section properties** are the profile's ([`fieldcraft_model::BeamProperties`], computed in
 //! the model so the deck writers give other solvers the same numbers): area, second moments, the
 //! torsion constant and the shear areas; the polar moment I_y + I_z is the rotary inertia of
@@ -45,9 +53,9 @@
 //! Z is a principal axis of the profile and the block is uncoupled from Uz, Rx and Ry. The
 //! solver takes the block (`fieldcraft_solver::system::structural_kinds`).
 
-use fieldcraft_model::{BeamProfile, BeamProperties, BeamTheory, Elastic};
+use fieldcraft_model::{BeamProfile, BeamProperties, BeamReleases, BeamTheory, Elastic};
 
-use crate::dense::Matrix;
+use crate::dense::{Cholesky, Matrix};
 use crate::dof::{DofSet, ElementDofs};
 use crate::frame::{
     Axes, Vec3, cross, dot, norm, rotate_matrix, rotate_to_global, rotate_to_local, scale, sub, to_global, to_local, translation, unit,
@@ -159,6 +167,47 @@ pub struct Beam {
     axes: Axes,
     length: f64,
     section: BeamSection,
+    releases: BeamReleases,
+}
+
+/// The unknowns an element's released ends condense out (local axes), and how they follow the kept ones.
+struct Condensed {
+    released: Vec<usize>,
+    /// K_rr, its unknowns scaled by `scale` to a unit diagonal: translations and rotations differ in units.
+    factor: Cholesky,
+    scale: Vec<f64>,
+    /// T, 12 × 12: the element's motion from its nodes', whose released columns are zero.
+    follow: Matrix,
+}
+
+impl Condensed {
+    /// The released unknowns under the forces `f` on them (in the order of `released`).
+    fn solve(&self, f: &[f64]) -> Vec<f64> {
+        let mut x: Vec<f64> = f.iter().zip(&self.scale).map(|(f, s)| f * s).collect();
+        self.factor.solve(&mut x);
+        x.iter().zip(&self.scale).map(|(x, s)| x * s).collect()
+    }
+
+    /// Tᵀ A T.
+    fn matrix(&self, a: &Matrix) -> Matrix {
+        let n = a.n;
+        let mut out = Matrix::zeros(n);
+        for j in 0..n {
+            let column: Vec<f64> = (0..n).map(|i| self.follow.get(i, j)).collect();
+            for (i, v) in self.vector(&a.mul_vec(&column)).into_iter().enumerate().take(j + 1) {
+                out.add(i, j, v);
+                if i != j {
+                    out.add(j, i, v);
+                }
+            }
+        }
+        out
+    }
+
+    /// Tᵀ f.
+    fn vector(&self, f: &[f64]) -> Vec<f64> {
+        (0..f.len()).map(|j| f.iter().enumerate().map(|(i, f)| self.follow.get(i, j) * f).sum()).collect()
+    }
 }
 
 /// A line element's unit axis (node 1 to node 2) and length.
@@ -236,7 +285,81 @@ fn bending_rotational_stiffness(ei: f64, shear: Option<f64>, length: f64) -> (f6
 impl Beam {
     pub fn new(xyz: &[[f64; 3]], orientation: Vec3, section: BeamSection) -> Result<Beam> {
         let (axes, length) = beam_axes(xyz, orientation)?;
-        Ok(Beam { axes, length, section })
+        Ok(Beam { axes, length, section, releases: BeamReleases::default() })
+    }
+
+    /// The same element with released ends; refused when it could then move without straining.
+    pub fn with_releases(self, releases: BeamReleases) -> Result<Beam> {
+        releases.check().map_err(|e| Error::Invalid(e.to_string()))?;
+        let beam = Beam { releases, ..self };
+        beam.condensed()?;
+        Ok(beam)
+    }
+
+    /// What its released ends condense out; `None` without any.
+    fn condensed(&self) -> Result<Option<Condensed>> {
+        let released: Vec<usize> = self.releases.0.as_flattened().iter().enumerate().filter_map(|(i, r)| r.then_some(i)).collect();
+        if released.is_empty() {
+            return Ok(None);
+        }
+        let k = self.local(0.0).0;
+        let scale: Vec<f64> = released.iter().map(|&r| 1.0 / k.get(r, r).sqrt()).collect();
+        let mut own = Matrix::zeros(released.len());
+        for (i, (&r, a)) in released.iter().zip(&scale).enumerate() {
+            for (j, (&s, b)) in released.iter().zip(&scale).enumerate() {
+                own.add(i, j, a * b * k.get(r, s));
+            }
+        }
+        let mut out = Condensed { factor: Cholesky::new(&own)?, released, scale, follow: Matrix::zeros(12) };
+        for n in (0..12).filter(|n| !out.released.contains(n)) {
+            out.follow.add(n, n, 1.0);
+            let pull: Vec<f64> = out.released.iter().map(|&r| -k.get(r, n)).collect();
+            for (r, v) in out.released.clone().into_iter().zip(out.solve(&pull)) {
+                out.follow.add(r, n, v);
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// An element matrix in local axes as its nodes see it, past the released ends, in global axes.
+    fn at_nodes(&self, a: Matrix) -> Matrix {
+        // Built once already by [`Beam::with_releases`], which refused what cannot be condensed.
+        match self.condensed().ok().flatten() {
+            Some(c) => rotate_matrix(&c.matrix(&a), &self.axes),
+            None => rotate_matrix(&a, &self.axes),
+        }
+    }
+
+    /// Nodal forces in local axes likewise.
+    fn forces_at_nodes(&self, f: &[f64]) -> Vec<f64> {
+        match self.condensed().ok().flatten() {
+            Some(c) => rotate_to_global(&c.vector(f), &self.axes),
+            None => rotate_to_global(f, &self.axes),
+        }
+    }
+
+    /// The motion of the element's own ends (global, 12) for that of its nodes `u`, under the nodal forces `f` of its
+    /// loads (local): the same but in the released directions.
+    fn own_motion(&self, u: &[f64], f: &[f64]) -> Vec<f64> {
+        let Some(c) = self.condensed().ok().flatten() else { return u.to_vec() };
+        let mut own = c.follow.mul_vec(&rotate_to_local(u, &self.axes));
+        let load: Vec<f64> = c.released.iter().map(|&r| f.get(r).copied().unwrap_or(0.0)).collect();
+        for (&r, v) in c.released.iter().zip(c.solve(&load)) {
+            if let Some(x) = own.get_mut(r) {
+                *x += v;
+            }
+        }
+        rotate_to_global(&own, &self.axes)
+    }
+
+    pub fn releases(&self) -> BeamReleases {
+        self.releases
+    }
+
+    /// The largest bending stiffness of the element's ends, 4 EI/L at most: the measure of a joint's own.
+    pub fn end_stiffness(&self) -> f64 {
+        let p = self.section.properties;
+        4.0 * self.section.young * p.iy.max(p.iz) / self.length
     }
 
     pub fn axes(&self) -> Axes {
@@ -289,11 +412,11 @@ impl Beam {
     }
 
     pub fn stiffness(&self) -> Matrix {
-        rotate_matrix(&self.local(0.0).0, &self.axes)
+        self.at_nodes(self.local(0.0).0)
     }
 
     pub fn mass(&self, density: f64) -> Matrix {
-        rotate_matrix(&self.local(density).1, &self.axes)
+        self.at_nodes(self.local(density).1)
     }
 
     /// The lumped mass, block diagonal (3 × 3 rotation blocks) in global axes.
@@ -314,7 +437,7 @@ impl Beam {
             }
             d.add(node + 3, node + 3, density * (p.iy + p.iz) * l / 2.0);
         }
-        rotate_matrix(&d, &self.axes)
+        self.at_nodes(d)
     }
 
     /// Consistent nodal loads of a uniform force per volume b, in local axes: the consistent
@@ -325,7 +448,7 @@ impl Beam {
 
     /// Consistent nodal forces and moments (global) of a uniform force per volume b.
     pub fn body_force(&self, b: [f64; 3]) -> Vec<f64> {
-        rotate_to_global(&self.local_body_force(b), &self.axes)
+        self.forces_at_nodes(&self.local_body_force(b))
     }
 
     /// The axial force pairs of a pipe pressure ([`crate::pipe`]): the closed-end force
@@ -344,7 +467,7 @@ impl Beam {
     /// (1 − 2ν) A A_w of the closed-end force and the wall's Poisson strain.
     pub fn pressure_load(&self, pressure: PipePressure) -> Result<Vec<f64>> {
         let [end, poisson] = self.pressure_pairs(pressure)?;
-        Ok(rotate_to_global(&axial_pair(end + poisson), &self.axes))
+        Ok(self.forces_at_nodes(&axial_pair(end + poisson)))
     }
 
     /// The wall stresses of a pipe under `pressure` whose end forces are `forces`.
@@ -369,8 +492,20 @@ impl Beam {
             Some(p) => axial_pair(self.pressure_pairs(p)?[1]),
             None => [0.0; 12],
         };
-        let ku = self.local(0.0).0.mul_vec(&rotate_to_local(u, &self.axes));
-        let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
+        let load = self.local_body_force(body);
+        let closed = match pressure {
+            Some(p) => axial_pair(self.pressure_pairs(p)?.iter().sum()),
+            None => [0.0; 12],
+        };
+        let own = self.own_motion(u, &load.iter().zip(closed).map(|(a, b)| a + b).collect::<Vec<f64>>());
+        let ku = self.local(0.0).0.mul_vec(&rotate_to_local(&own, &self.axes));
+        let mut end: Vec<f64> = ku.iter().zip(load).zip(initial).map(|((a, b), c)| a - b - c).collect();
+        // A released force is zero, not its round-off; a pipe's wall still carries its closed-end force.
+        for (i, v) in end.iter_mut().enumerate() {
+            if self.releases.0.as_flattened().get(i) == Some(&true) && (i % 6 != 0 || pressure.is_none()) {
+                *v = 0.0;
+            }
+        }
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
         Ok(BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
     }
@@ -688,6 +823,100 @@ mod tests {
         assert!((lumped.get(0, 0) - total / 2.0).abs() < 1e-12 * total);
         assert!(Beam::new(&xyz, [40.0, 30.0, 0.0], section).is_err(), "orientation along the axis");
         assert!(Beam::new(&[xyz[0], xyz[0]], [0.0, 0.0, 1.0], section).is_err(), "zero length");
+    }
+
+    /// The clamped-at-node-1 motion under a load on node 2, whose directions `held` (global) do not move.
+    fn cantilever(beam: &Beam, load: &[f64], held: &[usize]) -> Vec<f64> {
+        let k = beam.stiffness();
+        let free: Vec<usize> = (6..12).filter(|i| !held.contains(i)).collect();
+        let mut own = Matrix::zeros(free.len());
+        for (i, &a) in free.iter().enumerate() {
+            for (j, &b) in free.iter().enumerate() {
+                own.add(i, j, k.get(a, b));
+            }
+        }
+        let mut f: Vec<f64> = free.iter().map(|&i| load[i]).collect();
+        Cholesky::new(&own).unwrap().solve(&mut f);
+        let mut u = vec![0.0; 12];
+        for (&i, v) in free.iter().zip(f) {
+            u[i] = v;
+        }
+        u
+    }
+
+    /// Beams with pinned ends against their closed forms (Timoshenko, *Strength of Materials, Part I*, ch. V and VI),
+    /// without shear deflection: under a uniform load q, clamped with the far end pinned to a held node the moments are
+    /// qL²/8 and 0 and the shears 5qL/8 and 3qL/8; pinned at both, no moments and qL/2.
+    #[test]
+    fn released_ends_match_their_closed_forms() {
+        let profile = BeamProfile::I { height: 80.0, width: 46.0, web: 3.8, flange: 5.2 };
+        let section = BeamSection::new(&profile, &STEEL, BeamTheory::EulerBernoulli).unwrap();
+        let xyz = [[1.0, 2.0, 3.0], [1201.0, 902.0, 3.0]];
+        let whole = Beam::new(&xyz, [0.0, 0.0, 1.0], section).unwrap();
+        let (l, axes) = (whole.length(), whole.axes());
+        let (none, pin) = ([false; 6], BeamReleases::PINNED);
+        let (qy, qz) = (3.0, -2.0);
+        let body: Vec3 = std::array::from_fn(|c| (qy * axes[1][c] + qz * axes[2][c]) / section.properties.area);
+        for (ends, moment, shear) in
+            [([none, pin], [0.125, 0.0], [0.625, 0.375]), ([pin, pin], [0.0, 0.0], [0.5, 0.5]), ([pin, none], [0.0, 0.125], [0.375, 0.625])]
+        {
+            let beam = whole.with_releases(BeamReleases(ends)).unwrap();
+            // Every node is held: the pins are inside the element.
+            let f = beam.forces(&[0.0; 12], body, None).unwrap().ends;
+            let near = |got: f64, want: f64| assert!((got - want).abs() < 1e-9 * 3.0 * l * l, "{got}, not {want}: {f:?}");
+            let nodal = beam.body_force(body);
+            for end in 0..2 {
+                let sign = [1.0, -1.0][end];
+                near(f[end][1], sign * shear[end] * qy * l);
+                near(f[end][2], sign * shear[end] * qz * l);
+                near(f[end][4], -moment[end] * qz * l * l);
+                near(f[end][5], moment[end] * qy * l * l);
+                assert!(f[end][4..].iter().zip(&ends[end][4..]).all(|(v, r)| !r || *v == 0.0), "{f:?}");
+                // The node feels no moment where the beam is pinned to it.
+                let about_z = dot([nodal[6 * end + 3], nodal[6 * end + 4], nodal[6 * end + 5]], axes[2]);
+                assert_eq!(ends[end][5], about_z.abs() < 1e-9 * l * l, "{nodal:?}");
+            }
+            for r in rigid_motions(&xyz) {
+                assert!(beam.stiffness().mul_vec(&r).iter().all(|v| v.abs() < 1e-3), "{ends:?}");
+            }
+        }
+    }
+
+    /// Motion in a released direction strains nothing, the mass keeps its total, and what would move freely is refused.
+    #[test]
+    fn released_directions_carry_nothing_and_the_mass_stays() {
+        let section = BeamSection::new(&BeamProfile::Rectangle { width: 3.0, height: 5.0 }, &STEEL, BeamTheory::Timoshenko).unwrap();
+        let xyz = [[1.0, 2.0, 3.0], [41.0, 32.0, 3.0]];
+        let whole = Beam::new(&xyz, [0.0, 0.0, 1.0], section).unwrap();
+        let axes = whole.axes();
+        let rho = 7.8e-9;
+        let total = rho * section.properties.area * whole.length();
+        for c in 0..3 {
+            let free: [bool; 6] = std::array::from_fn(|i| i == c);
+            let beam = whole.with_releases(BeamReleases([[false; 6], free])).unwrap();
+            let mut u = vec![0.0; 12];
+            u[6..9].copy_from_slice(&axes[c]);
+            let f = beam.stiffness().mul_vec(&u);
+            assert!(f.iter().all(|v| v.abs() < 1e-9 * section.young), "{c}: {f:?}");
+            for m in [beam.mass(rho), beam.lumped_mass(rho)] {
+                for d in 0..3 {
+                    let along: Vec<f64> = (0..12).map(|i| if i % 6 == d { 1.0 } else { 0.0 }).collect();
+                    let moved = m.mul_vec(&along).iter().zip(&along).map(|(a, b)| a * b).sum::<f64>();
+                    assert!((moved - total).abs() < 1e-9 * total, "{moved}, not {total}");
+                }
+            }
+        }
+        // The tip of a cantilever pinned to a node that cannot turn deflects as a free one.
+        let pinned = whole.with_releases(BeamReleases([[false; 6], BeamReleases::PINNED])).unwrap();
+        let mut load = vec![0.0; 12];
+        load[6..9].copy_from_slice(&axes[2]);
+        let (a, b) = (cantilever(&pinned, &load, &[9, 10, 11]), cantilever(&whole, &load, &[]));
+        let size = b[6..9].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        for i in 6..9 {
+            assert!((a[i] - b[i]).abs() < 1e-12 * size, "{a:?} {b:?}");
+        }
+        assert!(whole.with_releases(BeamReleases([[true; 6], [false; 6]])).is_ok(), "held at one end alone, a cantilever");
+        assert!(whole.with_releases(BeamReleases([[true; 6], BeamReleases::PINNED])).is_err());
     }
 
     #[test]

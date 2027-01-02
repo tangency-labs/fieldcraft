@@ -19,7 +19,7 @@
 //!   moving set, along its motion.
 //! - **Reference points:** a three-axis cross with the point's name; **couplings:** thin lines
 //!   from the point to some of the coupled nodes; **contact and tie surfaces:** small squares on
-//!   their faces; **rigid walls:** a hatched square.
+//!   their faces; **rigid walls:** a hatched square. **Released beam ends:** a hinge on the beam beside its joint.
 //!
 //! **Size on screen.** Symbols keep a constant size on screen whatever the zoom: [`Glyphs::draw`]
 //! takes the symbol unit (a support triangle's length) in model length, which the caller works
@@ -48,7 +48,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use fieldcraft_model::{BoundaryCondition, ContactSurfaces, ElementFace, Load, Model, Procedure, ResolvedSet, Target};
+use fieldcraft_model::{BeamReleases, BoundaryCondition, ContactSurfaces, ElementFace, Load, Model, Procedure, ResolvedSet, Target};
 
 use crate::display::{centre, polygon_normal};
 use crate::{Aabb3, DisplayMesh, Rgb, Scene, SceneFill, SceneLabel, SceneLine, ScenePoint, SceneTri, Vec3};
@@ -164,6 +164,8 @@ pub enum Definition {
     Tie,
     /// A step's initial velocities and rigid walls.
     Step,
+    /// The released ends of beams, all of them together (no name).
+    BeamEnds,
 }
 
 /// How [`Glyphs::draw`] draws: what is shown, in which colours, at which size, and which
@@ -351,12 +353,18 @@ enum Mark {
         normal: Vec3,
         reach: Option<f64>,
     },
+    /// A released end of a beam (#2352): at the node `at`, on the beam that goes on to `toward`.
+    BeamEnd {
+        at: u32,
+        toward: u32,
+        free: [bool; 6],
+    },
 }
 
 impl Mark {
     /// Whether the symbol belongs to the Interactions group (else Loads & BCs).
     fn interaction(&self) -> bool {
-        matches!(self, Mark::ReferencePoint { .. } | Mark::CouplingLine { .. } | Mark::Wall { .. })
+        matches!(self, Mark::ReferencePoint { .. } | Mark::CouplingLine { .. } | Mark::Wall { .. } | Mark::BeamEnd { .. })
     }
 }
 
@@ -753,6 +761,24 @@ impl Builder<'_> {
         }
     }
 
+    fn beam_ends(&mut self) {
+        let model = self.model;
+        if model.released_beams().next().is_none() {
+            return;
+        }
+        let owner = self.owner(Definition::BeamEnds, "");
+        // Of the beams that are drawn: a hidden body's are not.
+        let shown: BTreeSet<u32> = self.display.lines.iter().map(|l| l.element).collect();
+        for (element, BeamReleases([first, second])) in model.released_beams().filter(|(l, _)| shown.contains(l)).take(MAX_SYMBOLS) {
+            let Some(&[a, b]) = model.element(element).and_then(|e| e.nodes.first_chunk::<2>()) else { continue };
+            for (at, toward, free) in [(a, b, first), (b, a, second)] {
+                if free.contains(&true) {
+                    self.marks.push((owner, Mark::BeamEnd { at, toward, free }));
+                }
+            }
+        }
+    }
+
     fn steps(&mut self) {
         let model = self.model;
         for step in model.steps() {
@@ -823,6 +849,7 @@ impl Glyphs {
         b.steps();
         b.surfaces();
         b.interactions(unit);
+        b.beam_ends();
         b.marks.truncate(MAX_SYMBOLS);
         Glyphs { owners: b.owners, groups: b.groups, marks: b.marks, extent }
     }
@@ -890,6 +917,11 @@ impl Glyphs {
                     }
                 }
                 Mark::Source { at, .. } => bounds.add(at),
+                Mark::BeamEnd { at, .. } => {
+                    if let Some(p) = pos(at) {
+                        bounds.add(p);
+                    }
+                }
                 Mark::Wall { point, normal, reach } => {
                     let (u, v) = perpendiculars(normal);
                     let half = reach.unwrap_or(0.0);
@@ -972,7 +1004,7 @@ impl Glyphs {
             drawn += 1;
             let color = match m {
                 Mark::Wall { .. } => colors.constraint,
-                Mark::ReferencePoint { .. } | Mark::CouplingLine { .. } => colors.interaction,
+                Mark::ReferencePoint { .. } | Mark::CouplingLine { .. } | Mark::BeamEnd { .. } => colors.interaction,
                 _ => colors.load,
             };
             let picked = selected(*owner);
@@ -1010,6 +1042,13 @@ impl Glyphs {
                     (d.width, d.on_top) = (width, false);
                     let label = if picked { colors.highlight } else { colors.label };
                     d.scene.labels.push(SceneLabel { p, text: name.clone(), color: label });
+                }
+                Mark::BeamEnd { at: node, toward, free } => {
+                    if let (Some(a), Some(b)) = (pos(*node), pos(*toward)) {
+                        d.on_top = true;
+                        d.beam_end(a, b, *free, u);
+                        d.on_top = false;
+                    }
                 }
                 Mark::CouplingLine { from, to } => {
                     if let (Some(a), Some(b)) = (at(*from), pos(*to)) {
@@ -1232,6 +1271,44 @@ impl Draw<'_> {
         // u × v = axis, so increasing angle turns right-handed about it.
         let tangent = (u * -end.sin() + v * end.cos()).normalized().unwrap_or(u);
         self.head(at(end), tangent, head);
+    }
+
+    /// A circle of `radius` about `centre` in the plane of the unit vectors `e1` and `e2`.
+    fn ring(&mut self, centre: Vec3, e1: Vec3, e2: Vec3, radius: f64) {
+        let at = |k: usize| {
+            let a = std::f64::consts::TAU * k as f64 / ARC_SEGMENTS as f64;
+            centre + (e1 * a.cos() + e2 * a.sin()) * radius
+        };
+        for k in 0..ARC_SEGMENTS {
+            self.line(at(k), at(k + 1));
+        }
+    }
+
+    /// The released end at `a` of the beam from `a` to `b`, drawn on the beam a little way from its joint, so that
+    /// each beam at a joint shows its own: a hinge (a circle, seen from any side) where a bending moment is released,
+    /// a circle round the beam where torsion is, and two bars across it where a force is.
+    fn beam_end(&mut self, a: Vec3, b: Vec3, free: [bool; 6], u: f64) {
+        let Some(axis) = (b - a).normalized() else { return };
+        let (e1, e2) = perpendiculars(axis);
+        // Not past the beam's middle, where the other end's would be.
+        let radius = (0.4 * u).min(0.2 * (b - a).len());
+        let centre = a + axis * (2.0 * radius);
+        let [n, v_y, v_z, t, m_y, m_z] = free;
+        if m_y || m_z {
+            self.ring(centre, axis, e1, radius);
+            self.ring(centre, axis, e2, radius);
+        }
+        if t {
+            self.ring(centre, e1, e2, 1.4 * radius);
+        }
+        if n || v_y || v_z {
+            for x in [-0.4 * radius, 0.4 * radius] {
+                for e in [e1, e2] {
+                    let c = centre + axis * x;
+                    self.line(c - e * (1.6 * radius), c + e * (1.6 * radius));
+                }
+            }
+        }
     }
 
     /// The symbol of a node group's shape at `p` (`spread`: one of many, drawn smaller).
@@ -1496,6 +1573,36 @@ mod tests {
     /// A prescribed motion is drawn as an arrow leaving each node along it (a bar, a shaft and a
     /// head), its held degrees of freedom still as supports (#354); a prescribed
     /// temperature is a thermometer, never a support (#355).
+    /// A released end is marked on its own beam, near its joint; a joined one is not.
+    #[test]
+    fn a_released_beam_end_has_a_hinge_on_its_beam() {
+        let mut m = Model::default();
+        for (l, x) in [(1, 0.0), (2, 1.0), (3, 2.0)] {
+            m.set_node(l, [x, 0.0, 0.0]).unwrap();
+        }
+        m.set_element(1, ElementKind::Beam2, vec![1, 2]).unwrap();
+        m.set_element(2, ElementKind::Beam2, vec![2, 3]).unwrap();
+        let drawn = |m: &Model, show: bool| {
+            let show = GlyphShow { loads: true, interactions: show };
+            let mut s = Scene::default();
+            Glyphs::from_model(m).draw(|n| xyz(m, n), &GlyphView { show, colors: &COLORS, unit: 0.1, extent: Aabb3::EMPTY, highlight: None }, &mut s);
+            s.on_top
+        };
+        assert!(drawn(&m, true).is_empty());
+        m.set_beam_releases(2, BeamReleases([BeamReleases::PINNED, [false; 6]])).unwrap();
+        let pinned = drawn(&m, true);
+        assert!(!pinned.is_empty() && drawn(&m, false).is_empty());
+        assert!(pinned.iter().flat_map(|l| [l.a, l.b]).all(|p| p.x > 1.0 && p.x < 1.2), "beside node 2, on element 2");
+        // A hidden beam's ends are not marked.
+        for (hidden, marked) in [(1, true), (2, false)] {
+            let display = DisplayMesh::from_model_hiding(&m, &BTreeSet::from([hidden]));
+            let glyphs = Glyphs::from_display_hiding(&m, &display, &|_, _| false);
+            assert_eq!(glyphs.marks.iter().any(|(_, mark)| matches!(mark, Mark::BeamEnd { .. })), marked, "{hidden} hidden");
+        }
+        m.set_beam_releases(2, BeamReleases([[true, false, false, true, true, true], [false; 6]])).unwrap();
+        assert!(drawn(&m, true).len() > pinned.len());
+    }
+
     #[test]
     fn prescribed_motion_and_temperature_have_their_own_symbols() {
         let u = 0.1;

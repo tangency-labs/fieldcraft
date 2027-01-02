@@ -21,7 +21,7 @@ pub fn kind(filter: Filter) -> Option<&'static str> {
         Filter::Elements => Some("elements"),
         Filter::ElementFaces => Some("faces"),
         Filter::ElementEdges => Some("edges"),
-        Filter::Bodies | Filter::Faces | Filter::Edges | Filter::Vertices => None,
+        Filter::Bodies | Filter::Faces | Filter::Edges | Filter::Vertices | Filter::BeamEnds => None,
     }
 }
 
