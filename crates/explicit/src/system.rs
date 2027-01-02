@@ -7,6 +7,7 @@
 use fieldcraft_fem::beam::{Beam, BeamSection};
 use fieldcraft_fem::constitutive::MaterialModel;
 use fieldcraft_fem::dense::inverse3;
+use fieldcraft_fem::fibres::{Fibre, fibres};
 use fieldcraft_fem::material::Elasticity;
 use fieldcraft_fem::plane::Theory;
 use fieldcraft_fem::plasticity::J2;
@@ -22,7 +23,9 @@ use fieldcraft_model::{
 
 use crate::contact::Interface;
 use crate::discrete::{Discrete, Rod};
-use crate::elements::{HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales};
+use crate::elements::{
+    HexScales, add_at, axisym_frequency_bound, frequency_bound, hex_scales, quad_axisym_scales, quad_scales, shell_softens_too_fast,
+};
 use crate::{Error, Limits, Result};
 
 /// Most nodes whose histories a step records.
@@ -186,6 +189,8 @@ pub struct BeamElement {
     pub dofs: [usize; 12],
     pub material: usize,
     pub beam: Beam,
+    /// The section's fibres when the material flows (empty for an elastic beam).
+    pub fibres: Vec<Fibre>,
     /// Lumped translational mass per node (½ ρ A L).
     pub mass: [f64; 2],
     /// Lumped local-axis rotary inertias `[i_x, i_y, i_z]` per node: half polar inertia about the
@@ -202,6 +207,8 @@ pub struct BeamElement {
     pub link_omega2: f64,
     /// The damping row sum of the dashpots on this beam's two nodes (zero without dashpots).
     pub link_damping: f64,
+    /// The thermal strain rate α ΔT / step time.
+    pub thermal_rate: f64,
 }
 
 impl BeamElement {
@@ -255,6 +262,8 @@ pub struct ShellElement {
     pub link_omega2: f64,
     /// The damping row sum of the dashpots on this shell's nodes (zero without dashpots).
     pub link_damping: f64,
+    /// The thermal strain rate α ΔT / step time, uniform through the thickness.
+    pub thermal_rate: f64,
 }
 
 impl ShellElement {
@@ -858,12 +867,6 @@ impl System {
                 }
                 (ElementKind::Rod2 | ElementKind::Rod3, SectionShape::Rod(area)) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("truss material".into()))?;
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on trusses (material `{}`, element {label}): explicit trusses are elastic so far",
-                            mat.name
-                        )));
-                    }
                     if kind == ElementKind::Rod3 && settings.nonlinear_geometry {
                         return Err(Error::NotSupported(format!(
                             "three-node trusses with nonlinear geometry (element {label}); set the step's nonlinear_geometry to false"
@@ -872,6 +875,12 @@ impl System {
                     let young =
                         fieldcraft_fem::truss::young_modulus(source.elastic.as_ref().ok_or_else(|| Error::Internal("truss material".into()))?)
                             .map_err(|e| invalid(format!("material `{}` of element {label}: {e}", mat.name)))?;
+                    if mat.j2.as_ref().and_then(|j| j.flow.as_ref()).is_some_and(|f| crate::discrete::softens_too_fast(f, young)) {
+                        return Err(Error::NotSupported(format!(
+                            "a yield stress that falls faster than half of Young's modulus with plastic strain on trusses (material `{}`, element {label}): no stable increment bounds it",
+                            mat.name
+                        )));
+                    }
                     let x: Vec<[f64; 3]> = idx.iter().map(|i| sys.xyz.get(*i).copied().unwrap_or_default()).collect();
                     let rod = Rod::new(
                         label,
@@ -889,15 +898,6 @@ impl System {
                 }
                 (ElementKind::Beam2, SectionShape::Beam { profile, orientation, theory }) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("beam material".into()))?;
-                    if source.erosion.is_some() {
-                        return Err(Error::NotSupported(format!("element erosion on beams (material `{}`, element {label})", mat.name)));
-                    }
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on beams (material `{}`, element {label}): explicit beams are linear-elastic so far",
-                            mat.name
-                        )));
-                    }
                     if source.hyperelastic.is_some() {
                         return Err(Error::NotSupported(format!("hyperelastic materials on beams (material `{}`, element {label})", mat.name)));
                     }
@@ -906,6 +906,14 @@ impl System {
                         fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
                         other => invalid(format!("section `{section_name}`, material `{}`: {other}", mat.name)),
                     })?;
+                    let fibres = if mat.j2.as_ref().is_some_and(|j| j.flow.is_some()) {
+                        fibres(profile).map_err(|e| match e {
+                            fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
+                            other => invalid(format!("section `{section_name}`: {other}")),
+                        })?
+                    } else {
+                        Vec::new()
+                    };
                     let nodes: [usize; 2] = idx.try_into().map_err(|_| invalid(format!("element {label} does not have 2 nodes")))?;
                     let x = nodes.map(|i| sys.xyz.get(i).copied().unwrap_or_default());
                     let beam = Beam::new(&x, model.beam_orientation(label).unwrap_or(orientation), section).map_err(at)?;
@@ -935,6 +943,7 @@ impl System {
                         dofs,
                         material: mi,
                         beam,
+                        fibres,
                         mass: [m_t, m_t],
                         rotary: [m_r, m_r],
                         mass_factor: 1.0,
@@ -942,23 +951,30 @@ impl System {
                         omega2,
                         link_omega2: 0.0,
                         link_damping: 0.0,
+                        thermal_rate: 0.0,
                     });
                 }
                 (ElementKind::Tri3 | ElementKind::Quad4, SectionShape::Shell { thickness, offset, points }) => {
                     let source = model.material(&mat.name).ok_or_else(|| Error::Internal("shell material".into()))?;
-                    if source.erosion.is_some() {
-                        return Err(Error::NotSupported(format!("element erosion on shells (material `{}`, element {label})", mat.name)));
-                    }
-                    if source.plastic.is_some() || source.damage.is_some() {
-                        return Err(Error::NotSupported(format!(
-                            "plastic or damaging materials on shells (material `{}`, element {label}): explicit shells are linear-elastic so far",
-                            mat.name
-                        )));
-                    }
                     if source.hyperelastic.is_some() {
                         return Err(Error::NotSupported(format!("hyperelastic materials on shells (material `{}`, element {label})", mat.name)));
                     }
+                    if source.plastic.is_some() && settings.nonlinear_geometry && settings.stress_rate == StressRate::GreenNaghdi {
+                        return Err(Error::NotSupported(format!(
+                            "the Green–Naghdi stress rate on plastic shells (material `{}`, element {label}): they turn their stress with the spin; choose the Jaumann rate",
+                            mat.name
+                        )));
+                    }
                     let elastic = source.elastic.as_ref().ok_or_else(|| Error::Internal("shell material".into()))?;
+                    if let Some(flow) = mat.j2.as_ref().and_then(|j| j.flow.as_ref())
+                        && let Elastic::Isotropic { young, poisson } = elastic
+                        && shell_softens_too_fast(flow, *young, *poisson)
+                    {
+                        return Err(Error::NotSupported(format!(
+                            "a yield stress that falls faster than E/4(1 − ν) with plastic strain on shells (material `{}`, element {label}): the stable increment does not bound it",
+                            mat.name
+                        )));
+                    }
                     let section = ShellSection::new(thickness, offset, elastic).map_err(|e| match e {
                         fieldcraft_fem::Error::NotSupported(m) => Error::NotSupported(format!("section `{section_name}`: {m}")),
                         other => invalid(format!("section `{section_name}`, material `{}`: {other}", mat.name)),
@@ -1008,6 +1024,7 @@ impl System {
                         omega2,
                         link_omega2: 0.0,
                         link_damping: 0.0,
+                        thermal_rate: 0.0,
                     });
                 }
                 (other, _) => return Err(Error::Internal(format!("{} element kind", other.name()))),
@@ -1585,16 +1602,6 @@ impl System {
                 *slot = Some(value);
             }
         }
-        if !self.rods.is_empty() {
-            self.warnings
-                .push("trusses take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
-        }
-        if !self.beams.is_empty() {
-            self.warnings.push("beams take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
-        }
-        if !self.shells.is_empty() {
-            self.warnings.push("shells take no thermal strain in explicit dynamics yet; the temperature loads strain the solid elements only".into());
-        }
         let materials = &self.materials;
         let rate = |nodes: &[usize], material: usize| -> f64 {
             let Some((alpha, reference)) = materials.get(material).and_then(|m| m.expansion) else { return 0.0 };
@@ -1613,6 +1620,15 @@ impl System {
         for t in &mut self.tris {
             t.thermal_rate = rate(&t.nodes, t.material);
         }
+        for r in &mut self.rods {
+            r.thermal_rate = rate(&r.nodes, r.material);
+        }
+        for b in &mut self.beams {
+            b.thermal_rate = rate(&b.nodes, b.material);
+        }
+        for s in &mut self.shells {
+            s.thermal_rate = rate(s.nodes.get(..s.node_count).unwrap_or_default(), s.material);
+        }
         if self
             .hexes
             .iter()
@@ -1620,6 +1636,9 @@ impl System {
             .chain(self.tets.iter().map(|t| t.thermal_rate))
             .chain(self.quads.iter().map(|q| q.thermal_rate))
             .chain(self.tris.iter().map(|t| t.thermal_rate))
+            .chain(self.rods.iter().map(|r| r.thermal_rate))
+            .chain(self.beams.iter().map(|b| b.thermal_rate))
+            .chain(self.shells.iter().map(|s| s.thermal_rate))
             .any(|r| !r.is_finite())
         {
             return Err(invalid("the thermal strain rate is not finite"));

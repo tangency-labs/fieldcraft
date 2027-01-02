@@ -6,6 +6,7 @@
 //!   ω_d = ω√(1 − ξ²); a mass on a dashpot alone slows as v₀ e^{−ct/m}.
 //! - Two masses on a two-point spring along its line: ω² = k(1/m₁ + 1/m₂), momentum conserved.
 //! - A truss bar driven at one end: a wave front at c t with stress −ρ c v behind it.
+//! - Yielding trusses: a mass stopped on the bilinear curve, large stretch with a turn, erosion.
 
 use std::f64::consts::PI;
 
@@ -551,4 +552,136 @@ fn inclined_plane_with_every_translation_driven_by_amplitudes() {
     );
     let e = held.unwrap_err().to_string();
     assert!(e.contains("moves off a symmetry plane"), "{e}");
+}
+
+/// A truss of E = 1e4, area 1 and yield stress 10 between nodes 1 (0, 0, 0) and 2 (1, 0, 0), light
+/// (density 1e-4). A rod3 has node 3 at its middle.
+fn yielding_truss(kind: ElementKind, poisson: f64, hardening_modulus: f64, erosion: Option<f64>, step: ExplicitDynamic) -> Model {
+    let mut m = model(step);
+    m.set_node(1, [0.0; 3]).unwrap();
+    m.set_node(2, [1.0, 0.0, 0.0]).unwrap();
+    let mut nodes = vec![1, 2];
+    if kind == ElementKind::Rod3 {
+        m.set_node(3, [0.5, 0.0, 0.0]).unwrap();
+        nodes.push(3);
+    }
+    m.set_element(1, kind, nodes).unwrap();
+    m.add_set("rod", Set { elements: vec![1], ..Set::default() }).unwrap();
+    let material = Material {
+        elastic: Some(Elastic::Isotropic { young: 1.0e4, poisson }),
+        density: Some(1e-4),
+        plastic: Some(Plastic::Bilinear { yield_stress: 10.0, hardening_modulus, hardening: Hardening::Isotropic }),
+        erosion: erosion.map(|plastic_strain| Erosion { plastic_strain }),
+        ..Material::default()
+    };
+    m.add_material("Mat", material).unwrap();
+    let section = Section {
+        set: "rod".into(),
+        material: "Mat".into(),
+        kind: SectionKind::Rod { area: 1.0 },
+        formulation: Formulation::default(),
+        reference_point: None,
+    };
+    m.add_section("rod", section).unwrap();
+    let pivot = set(&mut m, "pivot", &[1]);
+    hold(&mut m, "pivot", pivot, [Some(0.0), Some(0.0), Some(0.0), None, None, None]);
+    m
+}
+
+/// A mass thrown along a yielding truss stops where its kinetic energy is spent on the bilinear
+/// curve, ½ m v² = ½ N_y u_y + N_y x + ½ E_t x² with x = u − u_y and E_t = E H/(E + H), and then
+/// swings elastically about the permanent stretch u − N/E.
+#[test]
+fn a_yielding_truss_stops_a_mass() {
+    let (young, yield_stress, h, v) = (1.0e4f64, 10.0f64, 100.0f64, 0.3f64);
+    let tangent = young * h / (young + h);
+    let first = yield_stress / young;
+    let rest = 0.5 * yield_stress * first - 0.5 * v * v;
+    let x = (-yield_stress + (yield_stress * yield_stress - 2.0 * tangent * rest).sqrt()) / tangent;
+    let (stop, permanent) = (first + x, first + x - (yield_stress + tangent * x) / young);
+    for kind in [ElementKind::Rod2, ElementKind::Rod3] {
+        let mut s = step(0.1, 0.9, "tip", [v, 0.0, 0.0]);
+        s.nonlinear_geometry = false;
+        let mut m = yielding_truss(kind, 0.3, h, None, s);
+        let tip = set(&mut m, "tip", &[2]);
+        m.add_mass("m", PointMass { target: tip.clone(), mass: Some(Mass::Isotropic(1.0)), inertia: None }).unwrap();
+        let line = if kind == ElementKind::Rod3 { set(&mut m, "line", &[2, 3]) } else { tip };
+        hold(&mut m, "line", line, [None, Some(0.0), Some(0.0), None, None, None]);
+        let r = solve(&mut m);
+        let path = trace(&r, 0);
+        let most = path.iter().map(|p| p.1).fold(0.0, f64::max);
+        // The first swing back ends half a period, π √(m L/EA) = 0.031, after the stop at 0.031.
+        let least = path.iter().filter(|p| p.0 > 0.045).map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let middle = 0.5 * (most + least);
+        eprintln!(
+            "{kind:?} stops a mass at {most:.6} (theory {stop:.6}), permanent {middle:.6} (theory {permanent:.6}), energy error {:.1e}",
+            r.energy.relative_error(r.initial_kinetic)
+        );
+        assert!((most - stop).abs() < 5e-3 * stop);
+        assert!((middle - permanent).abs() < 5e-3 * permanent);
+        assert!(r.energy.plastic > 0.0 && r.energy.relative_error(r.initial_kinetic) < 0.01, "{:?}", r.energy);
+    }
+}
+
+/// A truss stretched by 25 % while it turns by 37 degrees: the Cauchy stress of the bilinear curve
+/// at the strain ln(l/L), σ = (σ_y + H ε)/(1 + H/E), along the current axis.
+#[test]
+fn a_plastic_truss_stretches_and_turns() {
+    let (young, yield_stress, h) = (1.0e4f64, 10.0f64, 100.0f64);
+    let mut s = ExplicitDynamic::new(0.1);
+    s.output_interval = Some(0.05);
+    let mut m = yielding_truss(ElementKind::Rod2, 0.3, h, None, s);
+    let tip = set(&mut m, "tip", &[2]);
+    hold(&mut m, "pull", tip, [Some(0.0), Some(0.75), Some(0.0), None, None, None]);
+    let r = solve(&mut m);
+    let f = r.frames.last().unwrap();
+    let e = 1.25f64.ln();
+    let expected = (yield_stress + h * e) / (1.0 + h / young);
+    let sigma = axial(&f.stress[0], [0.8, 0.6, 0.0], false);
+    let plastic = e - expected / young;
+    // Plastic work per volume ∫ (σ_y + H ε_p) dε_p, on a volume that grows by σ/3K < 0.2 %.
+    let work = yield_stress * plastic + 0.5 * h * plastic * plastic;
+    eprintln!("turned truss: σ {sigma:.6} against {expected:.6}, plastic work {:.5} against {work:.5}", r.energy.plastic);
+    assert!((sigma - expected).abs() < 1e-5 * expected);
+    let trace: f64 = f.stress[0][..3].iter().sum();
+    assert!((trace - sigma).abs() < 1e-9 * expected, "a uniaxial stress along the axis: {:?}", f.stress[0]);
+    assert!((f.plastic_strain[0] - plastic).abs() < 1e-5);
+    assert!((r.energy.plastic - work).abs() < 0.01 * work);
+}
+
+/// A truss pulled past its erosion strain is removed and carries nothing; an elastic one beside
+/// it goes on.
+#[test]
+fn a_plastic_truss_tears() {
+    let mut s = ExplicitDynamic::new(0.1);
+    s.output_interval = Some(0.05);
+    let mut m = yielding_truss(ElementKind::Rod2, 0.3, 0.0, Some(0.15), s);
+    m.set_node(4, [-1.0, 0.0, 0.0]).unwrap();
+    m.set_element(2, ElementKind::Rod2, vec![4, 1]).unwrap();
+    m.add_set("other", Set { elements: vec![2], ..Set::default() }).unwrap();
+    let elastic = Material { elastic: Some(Elastic::Isotropic { young: 1.0e4, poisson: 0.3 }), density: Some(1e-4), ..Material::default() };
+    m.add_material("Elastic", elastic).unwrap();
+    let section = Section {
+        set: "other".into(),
+        material: "Elastic".into(),
+        kind: SectionKind::Rod { area: 1.0 },
+        formulation: Formulation::default(),
+        reference_point: None,
+    };
+    m.add_section("other", section).unwrap();
+    let ends = set(&mut m, "end", &[4]);
+    hold(&mut m, "end", ends, [Some(0.0), Some(0.0), Some(0.0), None, None, None]);
+    let tip = set(&mut m, "tip", &[2]);
+    hold(&mut m, "pull", tip, [Some(0.3), Some(0.0), Some(0.0), None, None, None]);
+    let r = solve(&mut m);
+    let f = r.frames.last().unwrap();
+    eprintln!("torn truss: {:?}, balance {:.2e}", r.eroded, r.energy.relative_error(0.0));
+    assert!(r.completed && r.eroded.len() == 1);
+    let gone = &r.eroded[0];
+    assert!(gone.label == 1 && gone.failure == fieldcraft_explicit::elements::Failure::PlasticStrain);
+    // ln(1 + 3 t) reaches 0.15 + σ_y/E at t = 0.0543, after the plastic work 10 × 0.15.
+    assert!((gone.time - (0.151f64.exp() - 1.0) / 3.0).abs() < 1e-3, "{}", gone.time);
+    assert!((gone.internal_energy - 1.5).abs() < 0.02, "{}", gone.internal_energy);
+    assert!(f.failed[0] && !f.failed[1] && f.stress[0] == [0.0; 6]);
+    assert!(r.energy.relative_error(0.0) < 0.02, "{:?}", r.energy);
 }

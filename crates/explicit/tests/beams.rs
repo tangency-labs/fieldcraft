@@ -9,6 +9,8 @@
 //! - applied moments, rotational boundary conditions, axis and inclined symmetry planes, 2D planar
 //!   beams (`Ux, Uy, Rz`) coupled with `Quad4` continuum;
 //! - rotational springs/dashpots and isotropic point-mass rotary inertia;
+//! - yielding beams: the moment–curvature curve of a rectangle, the collapse load of a cantilever,
+//!   a stretch to the bilinear curve and erosion;
 //! - mass scaling, energy balance (translational + rotational kinetic + internal = external +
 //!   constraint), determinism across thread counts, and gate refusals for unsupported features.
 
@@ -557,7 +559,7 @@ fn refuses_unsupported_beam_features() {
     m_b3.add_step(Step::new("Dynamic", Procedure::ExplicitDynamic(ExplicitDynamic::new(1.0e-4))), None).unwrap();
     expect_not_supported("beam3", &m_b3, "beam3");
 
-    // 3. Orthotropic, plastic, eroding, hyperelastic beam materials refused.
+    // 3. Orthotropic and hyperelastic beam materials refused, and plastic ones without a shape.
     let mut m_mat = beam_model(1, 0.2, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, ExplicitDynamic::new(1.0e-4));
     m_mat
         .replace_material(
@@ -582,21 +584,16 @@ fn refuses_unsupported_beam_features() {
             },
         )
         .unwrap();
-    expect_not_supported("plastic_beam", &m_mat, "plastic or damaging materials on beams");
-
-    m_mat
-        .replace_material(
-            "Steel",
-            Material {
-                elastic: Some(Elastic::Isotropic { young: STEEL_E, poisson: STEEL_NU }),
-                density: Some(STEEL_RHO),
-                plastic: Some(Plastic::Bilinear { yield_stress: 2.5e8, hardening_modulus: 1.0e9, hardening: Hardening::Isotropic }),
-                erosion: Some(Erosion { plastic_strain: 0.5 }),
-                ..Material::default()
-            },
-        )
-        .unwrap();
-    expect_not_supported("erosion_beam", &m_mat, "erosion on beams");
+    let mut general = m_mat.section("BeamSec").unwrap().clone();
+    let shape = SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] };
+    general.kind = SectionKind::Beam {
+        profile: BeamProfile::General { area: 6.0e-4, iy: 4.5e-8, iz: 2.0e-8, torsion: 4.7e-8, shear_y: 5.0e-4, shear_z: 5.0e-4 },
+        orientation: [0.0, 1.0, 0.0],
+    };
+    m_mat.replace_section("BeamSec", general.clone()).unwrap();
+    expect_not_supported("plastic_general_beam", &m_mat, "general profile");
+    general.kind = shape;
+    m_mat.replace_section("BeamSec", general).unwrap();
 
     m_mat
         .replace_material(
@@ -663,15 +660,6 @@ fn refuses_unsupported_beam_features() {
     m_solid.add_step(st, None).unwrap();
     let err_mom = solve_explicit(&m_solid, Some("Dynamic"), &Limits::default()).expect_err("moment_on_solid");
     assert!(matches!(err_mom, Error::Model(_)) && err_mom.to_string().contains("no nodes with rotations"), "{err_mom:?}");
-
-    // 7. Temperature load on beams produces a warning cleanly.
-    let mut m_therm = beam_model(1, 0.2, BeamProfile::Circle { radius: 0.01 }, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, ExplicitDynamic::new(1.0e-4));
-    m_therm.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
-    m_therm.set_boundary_condition_active("Dynamic", "clamp", true).unwrap();
-    m_therm.add_load("temp", Load::Temperature { target: Target::Set("all_nodes".into()), value: 100.0 }).unwrap();
-    m_therm.set_load_active("Dynamic", "temp", true).unwrap();
-    let res_t = solve_explicit(&m_therm, Some("Dynamic"), &Limits::default()).unwrap();
-    assert!(res_t.warnings.iter().any(|w| w.contains("beams take no thermal strain")), "{:?}", res_t.warnings);
 }
 
 #[test]
@@ -1194,4 +1182,169 @@ fn the_output_limit_counts_rotations_and_beam_forces() {
     let limits = Limits { max_output_values: kept - 1, ..Limits::default() };
     let err = solve_explicit(&m, Some("Dynamic"), &limits).expect_err("the frames alone hold more than the limit");
     assert!(matches!(err, Error::Limit(_)), "{err:?}");
+}
+
+/// A beam model whose material is bilinear.
+fn yielding(mut m: Model, yield_stress: f64, hardening_modulus: f64, erosion: Option<f64>) -> Model {
+    let mut steel = m.material("Steel").unwrap().clone();
+    steel.plastic = Some(Plastic::Bilinear { yield_stress, hardening_modulus, hardening: Hardening::Isotropic });
+    steel.erosion = erosion.map(|plastic_strain| Erosion { plastic_strain });
+    m.replace_material("Steel", steel).unwrap();
+    m
+}
+
+/// A rectangle of an ideally plastic material bent by prescribed rotations: M/M_e = κ/κ_e to first
+/// yield, 3/2 − ½ (κ_e/κ)² past it, elastic on the way back.
+#[test]
+fn a_plastic_beam_bends_to_its_moment_curvature_curve() {
+    let (width, height, yield_stress) = (0.02, 0.04, 2.5e8);
+    let mut step = ExplicitDynamic::new(1.0);
+    step.nonlinear_geometry = false;
+    let profile = BeamProfile::Rectangle { width, height };
+    let m = yielding(beam_model(3, 0.6, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, step), yield_stress, 0.0, None);
+    let resolved = m.resolve().unwrap();
+    let step = m.step("Dynamic").unwrap();
+    let Procedure::ExplicitDynamic(settings) = &step.procedure else { panic!("an explicit step") };
+    let sys = System::new(&m, &resolved, step, settings, &Limits::default()).unwrap();
+    let (mut state, mut ws) = (State::new(&sys), Workspace::new(&sys));
+    let bulk = BulkViscosity { linear: 0.0, quadratic: 0.0 };
+    let v = vec![0.0; sys.dofs()];
+    let mut u = vec![0.0; sys.dofs()];
+    let first = 2.0 * yield_stress / (STEEL_E * height);
+    let elastic_limit = yield_stress * width * height * height / 6.0;
+    let mut bend = |ratio: f64| {
+        let curvature = ratio * first;
+        let before = u.clone();
+        for (i, x) in sys.xyz.iter().enumerate() {
+            u[sys.trans_offset(i) + 2] = -0.5 * curvature * x[0] * x[0];
+            u[sys.rot_offset(i).unwrap() + 1] = curvature * x[0];
+        }
+        let du: Vec<f64> = u.iter().zip(&before).map(|(a, b)| a - b).collect();
+        internal_forces(&sys, &Motion { u: &u, du: &du, v: &v, dt: 0.01, time: 0.0, bulk: &bulk }, &mut state, &mut ws).unwrap();
+        for b in &state.beams {
+            for end in b.ends {
+                assert!((end[4] - state.beams[0].ends[0][4]).abs() < 1e-6 * elastic_limit, "{end:?}");
+                assert!([0, 1, 2, 3, 5].iter().all(|k| end[*k].abs() < 1e-6 * elastic_limit), "{end:?}");
+            }
+        }
+        state.beams[0].ends[0][4] / elastic_limit
+    };
+    let mut last = 0.0;
+    for k in 1..=250 {
+        let ratio = f64::from(k) / 50.0;
+        last = bend(ratio);
+        let exact = if ratio <= 1.0 { ratio } else { 1.5 - 0.5 / (ratio * ratio) };
+        assert!((last / exact - 1.0).abs() < 0.03, "κ/κ_e = {ratio}: {last} against {exact}");
+    }
+    eprintln!("moment at five times the yield curvature: {last:.4} M_e against 1.48");
+    assert!((last / 1.48 - 1.0).abs() < 0.01, "{last}");
+    for k in 1..=10 {
+        let down = f64::from(k) / 10.0;
+        let m = bend(5.0 - down);
+        assert!((m - (last - down)).abs() < 1e-6, "unloading: {m} against {}", last - down);
+    }
+}
+
+/// A cantilever of an ideally plastic rectangle whose tip is pushed to five times its deflection at
+/// first yield carries its collapse load, M_p over the arm to the hinge, at the middle of the
+/// element at the clamp.
+#[test]
+fn a_plastic_cantilever_carries_its_collapse_load() {
+    let (length, count, height, yield_stress) = (1.0, 10, 0.04, 2.5e8);
+    let end = 0.6;
+    let mut step = ExplicitDynamic::new(end);
+    step.nonlinear_geometry = false;
+    step.output_interval = Some(end / 200.0);
+    let profile = BeamProfile::Rectangle { width: 0.02, height };
+    let mut m = yielding(beam_model(count, length, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, step), yield_stress, 0.0, None);
+    let push = -5.0 * 2.0 * yield_stress / (STEEL_E * height) * length * length / 3.0;
+    m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    let values = [None, None, Some(push), None, None, None];
+    m.add_boundary_condition("push", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values }).unwrap();
+    for name in ["clamp", "push"] {
+        m.set_boundary_condition_active("Dynamic", name, true).unwrap();
+    }
+    let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+    let late: Vec<f64> = r.frames.iter().filter(|f| f.time > 0.75 * end).map(|f| f.beams[0].forces.ends[0][2].abs()).collect();
+    let load = late.iter().sum::<f64>() / late.len() as f64;
+    let plastic_moment = yield_stress * 0.02 * height * height / 4.0;
+    let want = plastic_moment / (length - 0.5 * length / count as f64);
+    let last = r.frames.last().unwrap();
+    eprintln!("collapse load {load:.1} against {want:.1}; plastic strains {:?}; balance {:.1e}", last.plastic_strain, r.energy.relative_error(0.0));
+    assert!((load / want - 1.0).abs() < 0.03, "{load} against {want}");
+    assert!(last.plastic_strain[0] > 5.0 * last.plastic_strain[2], "one hinge, at the clamp: {:?}", last.plastic_strain);
+    assert!(r.energy.plastic > 0.0 && r.energy.relative_error(0.0) < 0.02, "{:?}", r.energy);
+}
+
+/// A beam stretched by 25 % has the Cauchy stress of the bilinear curve at the strain ln(l/L) on a
+/// section thinned by plastic flow, as a truss has; past its erosion strain it is removed.
+#[test]
+fn a_plastic_beam_stretches_thins_and_tears() {
+    let (yield_stress, h) = (2.5e8, 2.1e9);
+    let profile = BeamProfile::Box { width: 0.03, height: 0.05, thickness: 0.004 };
+    let area = profile.properties(STEEL_NU).area;
+    for erosion in [None, Some(0.15)] {
+        let mut step = ExplicitDynamic::new(0.01);
+        step.output_interval = Some(0.005);
+        let mut m = yielding(beam_model(1, 1.0, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, step), yield_stress, h, erosion);
+        m.add_boundary_condition("clamp", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+        let values = [Some(0.25), Some(0.0), Some(0.0), Some(0.0), Some(0.0), Some(0.0)];
+        m.add_boundary_condition("pull", BoundaryCondition::Displacement { target: Target::Set("tip".into()), values }).unwrap();
+        for name in ["clamp", "pull"] {
+            m.set_boundary_condition_active("Dynamic", name, true).unwrap();
+        }
+        let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+        let last = r.frames.last().unwrap();
+        if let Some(limit) = erosion {
+            assert!(r.completed && r.eroded.len() == 1 && last.failed[0] && last.stress[0] == [0.0; 6], "{:?}", r.eroded);
+            // ln(1 + 25 t) at the plastic strain `limit`.
+            let total = limit + (yield_stress + h * limit) / STEEL_E;
+            assert!((r.eroded[0].time - (total.exp() - 1.0) / 25.0).abs() < 1e-4, "{:?}", r.eroded);
+            continue;
+        }
+        let e = 1.25f64.ln();
+        let want = (yield_stress + h * e) / (1.0 + h / STEEL_E);
+        let force = last.beams[0].forces.ends[1][0];
+        eprintln!("stretched beam: σ {:.5e} against {want:.5e}, N {force:.5e} against {:.5e}", last.stress[0][0], want * area / 1.25);
+        assert!((last.stress[0][0] / want - 1.0).abs() < 1e-5);
+        assert!((force / (want * area / 1.25) - 1.0).abs() < 1e-5);
+        assert!((last.plastic_strain[0] - (e - want / STEEL_E)).abs() < 1e-6);
+    }
+}
+
+/// A beam stretched to its erosion strain while it is twisted by θ, or while both its ends turn by φ: the energy it is reported
+/// with is larger by ½ (G J/L) θ², or by 6 E I/(L (1 + Φ)) φ² with Φ = 12 E I/(G A_s L²), at that moment.
+#[test]
+fn a_torn_beams_energy_counts_its_twist_and_shear() {
+    let end = 0.1;
+    let profile = BeamProfile::Box { width: 0.03, height: 0.05, thickness: 0.004 };
+    let torn = |root: [f64; 3], tip: [f64; 3]| {
+        let mut step = ExplicitDynamic::new(end);
+        step.dt_scale = 0.5;
+        let mut m = yielding(beam_model(1, 1.0, profile, [0.0, 1.0, 0.0], BeamTheory::Timoshenko, step), 2.5e7, 0.0, Some(0.15));
+        for (name, pull, turn) in [("root", 0.0, root), ("tip", 0.25, tip)] {
+            let values = [Some(pull), Some(0.0), Some(0.0), Some(turn[0]), Some(turn[1]), Some(turn[2])];
+            m.add_boundary_condition(name, BoundaryCondition::Displacement { target: Target::Set(name.into()), values }).unwrap();
+            m.set_boundary_condition_active("Dynamic", name, true).unwrap();
+        }
+        let r = solve_explicit(&m, Some("Dynamic"), &Limits::default()).unwrap();
+        assert!(r.completed && r.eroded.len() == 1, "{:?}", r.eroded);
+        (r.eroded[0].time, r.eroded[0].internal_energy)
+    };
+    let (time, plain) = torn([0.0; 3], [0.0; 3]);
+    let (p, g) = (profile.properties(STEEL_NU), STEEL_E / (2.0 * (1.0 + STEEL_NU)));
+    let bend = |inertia: f64, area: f64| 6.0 * STEEL_E * inertia / (1.0 + 12.0 * STEEL_E * inertia / (g * area));
+    let (twist, turn) = ([0.5, 0.0, 0.0], [[0.0, 0.2, 0.0], [0.0, 0.0, 0.2]]);
+    let cases = [
+        ([0.0; 3], twist, 0.125 * g * p.torsion),
+        (turn[0], turn[0], 0.04 * bend(p.iy, p.shear_z)),
+        (turn[1], turn[1], 0.04 * bend(p.iz, p.shear_y)),
+    ];
+    for (root, tip, most) in cases {
+        let (when, energy) = torn(root, tip);
+        let want = most * (when / end).powi(2);
+        eprintln!("torn at {when:.3e}: energy {plain:.1} and {:.1} more against {want:.1}", energy - plain);
+        assert!((when / time - 1.0).abs() < 0.01, "{when} against {time}");
+        assert!(((energy - plain) / want - 1.0).abs() < 0.01, "{} against {want}", energy - plain);
+    }
 }

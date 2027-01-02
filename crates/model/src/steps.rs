@@ -1212,7 +1212,8 @@ pub struct ExplicitDynamic {
     /// undeformed mesh (small displacements and rotations).
     #[serde(default = "yes")]
     pub nonlinear_geometry: bool,
-    /// The objective stress rate of large deformation.
+    /// The objective stress rate of large deformation. It does not apply to plastic shells, whose stress stays in
+    /// the element's frame.
     #[serde(default)]
     pub stress_rate: StressRate,
     /// Opt-in mass scaling: the elements whose stable increment is below a target get the

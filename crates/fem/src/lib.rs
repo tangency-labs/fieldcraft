@@ -81,6 +81,7 @@ pub mod elastoplastic;
 pub mod element;
 pub mod face;
 pub mod fatigue;
+pub mod fibres;
 pub mod finite;
 pub mod frame;
 pub mod heat;
