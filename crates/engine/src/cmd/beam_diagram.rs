@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fieldcraft_fem::beam::BeamForces;
 use fieldcraft_fem::frame::Axes;
-use fieldcraft_model::Model;
+use fieldcraft_model::{BeamProfile, Model, SectionKind};
 use fieldcraft_solver::BeamResult;
 use serde_json::{Value, json};
 
@@ -65,9 +65,12 @@ pub(crate) struct Part<'a> {
     pub(crate) beam: &'a BeamResult,
     /// Its end nodes, first the one the member meets first.
     pub(crate) ends: [u32; 2],
-    reversed: bool,
+    /// Read from the element's second node.
+    pub(crate) reversed: bool,
     /// How the cuts at its ends turn from its own section, where the member curves on.
     turns: [[f64; 3]; 2],
+    /// (y, z) of the shear centre, which the torque is about, in the axes of [`Part::forces`].
+    shear_centre: [f64; 2],
 }
 
 /// The section forces along an element, on cuts square to the member.
@@ -76,6 +79,7 @@ pub(crate) struct Cuts {
     forces: BeamForces,
     length: f64,
     turns: [[f64; 3]; 2],
+    shear_centre: [f64; 2],
 }
 
 impl Cuts {
@@ -105,15 +109,19 @@ impl Cuts {
         if !self.turn() {
             return forces;
         }
-        // The same force and moment, in the turned axes.
+        // The same force and moment, in the turned axes. Both sections are in one point, the centroid, and the torque is
+        // about the shear centre of each: T = T_C − y_s V_z + z_s V_y.
         let (from, to) = (self.own(t), self.axes(t));
         let [n, vy, vz, tx, my, mz] = forces;
+        let [ys, zs] = self.shear_centre;
+        let arm = |vy: f64, vz: f64| ys * vz - zs * vy;
+        let tx = tx + arm(vy, vz);
         let read = |v: [f64; 3]| {
             let global = [0, 1, 2].map(|k| from[0][k] * v[0] + from[1][k] * v[1] + from[2][k] * v[2]);
             to.map(|axis| axis[0] * global[0] + axis[1] * global[1] + axis[2] * global[2])
         };
         let ([n, vy, vz], [tx, my, mz]) = (read([n, vy, vz]), read([tx, my, mz]));
-        [n, vy, vz, tx, my, mz]
+        [n, vy, vz, tx - arm(vy, vz), my, mz]
     }
 }
 
@@ -125,7 +133,7 @@ impl Part<'_> {
 
     /// Its section forces on cuts square to the member.
     pub(crate) fn cuts(&self, model: &Model) -> Result<Cuts> {
-        Ok(Cuts { forces: self.forces(), length: self.length(model)?, turns: self.turns })
+        Ok(Cuts { forces: self.forces(), length: self.length(model)?, turns: self.turns, shear_centre: self.shear_centre })
     }
 
     /// The fractions of its length to look at: `stations` evenly spaced on a two-node element,
@@ -170,6 +178,18 @@ fn end_nodes(model: &Model, label: u32) -> Result<[u32; 2]> {
     }
 }
 
+/// (y, z) of the shear centre from the centroid, of the beams whose torque the solver takes about another point than that.
+fn shear_centres(model: &Model) -> BTreeMap<u32, [f64; 2]> {
+    let mut out = BTreeMap::new();
+    for section in model.sections().values() {
+        let SectionKind::Beam { profile: BeamProfile::Outline { asymmetry: Some(own), .. }, .. } = &section.kind else { continue };
+        // The forces stay readable after an edit that took the set away.
+        let elements = model.resolve_set(&section.set).map(|s| s.elements).unwrap_or_default();
+        out.extend(elements.into_iter().map(|e| (e, own.shear_centre)));
+    }
+    out
+}
+
 /// `beams` (sorted by label) joined into members.
 pub(crate) fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec<Vec<Part<'a>>>> {
     let ends = beams.iter().map(|b| end_nodes(model, b.label)).collect::<Result<Vec<_>>>()?;
@@ -180,6 +200,7 @@ pub(crate) fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec
         }
     }
     let turns = fieldcraft_model::beam_joints::beam_turns(model);
+    let centres = shear_centres(model);
     let mut left: BTreeSet<usize> = (0..beams.len()).collect();
     // The chain from element `i`'s end `node` on, taking its elements from `left`.
     let walk = |mut node: u32, left: &mut BTreeSet<usize>| {
@@ -205,7 +226,9 @@ pub(crate) fn members<'a>(model: &Model, beams: &[&'a BeamResult]) -> Result<Vec
             let (beam, own) = (*beams.get(i)?, *ends.get(i)?);
             let [a, b] = turns.get(&beam.label).copied().unwrap_or_default();
             let reversed = own != pair;
-            Some(Part { beam, ends: pair, reversed, turns: if reversed { [b, a] } else { [a, b] } })
+            let [y, z] = centres.get(&beam.label).copied().unwrap_or_default();
+            let shear_centre = [y, if reversed { -z } else { z }];
+            Some(Part { beam, ends: pair, reversed, turns: if reversed { [b, a] } else { [a, b] }, shear_centre })
         };
         out.push(chain.into_iter().filter_map(part).collect());
     }
@@ -778,6 +801,31 @@ mod tests {
     }
 
     /// A closed ring has no end: one member, from its lowest element round to it again.
+    /// One cut through a section whose shear centre is off its centroid, taken by two elements that meet there at an angle:
+    /// the torque about the shear centre is the same, though neither element's own cut has it.
+    #[test]
+    fn a_turned_cut_takes_its_torque_about_the_shear_centre() {
+        let axes: Axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let (force, moment) = ([700.0, -300.0, 500.0], [40.0, 90.0, -60.0]);
+        let shear_centre = [-0.3, 0.2];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        // The force and the moment about the centroid, read on `own` by hand.
+        let read = |own: Axes| {
+            let [n, vy, vz] = own.map(|a| dot(a, force));
+            let [t, my, mz] = own.map(|a| dot(a, moment));
+            [n, vy, vz, t - shear_centre[0] * vz + shear_centre[1] * vy, my, mz]
+        };
+        let want = read(axes);
+        for turn in [[0.0, 0.0, 0.3], [0.0, -0.2, 0.1]] {
+            // The element leans from the cut, and its cut turns back by as much.
+            let own = axes.map(|a| fieldcraft_model::beam_joints::turned(a, turn));
+            let forces = BeamForces { axes: [own; 2], ends: [read(own); 2] };
+            let got = Cuts { forces, length: 1.0, turns: [turn.map(|v| -v); 2], shear_centre }.along(0.0);
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-9 * 700.0), "{got:?}, not {want:?}");
+            assert!((read(own)[3] - want[3]).abs() > 1.0);
+        }
+    }
+
     #[test]
     fn a_closed_ring_is_one_member() {
         let nodes = [(1, [0.0; 3]), (2, [100.0, 0.0, 0.0]), (3, [100.0, 0.0, 100.0]), (4, [0.0, 0.0, 100.0])];
