@@ -483,6 +483,21 @@ impl Fibres {
         3f64.sqrt() * (libm::hypot(vy, vz) / self.area + t.abs() * self.arm / self.torsion)
     }
 
+    /// The normal stress that warping adds at the flanges' tips of an I under `torque` where an end is held against it,
+    /// which [`Fibres::at`] leaves out: T a ω/I_w with a = √(E I_w/(G J)), I_w = t_f b³ h²/24 and ω = h b/4, h between the
+    /// flanges' middles. That is the most a uniform torque gives, in a member long beside a and free to warp at its other
+    /// end (V. Z. Vlasov, *Thin-Walled Elastic Beams*, 2nd ed., Israel Program for Scientific Translations 1961). To tell
+    /// whether it may matter, not to assess it: how far a joint holds the warping is not known. J is the stresses'
+    /// ([`joined_torsion`]), the real section's; the beam's stiffness has the profile's, a few percent more. 0 for the
+    /// other sections: a round one does not warp, a box or a solid one little.
+    pub fn warping_measure(&self, torque: f64) -> f64 {
+        let BeamProfile::I { height, width, flange, .. } = self.profile else { return 0.0 };
+        let between = height - flange;
+        let constant = flange * width.powi(3) * between * between / 24.0;
+        let decay = (2.0 * (1.0 + self.poisson) * constant / self.torsion).sqrt();
+        torque.abs() * decay * 0.25 * between * width / constant
+    }
+
     /// The stress at (y, z) under the section forces N, V_y, V_z, T, M_y, M_z.
     pub fn at(&self, [n, _, _, _, my, mz]: [f64; 6], y: f64, z: f64) -> f64 {
         n / self.area + my * z / self.iy - mz * y / self.iz
@@ -1318,6 +1333,24 @@ mod tests {
         // Its flange carries V (b/2 − y) h_m/(2 I) outwards on the side the shear points to.
         let [ty, tz] = Fibres::new(&i, 0.3).unwrap().shear(vz, 20.0, 95.0);
         assert!(close(ty, 1000.0 * 30.0 * 95.0 / inertia) && tz == 0.0);
+    }
+
+    /// Warping held at the end of a twisted I bends its flanges apart: each has T a/h in its own plane, over t_f b²/6.
+    #[test]
+    fn the_warping_measure_is_the_flanges_bending() {
+        let (poisson, torque) = (0.3, 1.0e6);
+        let i = Fibres::new(&BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 }, poisson).unwrap();
+        // G J of the section, its ends (0.105 t⁴ each, rounded) and joints (r = 0.6, D = 10.9) counted, and
+        // E I_f h²/2 of its flanges, over G.
+        let j = (2.0e5 + 180.0 * 216.0) / 3.0 + 2.0 * (-0.042 + 0.2204 * 0.6 - 0.0725 * 0.36) * 10.9f64.powi(4) - 0.42 * 1.0e4;
+        let flange = 1.0e7 / 12.0;
+        let a = (2.0 * (1.0 + poisson) * flange * 190.0 * 190.0 / 2.0 / j).sqrt();
+        let want = torque * a / 190.0 / (10.0 * 1.0e4 / 6.0);
+        let got = i.warping_measure(-torque);
+        assert!((got / want - 1.0).abs() < 1e-4, "{got}, not {want}");
+        for profile in PROFILES.into_iter().filter(|p| !matches!(p, BeamProfile::I { .. })) {
+            assert!(Fibres::new(&profile, poisson).unwrap().warping_measure(torque) == 0.0);
+        }
     }
 
     /// Without shear and torque the equivalent stress is the normal one; with all six forces no point of the section

@@ -115,6 +115,7 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
     let (a, b) = (a.ok_or_else(gone)?, b.ok_or_else(gone)?);
     let cuts = piece.part.cuts(&s.model)?;
     let forces = cuts.along(t);
+    let warnings = notes(&s.model, &r.beams, &[piece.part], &sections, true, true)?;
     let named: serde_json::Map<String, Value> = NAMES.iter().zip(forces).map(|(name, v)| (name.to_string(), json!(v))).collect();
     let own = sections.get(&beam.label);
     let xyz = [0, 1, 2].map(|k| a[k] * (1.0 - t) + b[k] * t);
@@ -123,7 +124,7 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
         "length": total, "joints": pieces.iter().skip(1).map(|q| q.start).collect::<Vec<_>>(),
         "elements": pieces.iter().map(|q| q.part.beam.label).collect::<Vec<_>>(),
         "nodes": piece.part.ends, "fraction": t, "xyz": xyz, "axes": cuts.axes(t),
-        "forces": named, "quantity": quantity, "left_out": BEYOND, "warnings": notes(&[beam], &sections, true, true),
+        "forces": named, "quantity": quantity, "left_out": BEYOND, "warnings": warnings,
         "mesh": null, "largest": null, "safety_factor": null, "yield_strength": own.and_then(|o| o.strength(beam)),
         "worst": worst.and_then(|(value, i, t)| {
             let q = pieces.get(i)?;

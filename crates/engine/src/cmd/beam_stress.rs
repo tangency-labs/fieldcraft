@@ -22,6 +22,10 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub(crate) const BEYOND: &str = "Restrained warping and local stress at joints are not included";
 /// What the normal stress alone leaves out.
 pub(crate) const LEFT_OUT: &str = "Shear and torsion are not included";
+/// Warping is said from this share of a beam's von Mises stress on, in beams stressed at least [`ROUND_OFF`] of the most
+/// stressed one of the step: below that its torque is rounding.
+const WARPS: f64 = 0.05;
+const ROUND_OFF: f64 = 1e-6; // unit-factors: a share of the largest stress
 /// Stations per two-node element the stress is looked at, besides the peaks between them: in the table, the solve's
 /// summary and the picture alike. The peaks are a straight member's; where the cuts turn along an element the largest
 /// may be between two stations, near one of them.
@@ -32,7 +36,7 @@ const MAX_BEAMS: usize = 20_000;
 pub const STRESS: CommandSpec = CommandSpec {
     id: "results.beam.stress",
     label: "Beam Stress",
-    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "path": "stress.csv"} — the stress in the beams' sections from all six section forces, along the members results.beam.diagram gives (static steps): the normal stress σ = N/A + M_y z/I_y − M_z y/I_z, and von Mises' √(σ² + 3τ²) with τ the shear stress of V_y, V_z and T over the section. `von_mises` is the largest of it, `max` and `min` the most tensile and the most compressive normal stress: value, element, `s` along the member, `y` and `z` in the section's axes and the point `xyz`; on two-node elements the peaks of the normal stress between nodes are included. `safety_factor` is the least yield strength (model.material.strength) over the von Mises stress, with where; "infinity" without stress. Each member gives the same and, per point, `s`, `element`, `stress_max`, `stress_min` and `von_mises_max` (null where it is not assessed). Not included, as `left_out` repeats: the normal stress of restrained warping and what a joint, a hole or a load raises near itself. Rectangle, circle, pipe, I and box profiles have it; `warnings` counts the beams left out of it (a `general` profile has no outline), those without von Mises and safety factor (a pipe under pressure, whose hoop stress is not in it, and an I with a web wider than half its flanges, whose shear is not supported yet) and those without a yield strength. `path` also writes a CSV file: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor"#,
+    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "path": "stress.csv"} — the stress in the beams' sections from all six section forces, along the members results.beam.diagram gives (static steps): the normal stress σ = N/A + M_y z/I_y − M_z y/I_z, and von Mises' √(σ² + 3τ²) with τ the shear stress of V_y, V_z and T over the section. `von_mises` is the largest of it, `max` and `min` the most tensile and the most compressive normal stress: value, element, `s` along the member, `y` and `z` in the section's axes and the point `xyz`; on two-node elements the peaks of the normal stress between nodes are included. `safety_factor` is the least yield strength (model.material.strength) over the von Mises stress, with where; "infinity" without stress. Each member gives the same and, per point, `s`, `element`, `stress_max`, `stress_min` and `von_mises_max` (null where it is not assessed). Not included, as `left_out` repeats: the normal stress of restrained warping and what a joint, a hole or a load raises near itself. Rectangle, circle, pipe, I and box profiles have it; `warnings` counts the beams left out of it (a `general` profile has no outline), those without von Mises and safety factor (a pipe under pressure, whose hoop stress is not in it, and an I with a web wider than half its flanges, whose shear is not supported yet) and those without a yield strength, and names the I beam in which warping held at an end may add most. `path` also writes a CSV file: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor"#,
     form: Some(super::forms::RESULTS_BEAM_STRESS),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -110,12 +114,56 @@ impl Assessed {
     }
 }
 
-/// The beams without a stress, with `equivalent` those without von Mises' and with `factor` those without a safety
-/// factor, in words.
-pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, equivalent: bool, factor: bool) -> Vec<String> {
+/// The twisted I beam in which warping, held at an end, may add the most normal stress, where that is a share of the
+/// beam's largest von Mises stress. Both are of the forces on the cuts, as the stresses shown are: on a curve of
+/// straight beams bending has a share in the torque there.
+fn warped(model: &Model, step: &[BeamResult], parts: &[&Part<'_>], sections: &BTreeMap<u32, Assessed>) -> Result<Option<u32>> {
+    // What warping may add and the von Mises stress, by element.
+    let mut found = Vec::new();
+    for part in parts {
+        let Some(section) = sections.get(&part.beam.label).filter(|a| a.equivalent(part.beam)) else { continue };
+        let Some(fibres) = &section.fibres else { continue };
+        let (cuts, samples) = (part.cuts(model)?, section.along(model, part, STATIONS)?);
+        let own = samples.iter().filter_map(|q| q.von_mises).map(|[most, _]| most.stress).fold(0.0, f64::max);
+        let added = samples.iter().map(|q| fibres.warping_measure(cuts.along(q.t)[3])).fold(0.0, f64::max);
+        if added > WARPS * own {
+            found.push((added, own, part.beam.label));
+        }
+    }
+    if found.is_empty() {
+        return Ok(None);
+    }
+    // Of every beam of the step, not of `parts` alone: one that carries nothing would be held against its own rounding.
+    let about = |b: &BeamResult| {
+        let fibres = sections.get(&b.label)?.fibres.as_ref()?;
+        let stress = |f: &[f64; 6]| fibres.extremes(*f).iter().map(|q| q.stress.abs()).fold(fibres.shear_measure(*f), f64::max);
+        Some(b.forces.ends.iter().map(stress).fold(0.0, f64::max))
+    };
+    let largest = step.iter().filter_map(about).fold(0.0, f64::max);
+    // One torque along several beams adds the same in each but for rounding: then the most stressed of them.
+    let more = |a: f64, b: f64| a > b * (1.0 + ROUND_OFF);
+    let mut worst: Option<(f64, f64, u32)> = None;
+    for (added, own, label) in found {
+        if own > ROUND_OFF * largest && worst.is_none_or(|(a, o, _)| more(added, a) || (!more(a, added) && more(own, o))) {
+            worst = Some((added, own, label));
+        }
+    }
+    Ok(worst.map(|(.., label)| label))
+}
+
+/// The beams without a stress, with `equivalent` those without von Mises' and the twisted I beam whose warping it leaves
+/// out, and with `factor` those without a safety factor, in words. `parts` are of the beams of `step`.
+pub(crate) fn notes(
+    model: &Model,
+    step: &[BeamResult],
+    parts: &[&Part<'_>],
+    sections: &BTreeMap<u32, Assessed>,
+    equivalent: bool,
+    factor: bool,
+) -> Result<Vec<String>> {
     let (mut shapeless, mut pressed, mut thick) = (0usize, 0usize, 0usize);
     let (mut weak, mut materials) = (0usize, BTreeSet::new());
-    for b in beams {
+    for b in parts.iter().map(|p| p.beam) {
         match sections.get(&b.label) {
             None => shapeless += 1,
             Some(a) if a.fibres.is_none() => shapeless += 1,
@@ -142,11 +190,14 @@ pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, e
             count(thick)
         ));
     }
+    if equivalent && let Some(beam) = warped(model, step, parts, sections)? {
+        out.push(format!("Twisted I: warping held at an end adds stress, most in beam {beam}"));
+    }
     if factor && weak > 0 {
         let names: Vec<&str> = materials.into_iter().collect();
         out.push(format!("{} without a safety factor: no yield strength for {}", count(weak), names.join(", ")));
     }
-    out
+    Ok(out)
 }
 
 /// Said when the shear and torsion that are left out could change a von Mises stress by more than 5 %: from a third
@@ -253,11 +304,12 @@ fn stress(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::invalid("set", format!("{} beams are more than {MAX_BEAMS} at once: name a set", beams.len())));
     }
     let sections = assessed(&s.model)?;
-    let warnings = notes(&beams, &sections, true, true);
+    let members = members(&s.model, &beams)?;
+    let warnings = notes(&s.model, &r.beams, &members.iter().flatten().collect::<Vec<_>>(), &sections, true, true)?;
     let path = p.get("path").filter(|v| !v.is_null()).map(|_| super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)).transpose()?;
     let shown = |q, v: f64| s.units().express(q, v).map(Cell::Number).map_err(|e| EngineError::Params(e.to_string()));
     let (mut overall, mut list, mut rows) = (Worst::default(), Vec::new(), Vec::new());
-    for (m, member) in members(&s.model, &beams)?.iter().enumerate() {
+    for (m, member) in members.iter().enumerate() {
         fieldcraft_model::progress::check()?;
         let (mut worst, mut start) = (Worst::default(), 0.0);
         let (mut at, mut element, mut max, mut min, mut equivalent) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -459,6 +511,112 @@ mod tests {
         // Eccentric by enough to bend it as well: 2000 long, 700 thick.
         let mut stub = cantilever(json!({"type": "rectangle", "width": 700, "height": 2500}), [0.0, 0.0, -800.0]);
         assert!(said(&mut stub));
+    }
+
+    /// A twisted I held at its end warps, which no stress here has: the table, the picture and the cut say so. An I that
+    /// only bends and a twisted box say nothing.
+    #[test]
+    fn a_twisted_i_beam_says_that_it_warps() {
+        let i = json!({"type": "i", "height": 200, "width": 100, "web": 6, "flange": 10});
+        let tube = json!({"type": "box", "width": 80, "height": 120, "thickness": 5});
+        for (profile, torque, want) in [(i.clone(), 0.0, false), (i, 5.0e5, true), (tube, 5.0e5, false)] {
+            let mut s = cantilever(profile, [0.0, 0.0, -800.0]);
+            if torque != 0.0 {
+                s.execute("model.load.create", &json!({"name": "T", "type": "moment", "target": {"set": "tip"}, "vector": [torque, 0, 0]})).unwrap();
+                s.execute("model.step.activate", &json!({"step": "Load", "loads": ["T"]})).unwrap();
+                s.execute("solve.static", &json!({})).unwrap();
+            }
+            let table = s.execute("results.beam.stress", &json!({})).unwrap()["warnings"].to_string();
+            let cut = s.execute("results.beam.section", &json!({"element": 1})).unwrap()["warnings"].to_string();
+            let picture = s.execute("results.beam.show", &json!({"quantity": "von_mises"})).unwrap()["beams"]["notes"].to_string();
+            for said in [&table, &cut, &picture] {
+                assert_eq!(said.contains("warping held at an end"), want, "{said}");
+            }
+            // Both beams have the torque: the one at the clamp, which the force bends more, is named.
+            assert!(!want || [table, picture].iter().all(|said| said.contains("most in beam 1")));
+        }
+    }
+
+    /// The free end past a torque carries nothing but rounding, which is not warping, also where that beam is asked for
+    /// alone.
+    #[test]
+    fn a_beam_without_load_does_not_warp() {
+        let mut s = cantilever(json!({"type": "i", "height": 200, "width": 100, "web": 6, "flange": 10}), [0.0, 0.0, -800.0]);
+        s.execute("model.set.create", &json!({"name": "middle", "nodes": [2]})).unwrap();
+        s.execute("model.load.create", &json!({"name": "T", "type": "moment", "target": {"set": "middle"}, "vector": [5.0e5, 0, 0]})).unwrap();
+        s.execute("model.step.edit", &json!({"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["T"]}))
+            .unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        for (element, at, want) in [(1, 1500, true), (2, 500, false)] {
+            let table = s.execute("results.beam.stress", &json!({"elements": [element]})).unwrap();
+            // The member runs from the free end, as its first element does.
+            let cut = s.execute("results.beam.section", &json!({"element": element, "s": at})).unwrap();
+            assert_eq!(cut["element"], json!(element));
+            for said in [table, cut] {
+                assert_eq!(said["warnings"].to_string().contains("warping held at an end"), want, "{element}: {}", said["warnings"]);
+            }
+        }
+    }
+
+    /// On a curve of straight beams bending has a share in the torque on the cuts square to the curve, which the warning
+    /// reads as the stress does: a moment about the global Z bends the first of two beams that turn by 10° in the XZ
+    /// plane and does not twist it about its own axis, but at the turn the cut between them carries M sin 5°, whose
+    /// warping is two thirds of the bending stress.
+    #[test]
+    fn a_curve_of_i_beams_warps_by_the_torque_on_its_cuts() {
+        let turn = 10f64.to_radians();
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1000, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [1000.0 + 1000.0 * turn.cos(), 0, 1000.0 * turn.sin()]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": [2, 3]}},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [1, 2]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "tip", "nodes": [3]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "i", "height": 200, "width": 100, "web": 6, "flange": 10}, "orientation": [0, 1, 0]}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.load.create", "params": {"name": "M", "type": "moment", "target": {"set": "tip"}, "vector": [0, 0, 1.0e6]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["M"]}}
+        ]))
+        .unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let table = s.execute("results.beam.stress", &json!({"elements": [1]})).unwrap()["warnings"].to_string();
+        let cut = s.execute("results.beam.section", &json!({"element": 1, "s": 500})).unwrap()["warnings"].to_string();
+        for said in [table, cut] {
+            assert!(said.contains("most in beam 1"), "{said}");
+        }
+    }
+
+    /// The warning compares with the beam's largest stress wherever it is: q L²/8 over W, 5.4 MPa, at the middle of a
+    /// simply supported I under 1 N/mm, twice that of the shear at its ends. Warping adds 0.225 MPa per N m of torque:
+    /// 4 % of it for 1 N m, 8 % for 2 N m.
+    #[test]
+    fn warping_is_held_against_the_stress_between_the_nodes() {
+        for (torque, want) in [(1000.0, false), (2000.0, true)] {
+            let mut s = Session::default();
+            s.run_script(&json!([
+                {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+                {"command": "mesh.node.add", "params": {"label": 2, "xyz": [3000, 0, 0]}},
+                {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+                {"command": "model.set.create", "params": {"name": "beam", "elements": [1]}},
+                {"command": "model.set.create", "params": {"name": "a", "nodes": [1]}},
+                {"command": "model.set.create", "params": {"name": "b", "nodes": [2]}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+                {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "i", "height": 200, "width": 100, "web": 6, "flange": 10}, "orientation": [0, 1, 0]}}},
+                {"command": "model.boundary_condition.create", "params": {"name": "pin", "type": "displacement", "target": {"set": "a"}, "values": [0, 0, 0, 0, null, 0]}},
+                {"command": "model.boundary_condition.create", "params": {"name": "roll", "type": "displacement", "target": {"set": "b"}, "values": [null, 0, 0, null, null, null]}},
+                {"command": "model.load.create", "params": {"name": "q", "type": "body_force", "set": "beam", "vector": [0, 0, -1.0 / 3080.0]}},
+                {"command": "model.load.create", "params": {"name": "T", "type": "moment", "target": {"set": "b"}, "vector": [torque, 0, 0]}},
+                {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["pin", "roll"], "loads": ["q", "T"]}}
+            ]))
+            .unwrap();
+            s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+            let said = s.execute("results.beam.stress", &json!({})).unwrap()["warnings"].to_string();
+            assert_eq!(said.contains("warping held at an end"), want, "{torque}: {said}");
+        }
     }
 
     /// The largest stress of a beam under a line load lies between its nodes, where the table

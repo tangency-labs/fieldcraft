@@ -348,13 +348,18 @@ impl BeamPlot {
         }
         let stress = view.quantity.is_stress();
         let sections = if stress { assessed(model)? } else { Default::default() };
-        let mut notes =
-            if stress { notes(&beams, &sections, view.quantity.is_equivalent(), view.quantity == BeamQuantity::Utilisation) } else { Vec::new() };
+        let members = members(model, &beams)?;
+        let mut notes = if stress {
+            let parts: Vec<_> = members.iter().flatten().collect();
+            notes(model, &r.beams, &parts, &sections, view.quantity.is_equivalent(), view.quantity == BeamQuantity::Utilisation)?
+        } else {
+            Vec::new()
+        };
         let (mut curves, mut peaks) = (Vec::new(), Vec::new());
         let (mut min, mut max): (Option<Peak>, Option<Peak>) = (None, None);
-        for member in members(model, &beams)? {
+        for member in &members {
             let first = curves.len();
-            for part in &member {
+            for part in member {
                 curves.extend(if stress {
                     stress_curve(model, part, view.quantity, &sections, units)?
                 } else {

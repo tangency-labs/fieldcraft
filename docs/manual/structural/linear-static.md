@@ -377,9 +377,16 @@ The stress comes from all six section forces:
 
 - **Von Mises** √(σ² + 3 τ²) at each point.
 
-**What is not in it.** The normal stress of restrained warping, which matters where an open section
-such as an I is twisted and held at its end; buckling; and what a joint, a hole or a concentrated
-load raises near itself. Replies and the legend say so.
+**What is not in it.** The normal stress of restrained warping; buckling; and what a joint, a hole or
+a concentrated load raises near itself. Replies and the legend say so.
+
+- **Restrained warping** matters where an I is twisted and an end is held so that its flanges cannot
+  move along the beam. The safety factor can then be too high. For an I of 200 × 100 × 6 × 10 mm in steel,
+  long and clamped at one end, it adds up to 2.25·10⁻⁴ MPa per N mm of torque at the flanges' tips, nearly
+  as much as the whole von Mises stress of that torque, 2.44·10⁻⁴ (Vlasov 1961). `warnings` and the legend
+  name the beam in which it may add most, from 5 % of the beam's von Mises stress on; those of
+  `results.beam.section` (Inspect Beam) look only at the element that is cut. The beam is also
+  stiffer in torsion than solved ([elements](elements.md)). Use shells or solids for such a member.
 
 - **Sections.** A `general` profile has properties and no outline, so it has no stress; its beams are
   counted in `warnings` and drawn grey.
@@ -564,3 +571,4 @@ probe at the foot's end lies within 0.13 % of the fine tet10 solution.
 - S. P. Timoshenko. *Strength of Materials, Part I: Elementary Theory and Problems*, 3rd ed. Van Nostrand, 1955.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
 - D. L. Thomas. *Dynamics of rotationally periodic structures.* IJNME 14(1):81–102, 1979.
+- V. Z. Vlasov. *Thin-Walled Elastic Beams*, 2nd ed. Israel Program for Scientific Translations, 1961.
