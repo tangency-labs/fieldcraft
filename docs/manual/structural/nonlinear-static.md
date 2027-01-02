@@ -328,8 +328,12 @@ pressures with their current faces.
 5. **Adapt.** Two increments in a row that converge in at most four iterations let the next grow
    by half (up to `max_increment`); one that needs more than eight shrinks the next to three
    quarters. An increment is cut back to a quarter of its size when an element inverts, the
-   residual is not finite, the residual grows in two successive iterations, the tangent is
-   singular, the contact active set chatters, or it does not converge in `max_iterations`.
+   residual is not finite, the residual grows in two successive iterations (in which no contact
+   node opens or closes), the tangent is singular, the contact active set chatters, or it does not converge in
+   `max_iterations`. With contact the residual jumps while nodes open and close. Where thin parts
+   lift off or lie on each other the active set settles a few nodes at a time, at the same place
+   for every load: give such a step more `max_iterations` (100 or more), and turn `line_search`
+   on if that is not enough.
 6. **Commit.** A converged increment commits the material history, contact tractions and slip
    states, stores a displacement frame and, with contact, runs the augmentations
    ([contact](contact.md)). With arc length, the tangent at the converged state is factored for

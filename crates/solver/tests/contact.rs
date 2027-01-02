@@ -1424,3 +1424,146 @@ fn continued_contact_step_carries_frictional_preload_and_slips() {
     assert!(start.status.contains(&Status::Slip));
     assert_eq!((start.normal_force, start.force), (c2.normal_force, c2.force));
 }
+
+/// Half a ring of ±45° carbon laminate (plane stress, outer radius `OUTER` of the hole's) around
+/// a steel pin that fits its hole exactly, `n` elements around the half; the ring's far edge is
+/// pulled away and the pin's core held. The step in one increment.
+fn pin_in_a_snug_hole(n: usize) -> fieldcraft_solver::Result<StaticResult> {
+    const OUTER: f64 = 2.4;
+    let mut b = Blocks::default();
+    let mut sets: Vec<(Vec<u32>, Vec<ElementEdge>)> = Vec::new();
+    for (radii, contact) in [(vec![1.0, 1.05, 1.12, 1.22, 1.36, 1.56, 1.84, OUTER], 4u8), (vec![0.4, 0.6, 0.76, 0.88, 0.95, 1.0], 2)] {
+        let rows: Vec<Vec<u32>> = radii
+            .iter()
+            .map(|r| {
+                (0..=n)
+                    .map(|i| {
+                        let t = std::f64::consts::PI * i as f64 / n as f64;
+                        // The symmetry plane exactly.
+                        b.add_node([r * t.cos(), if i == 0 || i == n { 0.0 } else { r * t.sin() }, 0.0])
+                    })
+                    .collect()
+            })
+            .collect();
+        let (mut elements, mut edges) = (Vec::new(), Vec::new());
+        for (j, pair) in rows.windows(2).enumerate() {
+            for i in 0..n {
+                b.next_element += 1;
+                let e = b.next_element;
+                // Edge 4 lies on the inner radius, edge 2 on the outer.
+                b.model.set_element(e, ElementKind::Quad4, vec![pair[0][i], pair[1][i], pair[1][i + 1], pair[0][i + 1]]).unwrap();
+                elements.push(e);
+                if (contact == 4 && j == 0) || (contact == 2 && j + 2 == rows.len()) {
+                    edges.push(ElementEdge { element: e, edge: contact });
+                }
+            }
+        }
+        sets.push((elements, edges));
+    }
+    // The laminate's constants: J. H. Crews, C. S. Hong, I. S. Raju, NASA TP-1862 (1981), table I.
+    let laminate = Elastic::EngineeringConstants { young: [22.25e9, 22.25e9, 22.25e9], poisson: [0.735, 0.0, 0.0], shear: [37.77e9; 3] };
+    let steel = Elastic::Isotropic { young: 210e9, poisson: 0.3 };
+    for ((name, elastic), (elements, edges)) in [("ring", laminate), ("pin", steel)].into_iter().zip(sets) {
+        b.model.add_set(name, Set { elements, ..Set::default() }).unwrap();
+        b.model.add_set(&format!("{name}-edge"), Set { edges, ..Set::default() }).unwrap();
+        b.model.add_material(name, Material { elastic: Some(elastic), ..Material::default() }).unwrap();
+        let section = Section {
+            set: name.into(),
+            material: name.into(),
+            kind: SectionKind::PlaneStress { thickness: 1.0 },
+            formulation: Formulation::default(),
+            reference_point: None,
+        };
+        b.model.add_section(name, section).unwrap();
+    }
+    let settings = NonlinearStatic { initial_increment: 1.0, nonlinear_geometry: false, ..NonlinearStatic::default() };
+    b.model.add_step(Step::new("Step", Procedure::NonlinearStatic(settings)), None).unwrap();
+    b.pair("fit", "pin-edge", "ring-edge");
+    let radius = |x: [f64; 3]| x[0].hypot(x[1]);
+    b.bc("core", [Some(0.0), Some(0.0), None], move |x| radius(x) < 0.41);
+    b.bc("symmetry", [None, Some(0.0), None], |x| x[1] == 0.0);
+    b.bc("pull", [Some(-0.01), None, None], move |x| radius(x) > OUTER - 1e-6 && x[0] < -0.8 * OUTER);
+    solve_nonlinear(&b.model, Some("Step"), &Limits::default())
+}
+
+/// A pin that just fits: the edge of the contact settles node by node, and a node that opens puts
+/// its force into the residual, which can grow twice running while the corrections shrink. With 76
+/// elements it does, and since the active sets do not depend on the load (nothing here has a
+/// scale but the pull), no smaller increment helped. Every mesh solves in its one increment.
+#[test]
+fn a_snug_pin_solves_while_the_edge_of_the_contact_settles() {
+    let solve = |n| pin_in_a_snug_hole(n).unwrap_or_else(|e| panic!("{n} elements: {e}"));
+    let force = |r: &StaticResult| r.contacts[0].force[0];
+    let all = [72, 76, 80].map(solve);
+    for r in &all {
+        assert_eq!(r.nonlinear.as_ref().unwrap().increments.len(), 1);
+        // What the pin gives the ring is what the far edge pulls.
+        let pull: f64 = r.nodes.iter().zip(&r.reaction).filter(|(n, _)| **n <= 8 * (r.contacts[0].nodes.len() as u32)).map(|(_, f)| f[0]).sum();
+        assert!((pull + force(r)).abs() < 1e-6 * pull.abs(), "{pull} {}", force(r));
+    }
+    let [a, b, c] = all.each_ref().map(force);
+    assert!((b - 0.5 * (a + c)).abs() < 1e-3 * b.abs(), "{a} {b} {c}");
+}
+
+/// A strip 100 × 5 × 1 mm of hex8 (`n` along it) on a rigid bed of `m` elements, pressed down by
+/// p = 0.02 MPa and pulled up at one end by F = p b a / 2. A bar on a rigid bed then leaves it
+/// over a = 40 mm (S. Timoshenko, *Strength of Materials*, part II: no moment where it leaves the
+/// bed). Its end's rise and the contact force.
+fn strip_lifted_at_its_end(n: usize, m: usize, bed_is_main: bool, max_iterations: u32) -> fieldcraft_solver::Result<(f64, f64)> {
+    let [length, width, bed, thickness] = [100.0, 5.0, 5.0, 1.0];
+    let (pressure, free) = (0.02, 40.0);
+    let mut b = Blocks::default();
+    let below = b.block(ElementKind::Hex8, [m, 1, 1], |p| [p[0] * length, p[1] * width, p[2] * bed]);
+    let fixed = b.nodes(|_| true);
+    let strip = b.block(ElementKind::Hex8, [n, 1, 2], |p| [p[0] * length, p[1] * width, bed + p[2] * thickness]);
+    let own: BTreeMap<u32, [f64; 3]> = b.xyz.iter().filter(|(l, _)| !fixed.contains(l)).map(|(l, x)| (*l, *x)).collect();
+    let pick = |f: fn([f64; 3]) -> bool| own.iter().filter(|(_, x)| f(**x)).map(|(l, _)| *l).collect::<Vec<u32>>();
+    b.define(210_000.0, 0.0, NonlinearStatic { nonlinear_geometry: false, max_iterations, ..NonlinearStatic::default() });
+    b.face_set("bed", &below, |x| near(x[2], bed));
+    b.face_set("under", &strip, |x| near(x[2], bed));
+    b.face_set("over", &strip, |x| near(x[2], bed + thickness));
+    if bed_is_main {
+        b.pair("c", "bed", "under")
+    } else {
+        b.pair("c", "under", "bed")
+    }
+    for (name, nodes, [x, y, z]) in [
+        ("fixed", fixed, [Some(0.0); 3]),
+        ("far", pick(|x| near(x[0], 100.0)), [Some(0.0), None, None]),
+        ("flank", pick(|x| near(x[1], 0.0)), [None, Some(0.0), None]),
+    ] {
+        b.model.add_set(name, Set { nodes, ..Set::default() }).unwrap();
+        let held = BoundaryCondition::Displacement { target: Target::Set(name.into()), values: [x, y, z, None, None, None] };
+        b.model.add_boundary_condition(name, held).unwrap();
+        b.model.set_boundary_condition_active("Step", name, true).unwrap();
+    }
+    let tip = pick(|x| near(x[0], 0.0));
+    b.model.add_set("tip", Set { nodes: tip.clone(), ..Set::default() }).unwrap();
+    let lift = [0.0, 0.0, 0.5 * pressure * width * free];
+    for (name, load) in [
+        ("press", Load::Pressure { set: "over".into(), magnitude: pressure }),
+        ("lift", Load::Force { target: Target::Set("tip".into()), vector: lift, distribution: Distribution::Total }),
+    ] {
+        b.model.add_load(name, load).unwrap();
+        b.model.set_load_active("Step", name, true).unwrap();
+    }
+    let r = solve_nonlinear(&b.model, Some("Step"), &Limits::default())?;
+    let rise = tip.iter().map(|l| r.displacement[r.nodes.binary_search(l).unwrap()][2]).sum::<f64>() / tip.len() as f64;
+    Ok((rise, r.contacts[0].force[2].abs()))
+}
+
+/// The edge of the contact moves a few nodes per iteration while the residual rises and falls, at
+/// the same place for every load: with one of the two surfaces as main this stopped at load
+/// factor 0 however many iterations it was given. Without enough of them the message says what
+/// helps.
+#[test]
+fn a_strip_that_lifts_off_its_bed_solves() {
+    let solve = |main| strip_lifted_at_its_end(80, 53, main, 100).unwrap_or_else(|e| panic!("bed main {main}: {e}"));
+    let ((a, force), (b, _)) = (solve(true), solve(false));
+    // The pressure on the whole strip less the force that lifts it.
+    let pressed = 0.02 * 5.0 * (100.0 - 20.0);
+    assert!((force - pressed).abs() < 1e-6 * pressed, "{force} against {pressed}");
+    assert!(a > 0.0 && (a - b).abs() < 5e-3 * a, "{a} against {b}");
+    let e = strip_lifted_at_its_end(80, 53, true, 16).unwrap_err().to_string();
+    assert!(e.contains("raise `max_iterations`"), "{e}");
+}

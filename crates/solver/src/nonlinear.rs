@@ -52,7 +52,11 @@
 //! to `max_increment`), one that needs more than eight shrinks it by a quarter. An increment is
 //! cut back to a quarter of its size when it fails: an element inverts, the residual is not
 //! finite, the residual grows in two successive iterations, the tangent is singular, or it does
-//! not converge in `max_iterations`. The
+//! not converge in `max_iterations`. Growth counts only while the contacts' active sets stay as
+//! they are: a contact settles through states whose residual jumps by the force of the nodes that
+//! open or close (the primal-dual active set method as a semismooth Newton method: M. Hintermüller,
+//! K. Ito, K. Kunisch, SIAM J. Optim. 13:865–888, 2002, which converges without a falling
+//! residual), a few nodes at a time where a slender part lifts off. The
 //! step fails cleanly, naming the load factor and the last reason, when an increment falls below
 //! `min_increment`, when it has taken `max_increments` increments, or when the Newton iterations
 //! of the whole step reach [`crate::Limits::max_newton_iterations`].
@@ -1332,6 +1336,8 @@ impl Run<'_> {
         // before the last (chattering).
         let mut sets = (None, active_sets(&eval));
         let mut flips = 0usize;
+        // Whether the last iteration still changed which nodes are closed.
+        let mut settling = false;
         let max_iterations = usize::try_from(self.settings.max_iterations).unwrap_or(usize::MAX);
         for _ in 0..max_iterations {
             fieldcraft_model::progress::check().map_err(Error::from)?;
@@ -1359,6 +1365,7 @@ impl Run<'_> {
             eval = next;
             if !self.problem.contacts.is_empty() {
                 let set = active_sets(&eval);
+                settling = set != sets.1;
                 if sets.0 == Some(set) && set != sets.1 {
                     flips += 1;
                     if flips >= contact::CHATTER_LIMIT {
@@ -1392,6 +1399,13 @@ impl Run<'_> {
             if (it.force <= tol.force && it.displacement <= tol.displacement && energy_met) || it.force <= ROUND_OFF * tol.force {
                 return Ok(Converged { state: current, evaluation: eval, energy: first_energy });
             }
+            // A node that opens or closes puts its whole force into the residual, however close the
+            // solution is: growth counts only while the active set stays as it is. A smaller
+            // increment would not help: under proportional loading from a touching start every one
+            // meets the same active sets. The chattering test and the iteration limit stop those.
+            if settling {
+                history.clear();
+            }
             history.push(it.force);
             if let [.., a, b, c] = history[..]
                 && c > b
@@ -1400,7 +1414,12 @@ impl Run<'_> {
                 return Err(Failure::Cutback(format!("the residual grows ({a:.2e}, {b:.2e}, {c:.2e} of the force scale)")));
             }
         }
-        Err(Failure::Cutback(format!("no convergence in {} iterations", self.settings.max_iterations)))
+        let advice = if settling {
+            " while contact nodes still open and close: raise `max_iterations`, and turn `line_search` on if that is not enough"
+        } else {
+            ""
+        };
+        Err(Failure::Cutback(format!("no convergence in {} iterations{advice}", self.settings.max_iterations)))
     }
 
     /// The augmented Lagrangian loop of a converged increment (Uzawa: the contacts' multipliers
