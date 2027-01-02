@@ -92,6 +92,8 @@ pub struct SectionField {
     /// Three nodes each, counterclockwise.
     triangles: Vec<[u32; 3]>,
     zones: Vec<Zone>,
+    /// The share of the area in them.
+    left_out: f64,
     /// The outline's convex hull.
     hull: Vec<[f64; 2]>,
     grid: Grid,
@@ -125,15 +127,21 @@ impl SectionField {
             return Err(Error::Invalid("a triangle of the section names a node it does not have".into()));
         }
         let zones = zones(loops)?;
+        let left_out = share_in(&zones, &nodes, &triangles);
         let grid = Grid::new(&nodes, &triangles)?;
         let nodes = without_peaks(nodes, &triangles, &grid, &zones)?;
         let hull = hull(loops.first().map(Vec::as_slice).unwrap_or_default());
-        Ok(SectionField { geometric, nodes, triangles, zones, hull, grid })
+        Ok(SectionField { geometric, nodes, triangles, zones, left_out, hull, grid })
     }
 
     /// The zones the shear stress is left out of.
     pub fn zones(&self) -> &[Zone] {
         &self.zones
+    }
+
+    /// The share of the section's area the zones cover, to about an element.
+    pub fn left_out(&self) -> f64 {
+        self.left_out
     }
 
     /// The stresses in a section of a material with this Poisson's ratio.
@@ -151,7 +159,7 @@ impl SectionField {
             })
             .collect();
         let largest = |k: usize| points.iter().map(|p| libm::hypot(p.shear[0][k], p.shear[1][k])).fold(0.0, f64::max);
-        SectionStress { peaks: [largest(0), largest(1), largest(2)], field: self.clone(), points }
+        SectionStress { peaks: [largest(0), largest(1), largest(2)], field: self.clone(), poisson, points }
     }
 }
 
@@ -170,18 +178,26 @@ pub struct Found {
 }
 
 /// The stresses over a section of one material, under section forces N, V_y, V_z, T, M_y, M_z.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct SectionStress {
     field: Arc<SectionField>,
+    poisson: f64,
     points: Arc<[Point]>,
     /// The largest shear stress of a unit V_y, V_z and T.
     peaks: [f64; 3],
 }
 
+/// Of one material on one field, the rest following from those: most are one field shared, known without comparing its nodes.
+impl PartialEq for SectionStress {
+    fn eq(&self, other: &SectionStress) -> bool {
+        self.poisson == other.poisson && (Arc::ptr_eq(&self.field, &other.field) || self.field == other.field)
+    }
+}
+
 impl SectionStress {
-    /// The zones the shear stress is left out of.
-    pub fn zones(&self) -> &[Zone] {
-        &self.field.zones
+    /// The field it is of.
+    pub fn field(&self) -> &SectionField {
+        &self.field
     }
 
     /// The largest shear stress of a unit V_y, of a unit V_z and of a unit T, outside the zones.
@@ -230,6 +246,11 @@ impl SectionStress {
             }
         }
         best
+    }
+
+    /// The places (y, z) the stress is solved at and the triangles between them, counterclockwise.
+    pub fn mesh(&self) -> (impl Iterator<Item = [f64; 2]> + '_, &[[u32; 3]]) {
+        (self.points.iter().map(|p| p.at), self.field.triangles.as_slice())
     }
 
     /// How large the shear stresses are beside the normal one, as the normal stress they count as in von Mises'
@@ -448,6 +469,20 @@ fn read_at(nodes: &[NodeStress], triangles: &[[u32; 3]], grid: &Grid, zones: &[Z
     }
     let reach = zones.iter().map(|z| z.radius).fold(f64::INFINITY, f64::min);
     (distance(out.at, p) <= ON * reach).then_some(out)
+}
+
+/// The share of the triangles' area whose centres lie in `zones`.
+fn share_in(zones: &[Zone], nodes: &[NodeStress], triangles: &[[u32; 3]]) -> f64 {
+    let (mut inside, mut all) = (0.0, 0.0);
+    for t in triangles {
+        let [a, b, c] = corners_of(nodes, t);
+        let (twice, centre) = (cross(minus(b, a), minus(c, a)), [0, 1].map(|d| (a[d] + b[d] + c[d]) / 3.0));
+        all += twice;
+        if zones.iter().any(|z| distance(z.corner, centre) < z.radius) {
+            inside += twice;
+        }
+    }
+    if all > 0.0 { inside / all } else { 0.0 }
 }
 
 /// The corners of the convex hull of `points`, counterclockwise (A. M. Andrew, *Another efficient algorithm for convex

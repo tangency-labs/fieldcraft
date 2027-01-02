@@ -96,6 +96,7 @@ pub mod pipe;
 pub mod plane;
 pub mod plasticity;
 pub mod pml;
+pub mod profile_stress;
 pub mod quadrature;
 pub mod rotation;
 pub mod section_field;

@@ -542,3 +542,42 @@ fn solid_sections_have_their_closed_form_stresses() {
     let s = stresses(&[vec![[0.0, 0.0], [a, 0.0], [0.5 * a, 0.5 * 3f64.sqrt() * a]]], 1.0);
     assert!(relative(s.field.with_poisson(0.3).unit_peaks()[2], 20.0 / a.powi(3)) < 5e-3);
 }
+
+/// The built-in profiles' formulas (`fieldcraft_fem::beam_stress`) against the same shapes solved: the normal stress is one, the
+/// largest shear of each force is within the formulas' own bounds of 3 % below and 8 % above, and its direction at points away from
+/// the corners is the same, so both read forces and axes alike.
+#[test]
+fn outlines_of_the_built_in_profiles_have_their_formulas_stress() {
+    use fieldcraft_fem::beam_stress::Fibres;
+
+    let [i, tube, _] = walled();
+    let cases = [
+        (BeamProfile::Rectangle { width: 60.0, height: 90.0 }, vec![rect(0.0, 0.0, 60.0, 90.0)], 5.0, [[20.0, 30.0], [-30.0, 10.0]]),
+        (BeamProfile::I { height: 200.0, width: 100.0, web: 6.0, flange: 10.0 }, i, 1.5, [[2.0, 40.0], [30.0, 99.0]]),
+        (BeamProfile::Box { width: 80.0, height: 120.0, thickness: 5.0 }, tube, 1.25, [[-39.0, 30.0], [20.0, 59.0]]),
+    ];
+    for (profile, outline, size, points) in cases {
+        let solved = stresses(&outline, size).field.with_poisson(0.3);
+        let formulas = Fibres::new(&profile, 0.3).unwrap();
+        for force in 1..4 {
+            let mut forces = [0.0; 6];
+            forces[force] = 1.0;
+            let (got, want) = (solved.equivalents(forces)[0].stress, formulas.worst(forces).stress);
+            assert!((0.97..1.08).contains(&(want / got)), "{profile:?}, force {force}: {got} solved, {want}");
+            for at in points {
+                let (got, by) = (solved.shear(forces, at), formulas.shear(forces, at[0], at[1]));
+                let off = libm::hypot(got[0] - by[0], got[1] - by[1]) * 3f64.sqrt();
+                assert!(off < 0.05 * want, "{profile:?}, force {force} at {at:?}: {got:?} solved, {by:?}");
+            }
+        }
+        let bending = [1e3, 0.0, 0.0, 0.0, 2e5, -3e5];
+        for (got, want) in solved.extremes(bending).into_iter().zip(formulas.extremes(bending)) {
+            assert!(relative(got.stress, want.stress) < 1e-9, "{profile:?}: {got:?} {want:?}");
+        }
+        // The share of an I's area in quarter circles of 0.4 of its web, three at each of its four corners.
+        if matches!(profile, BeamProfile::I { .. }) {
+            let share = 4.0 * 0.75 * std::f64::consts::PI * 2.4 * 2.4 / 3080.0;
+            assert!(relative(solved.field().left_out(), share) < 0.35, "{} {share}", solved.field().left_out());
+        }
+    }
+}
