@@ -35,6 +35,8 @@ impl ModelApp {
         let ModelApp {
             // The document itself, replaced by the command.
             session: _,
+            // The other open models.
+            tabs,
             ui,
             // The camera is framed home on the new document ([`ModelApp::frame_new_document`]).
             cam: _,
@@ -181,6 +183,7 @@ impl ModelApp {
             face_words,
             auto_size,
         } = self;
+        tabs.as_left = false;
         *hex_slot = None;
         *hex_detect = Default::default();
         *mid_propose = Default::default();

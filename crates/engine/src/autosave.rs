@@ -66,6 +66,18 @@ impl Autosaver {
         Ok(true)
     }
 
+    /// The model was closed, saved or given up: nothing of it is left to recover.
+    pub fn discard(mut self) {
+        self.slot.clear();
+        self.slot.close();
+    }
+
+    /// The app is closing: the lock is released. What was autosaved last stays in the recovery
+    /// folder for the next launch to offer.
+    pub fn release(self) {
+        self.slot.close();
+    }
+
     /// The app is closing: a last autosave, then the lock is released. Unsaved work stays in the
     /// recovery folder for the next launch to offer.
     pub fn close(mut self, s: &Session) -> Result<()> {

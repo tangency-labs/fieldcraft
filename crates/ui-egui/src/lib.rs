@@ -85,6 +85,7 @@ mod sparameters;
 pub mod start;
 pub mod status_bar;
 pub mod study;
+pub mod tabs;
 pub mod theme;
 pub mod timeline;
 pub mod titlebar;
@@ -643,7 +644,9 @@ struct Shot {
 }
 
 pub struct ModelApp {
+    /// The model shown; the other open ones wait in [`ModelApp::tabs`].
     pub session: Session,
+    pub(crate) tabs: tabs::Tabs,
     pub ui: UiState,
     pub cam: Camera,
     pub status: Option<Status>,
@@ -923,6 +926,7 @@ impl ModelApp {
         session.usage.get_or_insert_with(|| Arc::new(fieldcraft_engine::usage::Recorder::new()));
         ModelApp {
             session,
+            tabs: Default::default(),
             ui: UiState::default(),
             cam: Camera::default(),
             status: None,
@@ -2007,7 +2011,7 @@ impl ModelApp {
             let was_empty = self.display.1.bounds.is_empty();
             self.display = (Some(self.revision), d);
             self.glyphs = self.session.glyphs(&self.display.1, None);
-            if was_empty && !self.display.1.bounds.is_empty() {
+            if !self.display.1.bounds.is_empty() && !std::mem::take(&mut self.tabs.as_left) && was_empty {
                 self.reframe = framing::Reframe::merge(self.reframe, framing::Reframe::Fit);
             }
         }
@@ -3963,6 +3967,7 @@ impl ModelApp {
         self.now = ctx.input(|i| i.time);
         self.passes_undrawn = self.passes_undrawn.saturating_add(1);
         self.apply_appearance(ctx);
+        self.turn_tab();
         self.drain_control(ctx);
         // A `view.spacemouse.set` (the control channel, the command search) is kept and applied.
         self.sync_spacemouse();
@@ -3975,6 +3980,7 @@ impl ModelApp {
         self.frame_new_document();
         self.dropped_files(ctx);
         self.poll_updates(ctx);
+        self.tab_keys(ctx);
         self.shortcuts(ctx);
         self.cam.fov = if self.ui.perspective { PERSPECTIVE_FOV } else { 0.0 };
         if !self.synthetic.is_empty() {
@@ -4208,8 +4214,8 @@ impl ModelApp {
     }
 
     /// Undo (Ctrl/Cmd+Z), redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y), open (Ctrl/Cmd+O), save
-    /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S) and delete the browser's selection (Delete),
-    /// unless a text field has the keyboard (it undoes its own typing).
+    /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S), close the tab (Ctrl/Cmd+W) and delete the browser's
+    /// selection (Delete), unless a text field has the keyboard (it undoes its own typing).
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| m.focused()).is_some_and(|id| !browser::has_keyboard_focus(ctx, id)) {
             return;
@@ -4242,6 +4248,7 @@ impl ModelApp {
         // the page's (Back).
         if !self.start_shown() {
             self.workspace_shortcuts(ctx);
+            self.close_key(ctx);
         }
     }
 
