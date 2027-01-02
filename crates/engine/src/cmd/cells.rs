@@ -536,7 +536,24 @@ fn join(
     let one_body = |a: &str, b: &str| design.source_of(a).is_some_and(|s| design.source_of(b) == Some(s));
     let mut meetings = interfaces::partition_meetings(model, cells, tol);
     meetings.extend(interfaces::contact_meetings(model, shapes, chordal, one_body)?);
-    let rank = |cell: &str| (tet.contains(cell), cell.to_string());
+    // Which of two tied cells follows the other: a tet cell follows a hex cell; between design
+    // bodies the smaller follows the larger (by volume), so a small part between two larger ones
+    // (a bolt through a cover and a base) follows both, and no larger part follows a smaller one
+    // that itself follows a third. The cover following the bolt that follows the base would tie
+    // the cover to the base twice over, nearly the same constraint twice, and the elimination
+    // divides by round-off (#2422). The size is the design body's as opened, so the cells of one
+    // body rank together, in their order by name: one order over every cell, in which no ring of
+    // ties can close (a cell ranked by its own size could follow a bolt that follows a larger cell
+    // of its own body, which follows it by name).
+    let source_volume =
+        |cell: &str| design.source_of(cell).and_then(|s| design.source_body(s)).and_then(|b| b.measure().ok()).map_or(0.0, |m| m.volume);
+    let order = |a: &str, b: &str| {
+        tet.contains(a)
+            .cmp(&tet.contains(b))
+            .then_with(|| source_volume(b).total_cmp(&source_volume(a)))
+            .then_with(|| design.source_of(a).cmp(&design.source_of(b)))
+            .then_with(|| a.cmp(b))
+    };
     let mut out = Vec::new();
     // Per secondary cell: its tied faces and the facing cells' ones, as (body, face).
     let mut tied: BTreeMap<String, (BTreeSet<(String, String)>, BTreeSet<(String, String)>)> = BTreeMap::new();
@@ -562,7 +579,7 @@ fn join(
             }
             interfaces::Joined::Differ => {}
         }
-        let (main, secondary) = if rank(&a.body) <= rank(&b.body) { (a, b) } else { (b, a) };
+        let (main, secondary) = if order(&a.body, &b.body).is_le() { (a, b) } else { (b, a) };
         let held = tied.entry(secondary.body.clone()).or_default();
         held.0.insert((secondary.body.clone(), secondary.face.clone()));
         held.1.insert((main.body.clone(), main.face.clone()));
@@ -1185,5 +1202,61 @@ mod tests {
         let r = press.execute("mesh.cells", &json!({"size": 3, "default": "auto"})).unwrap();
         let overlap = r["interfaces"][0]["overlap"].as_f64().unwrap_or_else(|| panic!("{r}"));
         assert!((overlap - 0.025).abs() < 2e-3, "{overlap}: {r}");
+    }
+
+    /// #2422: a bolt through a cover plate and a base plate, shank touching both holes and head on
+    /// the cover. By name the cover ("I2c") followed the bolt ("I2"), which follows the base, and
+    /// the solve was singular at the hole's rim; the smaller body now follows: the bolt follows
+    /// both plates, the cover the base, and it solves, the reactions carrying the weight.
+    #[test]
+    fn a_bolt_through_two_plates_follows_both_and_solves() {
+        let cyl = |base: [f64; 3], r: f64, h: f64, op: &str, target: &str| {
+            if op == "new" {
+                json!({"command": "solid.cylinder", "params": {"base": base, "axis": "Z", "radius": r, "height": h, "body_name": target, "operation": "new"}})
+            } else {
+                json!({"command": "solid.cylinder", "params": {"base": base, "axis": "Z", "radius": r, "height": h, "operation": op, "targets": [target]}})
+            }
+        };
+        let (x, y) = (47.75, 76.875);
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"body_name": "Base", "corner": [0, 0, 0], "length": 191, "width": 102.5, "height": 9.5}},
+            {"command": "solid.box", "params": {"body_name": "I2c", "corner": [27.25, 56.375, 9.5], "length": 41, "width": 41, "height": 9.5}},
+            cyl([x, y, 8.5], 6.0, 11.5, "cut", "I2c"),
+            cyl([x, y, -1.0], 6.0, 11.5, "cut", "Base"),
+            cyl([x, y, 0.0], 6.0, 19.0, "new", "I2"),
+            cyl([x, y, 19.0], 10.8, 6.5, "join", "I2"),
+        ]));
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let r = s.execute("mesh.cells", &json!({"default": "auto", "size": 7.74, "order": 1})).unwrap();
+        let tied: Vec<(String, String)> = r["interfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["joined"] == "tied")
+            .map(|i| (i["secondary"].as_str().unwrap().to_string(), i["main"].as_str().unwrap().to_string()))
+            .collect();
+        assert!(tied.iter().all(|(sec, main)| !(sec == "I2c" && main == "I2")), "the cover does not follow the bolt: {tied:?}");
+        let under: Vec<serde_json::Value> = {
+            let b = s.design.as_ref().unwrap().body("Base").unwrap();
+            let surfaces = b.face_surfaces().unwrap();
+            b.faces()
+                .iter()
+                .zip(surfaces)
+                .filter(|(_, x)| matches!(x, Some(fieldcraft_geometry::FaceSurface::Plane { normal, point }) if normal[2] < -0.9 && point[2].abs() < 1e-9))
+                .map(|(f, _)| json!({"body": "Base", "face": f.name}))
+                .collect()
+        };
+        for (cmd, p) in [
+            ("model.material.create", json!({"name": "S", "density": 7.85e-9, "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Base"}, {"body": "I2c"}, {"body": "I2"}]})),
+            ("model.section.create", json!({"name": "sec", "set": "all", "material": "S", "kind": {"type": "solid"}})),
+            ("model.set.create", json!({"name": "under", "geometry": under})),
+            ("model.boundary_condition.create", json!({"name": "h", "type": "fixed", "target": {"set": "under"}})),
+            ("model.load.create", json!({"name": "g", "type": "gravity", "acceleration": [0, 0, -9810]})),
+            ("model.step.create", json!({"name": "s", "procedure": {"type": "static"}, "boundary_conditions": ["h"], "loads": ["g"]})),
+        ] {
+            s.execute(cmd, &p).unwrap();
+        }
+        s.execute("solve.static", &json!({"step": "s"})).unwrap();
     }
 }
