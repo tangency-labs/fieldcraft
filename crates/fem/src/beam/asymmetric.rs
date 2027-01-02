@@ -87,45 +87,103 @@ fn add(k: &mut Matrix, rows: &[Row; 2], c: Pair, w: f64) {
     }
 }
 
+/// The interdependent shape functions of an element of length `l`: (v_S, w_S) and the slopes φ at the fraction x of it, as rows over
+/// the unknowns at the shear centre.
+struct Shapes {
+    /// E I.
+    bending: Pair,
+    /// F; `None` without shear strain.
+    sheared: Option<Pair>,
+    phi: Pair,
+    /// (1 + Φ)⁻¹.
+    mu: Pair,
+    l: f64,
+}
+
+impl Shapes {
+    fn new(section: &BeamSection, a: &Asymmetry, l: f64) -> Shapes {
+        let (p, e) = (section.properties, section.young);
+        let bending = [[p.iz, a.iyz], [a.iyz, p.iy]].map(|r| r.map(|v| e * v));
+        let sheared = match section.theory {
+            BeamTheory::Timoshenko => Some(flexibility(section, a)),
+            BeamTheory::EulerBernoulli => None,
+        };
+        let phi = sheared.map_or([[0.0; 2]; 2], |f| times(f, bending).map(|r| r.map(|v| 12.0 * v / (l * l))));
+        let mu = inverse([[1.0 + phi[0][0], phi[0][1]], [phi[1][0], 1.0 + phi[1][1]]]);
+        Shapes { bending, sheared, phi, mu, l }
+    }
+
+    /// c (1 + Φ)⁻¹ (a + b Φ)
+    fn block(&self, c: f64, a: f64, b: f64) -> Pair {
+        let phi = &self.phi;
+        times(self.mu, [[a + b * phi[0][0], b * phi[0][1]], [b * phi[1][0], a + b * phi[1][1]]]).map(|r| r.map(|v| c * v))
+    }
+
+    fn deflection(&self, x: f64) -> [Row; 2] {
+        let (x2, x3) = (x * x, x * x * x);
+        rows([
+            self.block(1.0, 2.0 * x3 - 3.0 * x2 + 1.0, 1.0 - x),
+            self.block(self.l, x3 - 2.0 * x2 + x, 0.5 * (x - x2)),
+            self.block(1.0, 3.0 * x2 - 2.0 * x3, x),
+            self.block(self.l, x3 - x2, 0.5 * (x2 - x)),
+        ])
+    }
+
+    fn slope(&self, x: f64) -> [Row; 2] {
+        let x2 = x * x;
+        rows([
+            self.block(6.0 / self.l, x2 - x, 0.0),
+            self.block(1.0, 3.0 * x2 - 4.0 * x + 1.0, 1.0 - x),
+            self.block(6.0 / self.l, x - x2, 0.0),
+            self.block(1.0, 3.0 * x2 - 2.0 * x, x),
+        ])
+    }
+}
+
+/// (v, w) of the centroid and the rotations θ at the fraction `t` of the length, for the local displacements `u` and a uniform force
+/// `q` per length along (v, w) at the centroid: [`super::Beam::deflection`] with everything coupled. With x = tL and x′ = L − x
+/// the clamped element adds d_S = (E I)⁻¹ q x² x′²/24 + F q x x′/2 and φ = (E I)⁻¹ q x x′ (x′ − x)/12, and the torque
+/// m = s_z q_y − s_y q_z of q about the shear centre the twist m x x′/(2 G J): both solve E I φ″ + F⁻¹ (d_S′ − φ) = 0,
+/// (F⁻¹ (d_S′ − φ))′ = −q and G J θ_x″ = −m, and are zero at the nodes.
+pub(super) fn deflection(section: &BeamSection, a: &Asymmetry, l: f64, u: &Row, q: [f64; 2], t: f64) -> ([f64; 2], [f64; 3]) {
+    let shapes = Shapes::new(section, a, l);
+    let [sy, sz] = a.shear_centre;
+    let (x, rest) = (t * l, (1.0 - t) * l);
+    let about: Row = std::array::from_fn(|i| match i % 6 {
+        1 => u[i] - sz * u[i + 2],
+        2 => u[i] + sy * u[i + 1],
+        _ => u[i],
+    });
+    let at = |rows: [Row; 2]| rows.map(|r| r.iter().zip(&about).map(|(n, u)| n * u).sum::<f64>());
+    let on = |m: Pair| m.map(|r| r[0] * q[0] + r[1] * q[1]);
+    let (bent, strain) = (on(inverse(shapes.bending)), shapes.sheared.map_or([0.0; 2], on));
+    let (d, slope) = (at(shapes.deflection(t)), at(shapes.slope(t)));
+    let d: [f64; 2] = std::array::from_fn(|i| d[i] + bent[i] * x * x * rest * rest / 24.0 + strain[i] * x * rest / 2.0);
+    let slope: [f64; 2] = std::array::from_fn(|i| slope[i] + bent[i] * x * rest * (rest - x) / 12.0);
+    let torque = sz * q[0] - sy * q[1];
+    let twist = (1.0 - t) * u[3] + t * u[9] + torque * x * rest / (2.0 * section.shear_modulus * section.properties.torsion);
+    ([d[0] + twist * sz, d[1] - twist * sy], [twist, -slope[1], slope[0]])
+}
+
 /// Local stiffness and consistent mass, 12 × 12, for the displacements of the centroid and the rotations at the ends.
 pub(super) fn matrices(section: &BeamSection, a: &Asymmetry, l: f64, density: f64) -> (Matrix, Matrix) {
     let (p, e, g) = (section.properties, section.young, section.shear_modulus);
     let inertia = [[p.iz, a.iyz], [a.iyz, p.iy]];
-    let bending = inertia.map(|r| r.map(|v| e * v));
-    let sheared = match section.theory {
-        BeamTheory::Timoshenko => Some(flexibility(section, a)),
-        BeamTheory::EulerBernoulli => None,
-    };
-    let phi = sheared.map_or([[0.0; 2]; 2], |f| times(f, bending).map(|r| r.map(|v| 12.0 * v / (l * l))));
-    let mu = inverse([[1.0 + phi[0][0], phi[0][1]], [phi[1][0], 1.0 + phi[1][1]]]);
-    // c (1 + Φ)⁻¹ (a + b Φ)
-    let shape =
-        |c: f64, a: f64, b: f64| times(mu, [[a + b * phi[0][0], b * phi[0][1]], [b * phi[1][0], a + b * phi[1][1]]]).map(|r| r.map(|v| c * v));
+    let shapes = Shapes::new(section, a, l);
+    let shape = |c: f64, a: f64, b: f64| shapes.block(c, a, b);
     let (mut k, mut m) = (Matrix::zeros(12), Matrix::zeros(12));
     let [sy, sz] = a.shear_centre;
     for &(x, w) in gauss_legendre(4) {
         let (x, w) = (0.5 * (x + 1.0), 0.5 * w * l);
-        let (x2, x3) = (x * x, x * x * x);
-        let deflection = rows([
-            shape(1.0, 2.0 * x3 - 3.0 * x2 + 1.0, 1.0 - x),
-            shape(l, x3 - 2.0 * x2 + x, 0.5 * (x - x2)),
-            shape(1.0, 3.0 * x2 - 2.0 * x3, x),
-            shape(l, x3 - x2, 0.5 * (x2 - x)),
-        ]);
-        let slope = rows([
-            shape(6.0 / l, x2 - x, 0.0),
-            shape(1.0, 3.0 * x2 - 4.0 * x + 1.0, 1.0 - x),
-            shape(6.0 / l, x - x2, 0.0),
-            shape(1.0, 3.0 * x2 - 2.0 * x, x),
-        ]);
+        let (x2, deflection, slope) = (x * x, shapes.deflection(x), shapes.slope(x));
         let curvature = rows([
             shape(6.0 / (l * l), 2.0 * x - 1.0, 0.0),
             shape(1.0 / l, 6.0 * x - 4.0, -1.0),
             shape(6.0 / (l * l), 1.0 - 2.0 * x, 0.0),
             shape(1.0 / l, 6.0 * x - 2.0, 1.0),
         ]);
-        add(&mut k, &curvature, bending, w);
-        if let Some(f) = sheared {
+        add(&mut k, &curvature, shapes.bending, w);
+        if let Some(f) = shapes.sheared {
             let gradient = rows([
                 shape(1.0 / l, 6.0 * (x2 - x), -1.0),
                 shape(1.0, 3.0 * x2 - 4.0 * x + 1.0, 0.5 - x),
@@ -335,6 +393,37 @@ mod tests {
         let along = load * l.powi(3) / (6.0 * YOUNG) * (1.0 / (g.iy + g.iyz) + 1.0 / (g.iy - g.iyz));
         assert!(g.iyz < 0.0 && close(u[2], along, 1e-10), "{} {along}", u[2]);
         assert!(close(u[1] / u[2], -g.iyz / g.iz, 1e-10) && u[3].abs() < 1e-12, "{u:?}");
+    }
+
+    /// Under a uniform load and any motion of its ends, the drawn axis goes through the node that splitting the element puts at its
+    /// middle, whose place follows from equilibrium alone.
+    #[test]
+    fn the_drawn_axis_is_the_split_elements() {
+        let l = 500.0;
+        let ends = [0.3, -0.2, 0.5, 0.004, -0.003, 0.002, -0.1, 0.4, 0.1, -0.002, 0.005, 0.001];
+        let q = [3.0, -2.0, 5.0];
+        for theory in [BeamTheory::Timoshenko, BeamTheory::EulerBernoulli] {
+            let of = |from: f64, to: f64| Beam::new(&[[from, 0.0, 0.0], [to, 0.0, 0.0]], [0.0, 1.0, 0.0], section(skew(), theory)).unwrap();
+            let halves = [of(0.0, 0.5 * l).stiffness(), of(0.5 * l, l).stiffness()];
+            let mut k = Matrix::zeros(6);
+            // Half the load is the middle node's, and the two halves' end moments cancel there.
+            let mut middle: Vec<f64> = (0..6).map(|i| q.get(i).map_or(0.0, |q| 0.5 * l * q)).collect();
+            for (i, load) in middle.iter_mut().enumerate() {
+                for j in 0..6 {
+                    k.add(i, j, halves[0].get(6 + i, 6 + j) + halves[1].get(i, j));
+                    *load -= halves[0].get(6 + i, j) * ends[j] + halves[1].get(i, 6 + j) * ends[6 + j];
+                }
+            }
+            crate::dense::Cholesky::new(&k).unwrap().solve(&mut middle);
+            let drawn = of(0.0, l).deflection(&ends, q, 0.5).concat();
+            for (i, (got, want)) in drawn.iter().zip(&middle).enumerate() {
+                assert!((got - want).abs() < if i < 3 { 1e-9 } else { 1e-11 }, "{theory:?} {i}: {got} {want}");
+            }
+            for (t, node) in [(0.0, &ends[..6]), (1.0, &ends[6..])] {
+                let drawn = of(0.0, l).deflection(&ends, q, t).concat();
+                assert!(drawn.iter().zip(node).all(|(got, want)| (got - want).abs() < 1e-12), "{drawn:?}");
+            }
+        }
     }
 
     /// The section forces of a channel: the torque is about its shear centre, all along the beam.

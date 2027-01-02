@@ -471,7 +471,8 @@ impl Beam {
     /// across the axis, u = q x x'/(2 EA) along it (S. P. Timoshenko, *Strength of Materials,
     /// Part I*, 3rd ed., Van Nostrand 1955, ch. V and VI; the shear term is the area of the shear
     /// diagram over G A_s). The sum is Timoshenko's (or Euler–Bernoulli's) solution itself, on any
-    /// number of elements.
+    /// number of elements. In an asymmetric section both planes and the twist are coupled
+    /// (`asymmetric::deflection`).
     pub fn deflection(&self, u: &[f64; 12], q: [f64; 3], t: f64) -> [Vec3; 2] {
         let (p, e, g, l) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
         let u = rotate_to_local(u, &self.axes);
@@ -479,6 +480,10 @@ impl Beam {
         let (x, rest) = (t * l, (1.0 - t) * l);
         let along = |i: usize| (1.0 - t) * at(i) + t * at(6 + i);
         let (mut shift, mut turn) = ([along(0) + q[0] * x * rest / (2.0 * e * p.area), 0.0, 0.0], [along(3), 0.0, 0.0]);
+        if let Some(a) = &p.asymmetry {
+            let (across, turn) = asymmetric::deflection(&self.section, a, l, &std::array::from_fn(at), [q[1], q[2]], t);
+            return [to_global(&self.axes, [shift[0], across[0], across[1]]), to_global(&self.axes, turn)];
+        }
         // As in [`Beam::local`]: v with θ_z = dv/dx, w with θ_y = −dw/dx.
         for (dofs, sign, c, i, area) in [([1, 5, 7, 11], 1.0, 1, p.iz, p.shear_y), ([2, 4, 8, 10], -1.0, 2, p.iy, p.shear_z)] {
             let ei = e * i;
