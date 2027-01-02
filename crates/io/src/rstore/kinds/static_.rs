@@ -13,7 +13,7 @@ use fieldcraft_fem::pipe::PipeStress;
 use fieldcraft_fem::shell::ShellStress;
 use fieldcraft_solver::analysis::{BeamResult, ElementStress, PointResult, ShellResult, StaticResult, Stats};
 use fieldcraft_solver::contact::ContactResult;
-use fieldcraft_solver::nonlinear::{CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
+use fieldcraft_solver::nonlinear::{CreepHistory, CriticalKind, CriticalPoint, EndState, Frame, History, Increment, Iteration, PointFrame};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -452,11 +452,57 @@ fn write_history<S: WriteStore + ?Sized>(
     write_critical_points(store, w, &h.critical_points)?;
     let frames = write_frames(store, w, &h.frames, shape.nodes, status, enc)?;
     write_end_state(store, w, &h.end_state)?;
+    if let Some(c) = &h.creep {
+        write_creep(store, w, c, enc)?;
+    }
     let follower: Vec<(String, f64)> = h.end_state.follower_mags.iter().map(|(name, v)| (name.clone(), *v)).collect();
     write_named(store, w, FOLLOWER_LOADS, "magnitude", &follower)?;
     let head = HistoryHead { iterations: h.iterations, end_state_temperatures: h.end_state.temperatures.is_some() };
     let sets = if frames == 0 { Vec::new() } else { vec![("frames".to_string(), frames)] };
     Ok((head, sets))
+}
+
+/// The times and creep strains: a row per frame in the table `creep`, the final state on the nodes and the elements,
+/// and the error estimate alone in a table of one row, which says that the history has them.
+fn write_creep<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, c: &CreepHistory, enc: Encoding) -> Result<()> {
+    w.column_f64(store, "creep_summary", "error", 1, &[c.error])?;
+    w.column_f64(store, "creep", "time", 1, &c.times)?;
+    let at = ragged_offsets(c.strain.iter().map(Vec::len))?;
+    let values: Vec<f64> = c.strain.iter().flatten().copied().collect();
+    w.ragged_f64(store, "tables/creep/strain", 1, &at, &values)?;
+    if !c.end_strain.is_empty() {
+        w.field_f64(store, "creep_strain", "nodes", 1, Some("dimensionless"), &c.end_strain, enc)?;
+        let at = ragged_offsets(c.end_points.iter().map(Vec::len))?;
+        let values: Vec<f64> = c.end_points.iter().flatten().copied().collect();
+        w.ragged_f64(store, "tables/elements/creep_strain", 1, &at, &values)?;
+    }
+    Ok(())
+}
+
+fn read_creep<S: ReadStore + ?Sized>(r: &StepReader<'_, S>, frames: usize, shape: Shape) -> Result<Option<Box<CreepHistory>>> {
+    let error = match r.column_f64("creep_summary", "error", 1)?.as_slice() {
+        [] => return Ok(None),
+        [error] => *error,
+        more => return Err(Error::Invalid(format!("the creep error has {} values for 1", more.len()))),
+    };
+    let times = r.column_f64("creep", "time", 1)?;
+    let strain = scalars(ragged::<_, 1>(r, "tables/creep/strain", frames)?);
+    let end_strain = r.field_f64("creep_strain", "nodes", 1)?;
+    let end_points = if end_strain.is_empty() { Vec::new() } else { scalars(ragged::<_, 1>(r, "tables/elements/creep_strain", shape.elements)?) };
+    let creep = CreepHistory { times, strain, end_strain, end_points, error };
+    check_creep(&creep, frames, shape.nodes, shape.elements)?;
+    Ok(Some(Box::new(creep)))
+}
+
+/// The lengths of a creep history against the history's `frames` and the result's nodes and elements.
+fn check_creep(c: &CreepHistory, frames: usize, nodes: usize, elements: usize) -> Result<()> {
+    check_count("the frame times", c.times.len(), frames, false)?;
+    check_count("the frames' creep strains", c.strain.len(), frames, false)?;
+    for strain in &c.strain {
+        check_count("a frame's creep strain", strain.len(), nodes, true)?;
+    }
+    check_count("the creep strain", c.end_strain.len(), nodes, true)?;
+    check_count("the creep strain at the points", c.end_points.len(), if c.end_strain.is_empty() { 0 } else { elements }, false)
 }
 
 fn write_increments<S: WriteStore + ?Sized>(store: &mut S, w: &mut StepWriter, incs: &[Increment]) -> Result<()> {
@@ -830,7 +876,8 @@ fn read_history<S: ReadStore + ?Sized>(
     let frame_contacts = contacts::read(r, "frame_contacts", names)?;
     let frames = read_frames(r, shape.nodes, points, frame_contacts)?;
     let end_state = read_end_state(r, end_state_temperatures, follower_mags, shape, contact_list)?;
-    Ok(History { increments, frames, iterations, critical_points, end_state })
+    let creep = read_creep(r, frames.len(), shape)?;
+    Ok(History { increments, frames, iterations, critical_points, end_state, creep })
 }
 
 fn read_end_state<S: ReadStore + ?Sized>(
@@ -960,6 +1007,9 @@ pub fn check(s: &StaticResult) -> Result<()> {
             if !f.reaction.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) || f.reaction.iter().any(|(i, _)| *i >= n) {
                 return Err(Error::Invalid("a frame's reactions are not at ascending nodes of the result".into()));
             }
+        }
+        if let Some(c) = &h.creep {
+            check_creep(c, h.frames.len(), n, s.elements.len())?;
         }
         let es = &h.end_state;
         let dofs = s.stats.dofs;

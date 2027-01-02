@@ -111,7 +111,7 @@ fn singular() -> Error {
 
 /// The deviatoric trial stress 2G dev ε of a strain 6-vector (engineering shears), as tensor
 /// components.
-fn trial_deviator(j2: &J2, e: &[f64; 6]) -> [f64; 6] {
+pub(crate) fn trial_deviator(j2: &J2, e: &[f64; 6]) -> [f64; 6] {
     let mean = (e[0] + e[1] + e[2]) / 3.0;
     let g2 = 2.0 * j2.shear;
     [g2 * (e[0] - mean), g2 * (e[1] - mean), g2 * (e[2] - mean), j2.shear * e[3], j2.shear * e[4], j2.shear * e[5]]

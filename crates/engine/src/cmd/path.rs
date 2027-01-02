@@ -71,10 +71,10 @@ pub(super) fn pick(model: &fieldcraft_model::Model, result: &StepResult, field: 
                 // A frame keeps its own stress, plastic strain and contact state when the step saved them
                 // (field_values refuses a frame that did not); temperatures are kept for the final
                 // state only, and a repeated load factor does not identify it.
-                if !(displacement || field.is_stress() || field.is_contact() || field == Field::PlasticStrain) {
+                if !(displacement || field.is_stress() || field.is_contact() || matches!(field, Field::PlasticStrain | Field::CreepStrain)) {
                     return Err(EngineError::invalid(
                         "field",
-                        "nonlinear frames keep displacements, stresses, plastic strains and contact fields; temperature requires the final state (frame null)",
+                        "nonlinear frames keep displacements, stresses, plastic strains, creep strains and contact fields; temperature requires the final state (frame null)",
                     ));
                 }
             }

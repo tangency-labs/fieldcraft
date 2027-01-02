@@ -15,6 +15,7 @@ use fieldcraft_fem::axishell::AxiShell;
 use fieldcraft_fem::beam::{Beam, BeamSection};
 use fieldcraft_fem::beam3::Beam3;
 use fieldcraft_fem::constitutive::MaterialModel;
+use fieldcraft_fem::creep::Creep;
 use fieldcraft_fem::dense::Matrix;
 use fieldcraft_fem::element::{Formulation, Solid, ThermalStrain};
 use fieldcraft_fem::finite::{Kinematics, Temperature};
@@ -63,6 +64,8 @@ pub struct Elem {
     /// The element's material's plasticity (nonlinear steps), shared by the elements of a
     /// section.
     pub plastic: Option<Arc<J2>>,
+    /// The element's material's creep (nonlinear steps), shared the same way.
+    pub creep: Option<Arc<Creep>>,
 }
 
 /// An element's kernel: a solid, a 2D element, or an axisymmetric element with twist.
@@ -391,6 +394,7 @@ struct SolidEntry {
     expansion: Option<([f64; 3], f64)>,
     hyperelastic: Option<Hyperelastic>,
     plastic: Option<Arc<J2>>,
+    creep: Option<Arc<Creep>>,
 }
 
 /// What a shell or beam element is made of.
@@ -788,6 +792,12 @@ impl Mesh {
                 )),
                 None => None,
             };
+            let creep = match &material.creep {
+                Some(law) => {
+                    Some(Arc::new(Creep::from_model(elastic, law).map_err(|e| Error::Invalid(format!("material `{}`: {e}", section.material)))?))
+                }
+                None => None,
+            };
             for &label in &set.elements {
                 let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                 let (formulation, dofs) = match theory {
@@ -811,6 +821,7 @@ impl Mesh {
                     expansion,
                     hyperelastic: material.hyperelastic,
                     plastic: plastic.clone(),
+                    creep: creep.clone(),
                 });
             }
         }
@@ -906,6 +917,7 @@ impl Mesh {
                 expansion: e.expansion,
                 hyperelastic: e.hyperelastic,
                 plastic: e.plastic,
+                creep: e.creep,
             });
         }
         for (label, kind, nodes, young, area, density, expansion) in trusses {
@@ -1550,5 +1562,6 @@ pub fn inelastic_warnings(model: &Model) -> Vec<String> {
                 "material `{name}`: the linear solver uses its elastic constants only (its plasticity acts in nonlinear static steps and explicit dynamics, its damage and erosion in explicit dynamics)"
             )
         })
+        .chain(model.creep_left_out())
         .collect()
 }
