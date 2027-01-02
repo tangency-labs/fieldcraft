@@ -4214,8 +4214,8 @@ impl ModelApp {
     }
 
     /// Undo (Ctrl/Cmd+Z), redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y), open (Ctrl/Cmd+O), save
-    /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S) and delete the browser's selection (Delete),
-    /// unless a text field has the keyboard (it undoes its own typing).
+    /// (Ctrl/Cmd+S), save as (Ctrl/Cmd+Shift+S), close the tab (Ctrl/Cmd+W) and delete the browser's
+    /// selection (Delete), unless a text field has the keyboard (it undoes its own typing).
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.memory(|m| m.focused()).is_some_and(|id| !browser::has_keyboard_focus(ctx, id)) {
             return;
@@ -4248,6 +4248,7 @@ impl ModelApp {
         // the page's (Back).
         if !self.start_shown() {
             self.workspace_shortcuts(ctx);
+            self.close_key(ctx);
         }
     }
 

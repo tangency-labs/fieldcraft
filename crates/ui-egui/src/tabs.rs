@@ -337,6 +337,15 @@ impl ModelApp {
         Ok(())
     }
 
+    /// Ctrl/Cmd+W closes the shown model's tab as its × does, asking first about unsaved changes; not behind a question,
+    /// which is about this model already.
+    pub(crate) fn close_key(&mut self, ctx: &egui::Context) {
+        if self.prompt.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)) {
+            // A refusal (a job runs, a file is being chosen) is told in the status line.
+            let _ = self.close_tab(self.tabs.at);
+        }
+    }
+
     /// Close the shown model's tab, whatever it holds: the one after it is shown, else the one before.
     pub(crate) fn close_shown(&mut self) {
         let n = self.tabs.parked.len();
@@ -680,6 +689,27 @@ mod tests {
         assert!(app.dialog.as_ref().is_some_and(|d| d.text.contains("half typed")));
     }
 
+    /// Draw a frame of the window with these events.
+    fn draw(app: &mut ModelApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    }
+
+    /// Press a key in the window, and draw the frame after.
+    fn press_key(app: &mut ModelApp, ctx: &egui::Context, key: egui::Key, modifiers: egui::Modifiers) {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        draw(app, ctx, vec![event(true), event(false)]);
+        draw(app, ctx, vec![]);
+    }
+
     /// Ctrl+Tab and Ctrl+Shift+Tab go round the tabs, also from a text field, which gives up the keyboard first; not
     /// behind a question.
     #[test]
@@ -692,25 +722,11 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let (ctrl, shift) = (egui::Modifiers::CTRL, egui::Modifiers::SHIFT);
-        let draw = |app: &mut ModelApp, events: Vec<egui::Event>| {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(raw, |ui| {
-                app.logic(&ui.ctx().clone());
-                app.ui(ui);
-            });
-            out.textures_delta.clear();
-        };
         let press = |app: &mut ModelApp, modifiers| {
-            let key = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers };
-            draw(app, vec![key(true), key(false)]);
-            draw(app, vec![]);
+            press_key(app, &ctx, egui::Key::Tab, modifiers);
             (app.tab_rows().1, shown(app).concat())
         };
-        draw(&mut app, vec![]);
+        draw(&mut app, &ctx, vec![]);
         assert_eq!(press(&mut app, ctrl), (0, "A".into()), "after the last tab, the first");
         assert_eq!(press(&mut app, ctrl), (1, "B".into()));
         assert_eq!(press(&mut app, ctrl | shift), (0, "A".into()));
@@ -726,6 +742,43 @@ mod tests {
         assert_eq!(press(&mut app, ctrl).0, 0, "the model asked about stays shown");
         app.prompt = None;
         assert_eq!(press(&mut app, ctrl).0, 1, "the key behind the question is not kept");
+    }
+
+    /// Ctrl+W closes the shown tab: at once when nothing is unsaved, else after asking. A text field keeps the key.
+    #[test]
+    fn ctrl_w_closes_the_tab_and_asks_about_unsaved_work() {
+        let mut app = ModelApp::new(Session::default());
+        named(&mut app, "A");
+        app.new_tab().unwrap();
+        named(&mut app, "B");
+        app.new_tab().unwrap();
+        let ctx = egui::Context::default();
+        let press = |app: &mut ModelApp| press_key(app, &ctx, egui::Key::W, egui::Modifiers::COMMAND);
+        draw(&mut app, &ctx, vec![]);
+        ctx.memory_mut(|m| m.request_focus(egui::Id::unique("a text field")));
+        press(&mut app);
+        assert_eq!(names(&app), 3, "a text field deletes a word with it");
+        ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("a text field")));
+        press(&mut app);
+        assert_eq!((names(&app), shown(&app), app.prompt.clone()), (2, vec!["B".to_string()], None), "an empty model goes at once");
+        let asks = Some(Prompt::Unsaved(Replace::CloseTab));
+        for answer in [Answer::Cancel, Answer::Discard] {
+            press(&mut app);
+            assert_eq!((names(&app), shown(&app), app.prompt.clone()), (2, vec!["B".to_string()], asks.clone()));
+            press(&mut app);
+            assert_eq!((names(&app), app.prompt.clone()), (2, asks.clone()), "the question waits for its answer");
+            app.answer_unsaved(answer);
+            // The question's buttons give the keyboard up.
+            for _ in 0..2 {
+                draw(&mut app, &ctx, vec![]);
+            }
+        }
+        assert_eq!((names(&app), shown(&app), app.prompt.clone()), (1, vec!["A".to_string()], None));
+        // The last tab: asked about too, then an empty model takes its place.
+        press(&mut app);
+        assert_eq!((shown(&app), app.prompt.clone()), (vec!["A".to_string()], Some(Prompt::Unsaved(Replace::New))));
+        app.answer_unsaved(Answer::Discard);
+        assert_eq!((names(&app), shown(&app).len(), app.prompt.clone()), (1, 0, None));
     }
 
     /// The control channel opens, shows and closes tabs without a question; wrong parameters change nothing.
