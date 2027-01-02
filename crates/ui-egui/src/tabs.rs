@@ -26,6 +26,8 @@ pub(crate) struct Tabs {
     /// The models given up in the question before restarting to update, by their tabs' numbers: they stay open until the
     /// window closes, as another answer may call the restart off.
     given_up: Vec<u64>,
+    /// A Ctrl+Tab to follow at the next frame's start: whether to the next tab, else to the previous one.
+    turn: Option<bool>,
     /// The shown one's place among them.
     at: usize,
     /// The shown one's number ([`ModelApp::documents`]).
@@ -265,6 +267,45 @@ impl ModelApp {
         self.tabs.parked.insert(place.min(self.tabs.parked.len()), before);
         self.tabs.at = i;
         Ok(())
+    }
+
+    /// Ctrl+Tab shows the next tab and Ctrl+Shift+Tab the previous one, going round at the ends, also while a text field
+    /// has the keyboard. It is Control on a Mac too, where Cmd+Tab switches applications.
+    ///
+    /// The tab changes when the next frame starts ([`Self::turn_tab`]): a field gives the keyboard up in this one, so
+    /// what was typed goes to its own model.
+    pub(crate) fn tab_keys(&mut self, ctx: &egui::Context) {
+        // Settings and a question are modal: the model they are over stays.
+        if self.tabs.parked.is_empty() || self.settings.open || self.prompt.is_some() {
+            return;
+        }
+        let ctrl = egui::Modifiers::CTRL;
+        let (previous, next) = ctx.input_mut(|i| {
+            // Shift first: the plain shortcut matches it too.
+            let previous = i.consume_key(ctrl | egui::Modifiers::SHIFT, egui::Key::Tab);
+            (previous, i.consume_key(ctrl, egui::Key::Tab))
+        });
+        if !previous && !next {
+            return;
+        }
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        self.tabs.turn = Some(next);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+
+    /// Show the tab the last frame's Ctrl+Tab asked for ([`Self::tab_keys`]).
+    pub(crate) fn turn_tab(&mut self) {
+        let Some(next) = self.tabs.turn.take() else { return };
+        // What was typed may have brought up a question about this model.
+        if self.prompt.is_some() {
+            return;
+        }
+        let (at, n) = (self.tabs.at, self.tabs.parked.len() + 1);
+        self.close_start();
+        // A refusal (a job runs, a file is being chosen) is told in the status line.
+        let _ = self.show_tab(if next { (at + 1) % n } else { (at + n - 1) % n });
     }
 
     /// Close tab `i`, asking first about unsaved changes (and showing the model they are of). The last tab's place is
@@ -637,6 +678,54 @@ mod tests {
         assert!(app.dialog.is_none());
         app.show_tab(0).unwrap();
         assert!(app.dialog.as_ref().is_some_and(|d| d.text.contains("half typed")));
+    }
+
+    /// Ctrl+Tab and Ctrl+Shift+Tab go round the tabs, also from a text field, which gives up the keyboard first; not
+    /// behind a question.
+    #[test]
+    fn ctrl_tab_goes_round_the_tabs() {
+        let mut app = ModelApp::new(Session::default());
+        named(&mut app, "A");
+        for name in ["B", "C"] {
+            app.new_tab().unwrap();
+            named(&mut app, name);
+        }
+        let ctx = egui::Context::default();
+        let (ctrl, shift) = (egui::Modifiers::CTRL, egui::Modifiers::SHIFT);
+        let draw = |app: &mut ModelApp, events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+        };
+        let press = |app: &mut ModelApp, modifiers| {
+            let key = |pressed| egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed, repeat: false, modifiers };
+            draw(app, vec![key(true), key(false)]);
+            draw(app, vec![]);
+            (app.tab_rows().1, shown(app).concat())
+        };
+        draw(&mut app, vec![]);
+        assert_eq!(press(&mut app, ctrl), (0, "A".into()), "after the last tab, the first");
+        assert_eq!(press(&mut app, ctrl), (1, "B".into()));
+        assert_eq!(press(&mut app, ctrl | shift), (0, "A".into()));
+        assert_eq!(press(&mut app, ctrl | shift), (2, "C".into()), "before the first tab, the last");
+        for other in [egui::Modifiers::NONE, shift] {
+            assert_eq!(press(&mut app, other).0, 2, "Tab alone moves between fields");
+        }
+        let field = egui::Id::unique("a text field");
+        ctx.memory_mut(|m| m.request_focus(field));
+        assert_eq!(press(&mut app, ctrl), (0, "A".into()));
+        assert!(!ctx.memory(|m| m.has_focus(field)));
+        app.prompt = Some(Prompt::Unsaved(Replace::CloseTab));
+        assert_eq!(press(&mut app, ctrl).0, 0, "the model asked about stays shown");
+        app.prompt = None;
+        assert_eq!(press(&mut app, ctrl).0, 1, "the key behind the question is not kept");
     }
 
     /// The control channel opens, shows and closes tabs without a question; wrong parameters change nothing.

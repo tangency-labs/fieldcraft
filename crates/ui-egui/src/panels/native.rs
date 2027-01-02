@@ -291,8 +291,12 @@ impl ViewportDriver for EguiViewportDriver {
                 return Ok(WindowFrameResult { minimized_or_hidden: true, focused, ..Default::default() });
             }
             desktop.observe(ui.ctx(), host, active);
-            if enabled && focused && !ui.ctx().egui_wants_keyboard_input() {
-                app.shortcuts(ui.ctx());
+            if enabled && focused {
+                let typing = ui.ctx().egui_wants_keyboard_input();
+                app.tab_keys(ui.ctx());
+                if !typing {
+                    app.shortcuts(ui.ctx());
+                }
             }
             let mut content = FieldCraftFrameContent { app };
             let action = solidcraft_ui_registry::isolated(|| paint_native_window(runtime, services, &mut content, host, section, ui, enabled))?;

@@ -3967,6 +3967,7 @@ impl ModelApp {
         self.now = ctx.input(|i| i.time);
         self.passes_undrawn = self.passes_undrawn.saturating_add(1);
         self.apply_appearance(ctx);
+        self.turn_tab();
         self.drain_control(ctx);
         // A `view.spacemouse.set` (the control channel, the command search) is kept and applied.
         self.sync_spacemouse();
@@ -3979,6 +3980,7 @@ impl ModelApp {
         self.frame_new_document();
         self.dropped_files(ctx);
         self.poll_updates(ctx);
+        self.tab_keys(ctx);
         self.shortcuts(ctx);
         self.cam.fov = if self.ui.perspective { PERSPECTIVE_FOV } else { 0.0 };
         if !self.synthetic.is_empty() {
