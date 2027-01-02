@@ -313,3 +313,56 @@ fn a_far_off_sections_moments_are_its_own() {
     assert_eq!((far.area, far.iy, far.iz, far.iyz), (here.area, here.iy, here.iz, here.iyz));
     assert!((here.iz - 64.0 / 9.0).abs() < 1e-14 && (here.iyz + 32.0 / 9.0).abs() < 1e-14, "{here:?}");
 }
+
+/// A / A_s of a rectangle 2a wide and 2b deep for a shear force along its depth, exact: 6/5 from the
+/// parabola of ν = 0, plus n² times the energy of the self-equilibrated stresses that the
+/// anticlastic strain adds. Their stress function solves ∇²ψ = 2 y/I with ψ = 0 on the boundary
+/// (Timoshenko & Goodier 1970, §124), here by its sine series across the width.
+fn rectangle_shear_ratio(width: f64, depth: f64, poisson: f64) -> f64 {
+    let (a, b) = (0.5 * width, 0.5 * depth);
+    let inertia = width * depth.powi(3) / 12.0;
+    let n = 0.5 * poisson / (1.0 + poisson);
+    let energy: f64 = (1..400)
+        .map(|m| {
+            let l = f64::from(m) * std::f64::consts::PI / a;
+            let f = 4.0 / (inertia * l);
+            f * f / (l * l) * a * (2.0 * b - 2.0 * (l * b).tanh() / l)
+        })
+        .sum();
+    1.2 + width * depth * n * n * energy
+}
+
+#[test]
+fn rectangle_shear_areas_meet_the_exact_flexure() {
+    for (w, h) in [(1.0, 1.0), (1.0, 4.0), (3.0, 1.0)] {
+        let p = solve(&[rect(0.0, 0.0, w, h)], 0.05);
+        for nu in [0.0, 0.3, 0.5] {
+            let [y, z, yz] = p.fine.shear.ratios(nu);
+            let (ey, ez) = (rectangle_shear_ratio(h, w, nu), rectangle_shear_ratio(w, h, nu));
+            assert!(relative(y, ey) < 1e-3 && relative(z, ez) < 1e-3, "{w} × {h}, ν {nu}: {y} {z}, exact {ey} {ez}");
+            assert!(yz.abs() < 1e-6, "{w} × {h}: coupling {yz}");
+        }
+        assert!(p.shear_change(0.3) < 1e-2);
+        // The stress Poisson's ratio adds does no work on the one without it: both hold no load of their own.
+        assert!([p.fine.shear.y, p.fine.shear.z].iter().all(|c| c[1].abs() < 1e-9 * c[0]), "{:?}", p.fine.shear);
+    }
+}
+
+/// The strain energy of Love's flexure of a circle (Timoshenko & Goodier 1970, §122), integrated over
+/// the disc: A / A_s = (7 + 14 ν + 8 ν²) / (6 (1 + ν)²) = 7/6 + 2 n²/3.
+#[test]
+fn circle_shear_area_meets_the_exact_flexure() {
+    let sides = 128;
+    let outline: Vec<[f64; 2]> = (0..sides)
+        .map(|k| {
+            let (s, c) = (std::f64::consts::TAU * f64::from(k) / f64::from(sides)).sin_cos();
+            [c, s]
+        })
+        .collect();
+    let p = solve(&[outline], 0.1);
+    for nu in [0.0, 0.3, 0.5] {
+        let [y, z, _] = p.fine.shear.ratios(nu);
+        let exact = (7.0 + 14.0 * nu + 8.0 * nu * nu) / (6.0 * (1.0 + nu) * (1.0 + nu));
+        assert!(relative(y, exact) < 2e-3 && relative(z, exact) < 2e-3, "ν {nu}: {y} {z}, exact {exact}");
+    }
+}
