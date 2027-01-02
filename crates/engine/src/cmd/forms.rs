@@ -4323,6 +4323,58 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+const CERAMIC: &[Field] = &[
+    reference("set", "Elements", C::Set).help("The elements of poled ceramic; their material gives the elastic constants, at constant field.").req(),
+    xyz("poling", "Poling axis", D::None)
+        .help("The direction the ceramic was poled in, of any length; in the plane of a 2D model.")
+        .req()
+        .def("[0, 0, 1]"),
+    num("d31", "d31 (m/V)", D::None).help("Strain across the poling axis per electric field along it, usually negative; 1 pC/N is 1e-12 m/V.").req(),
+    num("d33", "d33 (m/V)", D::None).help("Strain along the poling axis per electric field along it; 1 pC/N is 1e-12 m/V.").req(),
+    num("d15", "d15 (m/V)", D::None).help("Shear strain per electric field across the poling axis; 1 pC/N is 1e-12 m/V.").req(),
+    above_zero("permittivity_across", "Permittivity across", D::None)
+        .help("Relative permittivity across the poling axis at constant stress, ε11.")
+        .req(),
+    above_zero("permittivity_along", "Permittivity along", D::None)
+        .help("Relative permittivity along the poling axis at constant stress, ε33.")
+        .req(),
+];
+const ELECTRODE: &[Field] = &[
+    reference("set", "Faces", C::Set).help("Faces, edges or nodes of the ceramic that one conductor covers.").req(),
+    num("voltage", "Voltage (V)", D::None).help("Its electric potential, 0 for the ground; or give the charge."),
+    num("charge", "Charge (C)", D::None).help("The charge put on it, 0 when nothing is connected; or give the voltage."),
+];
+pub const SOLVE_PIEZOELECTRIC: &[Field] = &[
+    STEP,
+    rows_up_to("regions", "Ceramic regions", CERAMIC, fieldcraft_solver::piezo::MAX_ROWS)
+        .help("The parts of the structure that are piezoelectric.")
+        .req(),
+    rows_up_to("electrodes", "Electrodes", ELECTRODE, fieldcraft_solver::piezo::MAX_ROWS)
+        .help("The conductors on the ceramic; at least one on each ceramic part has a voltage.")
+        .req(),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose displacement and electric potential the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
+pub const SOLVE_PIEZOELECTRIC_RESPONSE: &[Field] = &[
+    reference("step", "Step", C::Step)
+        .help("The harmonic step with the sweep, the supports, the loads and the damping; the only one when empty.")
+        .hint("the only one"),
+    rows_up_to("regions", "Ceramic regions", CERAMIC, fieldcraft_solver::piezo::MAX_ROWS)
+        .help("The parts of the structure that are piezoelectric.")
+        .req(),
+    rows_up_to("electrodes", "Electrodes", ELECTRODE, fieldcraft_solver::piezo::MAX_ROWS)
+        .help("The conductors on the ceramic, with amplitudes at phase 0; at least one on each ceramic part has a voltage.")
+        .req(),
+    positive("dielectric_loss", "Dielectric loss", D::None)
+        .help("The ceramic's loss factor tan δ: about 0.004 for a hard ceramic and 0.02 for a soft one.")
+        .hint("0"),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose displacement and electric potential at each frequency the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

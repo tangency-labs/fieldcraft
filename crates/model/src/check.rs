@@ -13,6 +13,12 @@ use crate::connector::axis_zero;
 use crate::loads::Distribution;
 use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
 
+/// The warning of a step with no load and no prescribed motion.
+pub const NOTHING_LOADS: &str = "nothing loads the model in this step";
+
+/// The warning of a harmonic step with no load.
+pub const NOTHING_RESPONDS: &str = "nothing loads the model in this step, so its response is zero";
+
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
 pub const CONTACT_LINEAR_STEP_HINT: &str = "contact needs a nonlinear static step";
@@ -967,7 +973,7 @@ impl Model {
             match &s.procedure {
                 Procedure::Static {} => {
                     if s.loads.is_empty() && !prescribes_motion {
-                        d.warning(&subject, "nothing loads the model in this step");
+                        d.warning(&subject, NOTHING_LOADS);
                     }
                     if !self.contacts.is_empty() {
                         d.warning(
@@ -978,7 +984,7 @@ impl Model {
                 }
                 Procedure::Buckle { .. } => {
                     if s.loads.is_empty() && !prescribes_motion {
-                        d.warning(&subject, "nothing loads the model in this step");
+                        d.warning(&subject, NOTHING_LOADS);
                     }
                     if !self.contacts.is_empty() {
                         d.warning(
@@ -989,7 +995,7 @@ impl Model {
                 }
                 Procedure::NonlinearStatic(n) => {
                     if s.loads.is_empty() && !prescribes_motion && n.continues_from.is_none() {
-                        d.warning(&subject, "nothing loads the model in this step");
+                        d.warning(&subject, NOTHING_LOADS);
                     }
                 }
                 Procedure::Frequency { .. } => {
@@ -1006,7 +1012,7 @@ impl Model {
                 // The loads drive the response; the boundary conditions hold at zero.
                 Procedure::Harmonic(_) => {
                     if s.loads.is_empty() {
-                        d.warning(&subject, "nothing loads the model in this step, so its response is zero");
+                        d.warning(&subject, NOTHING_RESPONDS);
                     }
                     if prescribes_motion {
                         d.error(

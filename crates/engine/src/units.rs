@@ -733,6 +733,18 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/modes/*/rotation_effective_mass", Dim::Inertia),
         ],
     ),
+    ("solve.piezoelectric", &[("/max_displacement/value", Dim::Length), ("/nodes/*/displacement", Dim::Length)]),
+    (
+        "solve.piezoelectric_response",
+        &[
+            ("/response/*/frequency", Dim::Hertz),
+            ("/response/*/power", Dim::Power),
+            ("/response/*/displacement/value", Dim::Length),
+            ("/response/*/nodes/*/displacement/amplitude", Dim::Length),
+            ("/extremes/*/resonance/frequency", Dim::Hertz),
+            ("/extremes/*/antiresonance/frequency", Dim::Hertz),
+        ],
+    ),
     (
         "solve.psd",
         &[
