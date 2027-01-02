@@ -313,3 +313,232 @@ fn a_far_off_sections_moments_are_its_own() {
     assert_eq!((far.area, far.iy, far.iz, far.iyz), (here.area, here.iy, here.iz, here.iyz));
     assert!((here.iz - 64.0 / 9.0).abs() < 1e-14 && (here.iyz + 32.0 / 9.0).abs() < 1e-14, "{here:?}");
 }
+
+/// A / A_s of a rectangle 2a wide and 2b deep for a shear force along its depth, exact: 6/5 from the
+/// parabola of ν = 0, plus n² times the energy of the self-equilibrated stresses that the
+/// anticlastic strain adds. Their stress function solves ∇²ψ = 2 y/I with ψ = 0 on the boundary
+/// (Timoshenko & Goodier 1970, §124), here by its sine series across the width.
+fn rectangle_shear_ratio(width: f64, depth: f64, poisson: f64) -> f64 {
+    let (a, b) = (0.5 * width, 0.5 * depth);
+    let inertia = width * depth.powi(3) / 12.0;
+    let n = 0.5 * poisson / (1.0 + poisson);
+    let energy: f64 = (1..400)
+        .map(|m| {
+            let l = f64::from(m) * std::f64::consts::PI / a;
+            let f = 4.0 / (inertia * l);
+            f * f / (l * l) * a * (2.0 * b - 2.0 * (l * b).tanh() / l)
+        })
+        .sum();
+    1.2 + width * depth * n * n * energy
+}
+
+#[test]
+fn rectangle_shear_areas_meet_the_exact_flexure() {
+    for (w, h) in [(1.0, 1.0), (1.0, 4.0), (3.0, 1.0)] {
+        let p = solve(&[rect(0.0, 0.0, w, h)], 0.05);
+        for nu in [0.0, 0.3, 0.5] {
+            let [y, z, yz] = p.fine.shear.ratios(nu);
+            let (ey, ez) = (rectangle_shear_ratio(h, w, nu), rectangle_shear_ratio(w, h, nu));
+            assert!(relative(y, ey) < 1e-3 && relative(z, ez) < 1e-3, "{w} × {h}, ν {nu}: {y} {z}, exact {ey} {ez}");
+            assert!(yz.abs() < 1e-6, "{w} × {h}: coupling {yz}");
+        }
+        assert!(p.shear_change(0.3) < 1e-2);
+        // The stress Poisson's ratio adds does no work on the one without it: both hold no load of their own.
+        assert!([p.fine.shear.y, p.fine.shear.z].iter().all(|c| c[1].abs() < 1e-9 * c[0]), "{:?}", p.fine.shear);
+    }
+}
+
+/// The strain energy of Love's flexure of a circle (Timoshenko & Goodier 1970, §122), integrated over
+/// the disc: A / A_s = (7 + 14 ν + 8 ν²) / (6 (1 + ν)²) = 7/6 + 2 n²/3.
+#[test]
+fn circle_shear_area_meets_the_exact_flexure() {
+    let sides = 128;
+    let outline: Vec<[f64; 2]> = (0..sides)
+        .map(|k| {
+            let (s, c) = (std::f64::consts::TAU * f64::from(k) / f64::from(sides)).sin_cos();
+            [c, s]
+        })
+        .collect();
+    let p = solve(&[outline], 0.1);
+    for nu in [0.0, 0.3, 0.5] {
+        let [y, z, _] = p.fine.shear.ratios(nu);
+        let exact = (7.0 + 14.0 * nu + 8.0 * nu * nu) / (6.0 * (1.0 + nu) * (1.0 + nu));
+        assert!(relative(y, exact) < 2e-3 && relative(z, exact) < 2e-3, "ν {nu}: {y} {z}, exact {exact}");
+    }
+}
+
+/// An I 100 wide and 200 high (web 6, flanges 10), a box 80 × 120 with walls of 5, and a channel 50 × 100 (web 6, flanges 10).
+fn walled() -> [Vec<Vec<[f64; 2]>>; 3] {
+    let half = [[50.0, -100.0], [50.0, -90.0], [3.0, -90.0], [3.0, 90.0], [50.0, 90.0], [50.0, 100.0]];
+    let i = half.into_iter().chain(half.into_iter().map(|[y, z]| [-y, -z])).collect();
+    let channel = vec![[0.0, 0.0], [50.0, 0.0], [50.0, 10.0], [6.0, 10.0], [6.0, 90.0], [50.0, 90.0], [50.0, 100.0], [0.0, 100.0]];
+    [vec![i], vec![rect(0.0, 0.0, 80.0, 120.0), rect(5.0, 5.0, 75.0, 115.0)], vec![channel]]
+}
+
+fn stresses(loops: &[Vec<[f64; 2]>], size: f64) -> Solved {
+    super::solve(loops, &opts(size)).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The largest unit shear stresses of V_y, V_z and T away from the sharp corners against a separate solution: nine-node
+/// rectangles on half-millimetre meshes, its stresses read inside each element and not averaged, the same zones left out.
+#[test]
+fn peaks_outside_the_corner_zones_meet_a_separate_solution() {
+    let want = [[7.910e-4, 9.476e-4, 1.409e-4], [1.4658e-3, 1.0210e-3, 1.2808e-5], [1.666e-3, 1.9923e-3, 2.811e-4]];
+    for ((outline, wall), want) in walled().iter().zip([6.0, 5.0, 6.0]).zip(want) {
+        let s = stresses(outline, wall / 4.0);
+        let got = s.field.with_poisson(0.3).unit_peaks();
+        for (g, w) in got.into_iter().zip(want) {
+            assert!(relative(g, w) < 0.03, "{got:?} vs {want:?}");
+        }
+        // The coarser mesh has one element between a corner and its zone's edge, so its stress there is too high.
+        assert!(s.peak_change(0.3).iter().all(|c| *c < 0.15), "{:?}", s.peak_change(0.3));
+        assert!(s.field.zones().iter().all(|z| relative(z.radius, 0.4 * wall) < 1e-9), "{:?}", s.field.zones());
+    }
+}
+
+/// All six section forces together on sections without two axes of symmetry: an angle 60 × 100 with walls of 8, a channel and a
+/// C with unequal flanges. The largest von Mises stress outside the zones, by the same separate solution on elements of a sixteenth
+/// of the wall, which one of twice the size meets to 0.7 %. What is reported may be more, as a zone's nodes have their own normal
+/// stress with the shear of its edge. The first forces of each put the peak beside a corner.
+#[test]
+fn combined_forces_on_asymmetric_sections_meet_a_separate_solution() {
+    let [.., channel] = walled();
+    let angle = vec![[0.0, 0.0], [60.0, 0.0], [60.0, 8.0], [8.0, 8.0], [8.0, 100.0], [0.0, 100.0]];
+    let lopsided = vec![[0.0, 0.0], [70.0, 0.0], [70.0, 12.0], [8.0, 12.0], [8.0, 90.0], [30.0, 90.0], [30.0, 96.0], [0.0, 96.0]];
+    // N, V_y, V_z, T, M_y, M_z and the largest stress.
+    let cases = [
+        (
+            vec![angle],
+            2.0,
+            [
+                ([150.0, 169.0, -295.0, -129.0, 4380.0, -133.0], 1.1798),
+                ([742.0, 117.0, 9.79, -743.0, -12600.0, -1420.0], 1.3873),
+                ([-223.0, -173.0, -288.0, 1730.0, 4320.0, -3230.0], 2.0380),
+                ([-158.0, 180.0, 254.0, 1190.0, -3050.0, -84.9], 1.6525),
+            ],
+        ),
+        (
+            channel,
+            1.5,
+            [
+                ([192.0, 314.0, 143.0, 795.0, -4810.0, -176.0], 1.6211),
+                ([903.0, 213.0, 8.88, -880.0, -40800.0, -2660.0], 1.7343),
+                ([-271.0, -315.0, -261.0, 2050.0, 14000.0, -6060.0], 2.1800),
+                ([-193.0, 328.0, 230.0, 1410.0, -9850.0, -159.0], 2.1613),
+            ],
+        ),
+        (
+            vec![lopsided],
+            1.5,
+            [
+                ([-744.0, 306.0, -258.0, -415.0, 7920.0, 11900.0], 1.3508),
+                ([1000.0, 223.0, 10.5, -1070.0, -16800.0, -2910.0], 1.3148),
+                ([-301.0, -329.0, -308.0, 2480.0, 5730.0, -6610.0], 1.8072),
+                ([-214.0, 343.0, 272.0, 1710.0, -4040.0, -174.0], 1.6056),
+            ],
+        ),
+    ];
+    for (outline, size, mixtures) in cases {
+        let solved = stresses(&outline, size).field.with_poisson(0.3);
+        for (forces, want) in mixtures {
+            let [most, _] = solved.equivalents(forces);
+            assert!((0.98..1.06).contains(&(most.stress / want)), "{forces:?}: {most:?}, not {want}");
+        }
+    }
+}
+
+/// A bar 60 × 60 with a hole of 10 × 10 has its largest shear on the hole's sides, against the separate solution. Zones as
+/// wide as its 25 thick walls ask would hide it and leave 5.138·10⁻⁴.
+#[test]
+fn a_small_hole_keeps_its_own_peak() {
+    let s = stresses(&[rect(-30.0, -30.0, 30.0, 30.0), rect(-5.0, -5.0, 5.0, 5.0)], 1.25);
+    let [_, vz, t] = s.field.with_poisson(0.3).unit_peaks();
+    assert!(relative(vz, 5.686e-4) < 0.03 && relative(t, 2.226e-5) < 0.03, "{vz} {t}");
+}
+
+/// The corner's own peak grows with every finer mesh; what is reported does not.
+#[test]
+fn a_finer_mesh_does_not_raise_the_reported_peak() {
+    let [i, ..] = walled();
+    let raw = |size: f64| {
+        let both = on_both_meshes(&i, &opts(size)).unwrap();
+        both.fine.nodes.iter().map(|n| libm::hypot(n.base[0][1], n.base[1][1])).fold(0.0, f64::max)
+    };
+    let (coarse, fine) = (raw(3.0), raw(1.0));
+    assert!(fine > 1.15 * coarse, "{coarse} {fine}");
+    let kept = |size: f64| stresses(&i, size).field.with_poisson(0.0).unit_peaks()[1];
+    let (coarse, fine) = (kept(3.0), kept(1.0));
+    assert!(relative(coarse, fine) < 0.01, "{coarse} {fine}");
+}
+
+/// The stresses of a unit force add up to it, and the torque of one through the shear centre about the centroid is its arm: the
+/// flexure for ν = 0 and Trefftz's shear centre, from the warping function alone, agree, and Poisson's part adds no torque.
+#[test]
+fn unit_stresses_add_up_to_their_forces() {
+    // Poisson's part, left as solved, has a torque in the triangle, which has no axis of symmetry.
+    let triangle = vec![vec![[0.0, 0.0], [50.0, 0.0], [0.0, 100.0]]];
+    for outline in walled().into_iter().chain([triangle]) {
+        let both = on_both_meshes(&outline, &opts(2.0)).unwrap();
+        let (c, centre) = (both.properties.geometric.centroid, both.properties.fine.shear_centre);
+        let (ys, zs) = (centre[0] - c[0], centre[1] - c[1]);
+        // The last of each six-node triangle's four is on its mid-side nodes, whose equal weights integrate a quadratic.
+        let (mut sums, mut poisson) = ([[0.0; 3]; 3], [[0.0; 3]; 2]);
+        for four in both.fine.triangles.chunks(4) {
+            let p = four[3].map(|v| both.fine.nodes[v as usize]);
+            let side = |k: usize| [p[k].at[0] - p[0].at[0], p[k].at[1] - p[0].at[1]];
+            let (a, b) = (side(1), side(2));
+            let third = 4.0 * 0.5 * (a[0] * b[1] - a[1] * b[0]) / 3.0;
+            for n in p {
+                for (f, sum) in sums.iter_mut().enumerate() {
+                    let (y, z) = (n.base[0][f], n.base[1][f]);
+                    for (s, v) in sum.iter_mut().zip([y, z, n.at[0] * z - n.at[1] * y]) {
+                        *s += third * v;
+                    }
+                }
+                for (f, sum) in poisson.iter_mut().enumerate() {
+                    let (y, z) = (n.anticlastic[0][f], n.anticlastic[1][f]);
+                    for (s, v) in sum.iter_mut().zip([y, z, n.at[0] * z - n.at[1] * y]) {
+                        *s += third * v;
+                    }
+                }
+            }
+        }
+        for (sum, want) in sums.iter().zip([[1.0, 0.0, -zs], [0.0, 1.0, ys], [0.0, 0.0, 1.0]]) {
+            assert!((sum[0] - want[0]).abs() < 2e-3 && (sum[1] - want[1]).abs() < 2e-3, "{sums:?}");
+            assert!((sum[2] - want[2]).abs() < 2e-3 * (1.0 + want[2].abs()), "{sums:?}, shear centre {ys} {zs}");
+        }
+        let reach = both.properties.geometric.area.sqrt();
+        assert!(poisson.iter().all(|[y, z, t]| y.abs() < 1e-2 && z.abs() < 1e-2 && t.abs() < 1e-2 * reach), "{poisson:?}");
+    }
+}
+
+/// Closed forms of solid sections: a circle's shear at its centre and at the ends of the diameter across the force,
+/// (3 + 2ν)/(2 (1 + ν)) and (1 + 2ν)/(1 + ν) of V/A (Timoshenko & Goodier 1970, §122), its torsion 2 T/(π R³), and an
+/// equilateral triangle's at the middle of its sides, 20 T/a³ (§110). The circle is a regular polygon of n sides, whose stress
+/// along the boundary is 2^(2/n) of the circle's at the middle of a side: the slope of the conformal map of the circle to the
+/// polygon, ∫ (1 + ζⁿ)^(−2/n) dζ, is 2^(−2/n) there.
+#[test]
+fn solid_sections_have_their_closed_form_stresses() {
+    let sides = 128;
+    let circle: Vec<[f64; 2]> = (0..sides)
+        .map(|k| {
+            let (s, c) = (std::f64::consts::TAU * (f64::from(k) + 0.5) / f64::from(sides)).sin_cos();
+            [c, s]
+        })
+        .collect();
+    let (flat, side) = (2f64.powf(2.0 / f64::from(sides)), (std::f64::consts::PI / f64::from(sides)).cos());
+    let s = stresses(&[circle], 0.08);
+    assert!(s.field.zones().is_empty());
+    for nu in [0.0, 0.3, 0.5] {
+        let at = s.field.with_poisson(nu);
+        let force = [0.0, 0.0, std::f64::consts::PI, 0.0, 0.0, 0.0];
+        let (centre, end) = (at.shear(force, [0.0, 0.0]), at.shear(force, [side, 0.0]));
+        assert!(relative(centre[1], (3.0 + 2.0 * nu) / (2.0 * (1.0 + nu))) < 5e-3, "ν {nu}: {centre:?}");
+        assert!(relative(end[1], flat * (1.0 + 2.0 * nu) / (1.0 + nu)) < 5e-3, "ν {nu}: {end:?}");
+        let peak = at.unit_peaks()[2];
+        assert!(relative(peak, flat * std::f64::consts::FRAC_2_PI) < 5e-3, "{peak}");
+    }
+    let a = 30.0;
+    let s = stresses(&[vec![[0.0, 0.0], [a, 0.0], [0.5 * a, 0.5 * 3f64.sqrt() * a]]], 1.0);
+    assert!(relative(s.field.with_poisson(0.3).unit_peaks()[2], 20.0 / a.powi(3)) < 5e-3);
+}

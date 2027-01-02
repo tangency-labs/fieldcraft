@@ -111,6 +111,9 @@ impl Model {
                 if self.made_sections.remove(from) {
                     self.made_sections.insert(to.to_string());
                 }
+                if let Some(outline) = self.section_outlines.remove(from) {
+                    self.section_outlines.insert(to.to_string(), outline);
+                }
             }
             Kind::BoundaryCondition => rekey(&mut self.boundary_conditions, what, from, to)?,
             Kind::Load => rekey(&mut self.loads, what, from, to)?,

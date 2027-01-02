@@ -69,6 +69,7 @@ pub(crate) mod relax;
 mod render;
 pub mod replace;
 pub(crate) mod results;
+mod section_outline;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -230,6 +231,8 @@ pub static ALL: &[CommandSpec] = &[
     define::SECTION_EDIT,
     define::SECTION_DELETE,
     define::SECTION_COMPUTE,
+    section_outline::SECTION_OUTLINE_CREATE,
+    section_outline::SECTION_OUTLINE_EDIT,
     define::BEAM_ORIENTATION,
     define::BEAM_ORIENTATION_CLEAR,
     define::REFERENCE_POINT_CREATE,
