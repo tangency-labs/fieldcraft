@@ -872,7 +872,7 @@ pub static CATALOGUE: &[Capability] = &[
         Steps,
         "Steps",
         "A static, buckling, frequency, dynamic, heat, magnetostatic or fluid step with its output",
-        &["model.step.edit", "model.step.delete"],
+        &["model.step.edit", "model.step.delete", "model.step.initial_shape"],
     ),
     ready("model.step.activate", "Activate", Steps, "Steps", "Choose which loads and boundary conditions act in a step"),
     ready("model.activity", "Step Table", Steps, "Steps", "The step by load and boundary condition table").short("Table"),

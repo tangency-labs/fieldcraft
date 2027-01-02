@@ -22,6 +22,7 @@ mod hex;
 mod image;
 mod implicit_dynamic;
 mod initial;
+mod initial_shape;
 mod instances;
 mod line_mesh;
 mod linearize;
@@ -297,6 +298,7 @@ pub static ALL: &[CommandSpec] = &[
     define::STEP_EDIT,
     define::STEP_DELETE,
     define::STEP_ACTIVATE,
+    initial_shape::CHECK,
     fatigue::SET,
     fatigue::DELETE,
     define::RENAME,

@@ -138,7 +138,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 
 | Panel | Capability | Status | Command |
 |---|---|---|---|
-| Steps | Step — A static, buckling, frequency, dynamic, heat, magnetostatic or fluid step with its output | ready | `model.step.create`, `model.step.edit`, `model.step.delete` |
+| Steps | Step — A static, buckling, frequency, dynamic, heat, magnetostatic or fluid step with its output | ready | `model.step.create`, `model.step.edit`, `model.step.delete`, `model.step.initial_shape` |
 | Steps | Activate — Choose which loads and boundary conditions act in a step | ready | `model.step.activate` |
 | Steps | Step Table — The step by load and boundary condition table | ready | `model.activity` |
 | Steps | Nonlinear — A nonlinear static step: large deformation, increments and load paths | ready | `model.step.create {"procedure":{"type":"nonlinear_static"}}` |
