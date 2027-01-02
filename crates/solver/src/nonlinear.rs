@@ -1761,6 +1761,7 @@ fn chain_results(
     predecessor: Option<&StaticResult>,
     keep_all: bool,
 ) -> Result<Vec<StaticResult>> {
+    crate::init_parallel_progress();
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
     let chosen = model.select_step(step, |p| matches!(p, Procedure::NonlinearStatic(_)), "nonlinear static")?;

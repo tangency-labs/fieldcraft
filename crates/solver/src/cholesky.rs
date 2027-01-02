@@ -2620,4 +2620,81 @@ mod tests {
             println!("| {name} | {} | {nnz_l} | {threads} | {serial_ms:.2} | {parallel_ms:.2} | {speedup:.2}x |", upper.n);
         }
     }
+
+    #[test]
+    fn cancelled_progress_never_leaks_to_concurrent_factor() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::{Duration, Instant};
+
+        struct Release<'a>(&'a (Mutex<bool>, Condvar));
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                let (lock, cvar) = self.0;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+        }
+
+        crate::init_parallel_progress();
+
+        let upper = UpperColumns::from_symmetric(&dense_to_csr(&[vec![4.0, 1.0], vec![1.0, 3.0]]));
+        let p = fieldcraft_model::progress::Progress::new();
+        p.cancel();
+        let k1_started = Arc::new(AtomicBool::new(false));
+        let k1_saw_cancelled = Arc::new(AtomicBool::new(false));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+
+        std::thread::scope(|scope| {
+            let holder = {
+                let k1_started = k1_started.clone();
+                let k1_saw_cancelled = k1_saw_cancelled.clone();
+                let done = done.clone();
+                let p = p.clone();
+                scope.spawn(move || {
+                    parallel::with_threads(2, || {
+                        fieldcraft_model::progress::scoped(Some(p), || {
+                            parallel::map(2, |k| {
+                                if k == 1 {
+                                    let saw = fieldcraft_model::progress::current().is_some_and(|cur| cur.is_cancelled());
+                                    k1_saw_cancelled.store(saw, Ordering::Release);
+                                    k1_started.store(true, Ordering::Release);
+                                    let (lock, cvar) = &*done;
+                                    let mut guard = lock.lock().unwrap();
+                                    let deadline = Instant::now() + Duration::from_secs(5);
+                                    while !*guard {
+                                        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                                            break;
+                                        };
+                                        let (next, _) = cvar.wait_timeout(guard, left).unwrap();
+                                        guard = next;
+                                    }
+                                } else {
+                                    let t0 = Instant::now();
+                                    while !k1_started.load(Ordering::Acquire) && t0.elapsed() < Duration::from_millis(500) {
+                                        std::thread::yield_now();
+                                    }
+                                }
+                            });
+                        });
+                    });
+                })
+            };
+            let _release = Release(&done);
+
+            let wait_start = Instant::now();
+            while !k1_started.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(5) {
+                std::thread::yield_now();
+            }
+            assert!(k1_started.load(Ordering::Acquire), "holder worker k=1 did not start");
+
+            for _ in 0..8 {
+                parallel::with_threads(2, || Factor::new(&upper, usize::MAX).unwrap());
+            }
+
+            drop(_release);
+            holder.join().unwrap();
+            assert!(k1_saw_cancelled.load(Ordering::Acquire), "holder worker must see the cancelled progress via capture/enter");
+        });
+    }
 }

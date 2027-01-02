@@ -997,6 +997,7 @@ fn sweep(
     keep_fields: bool,
     far: Option<&FarFieldRequest>,
 ) -> Result<(DrivenResult, Vec<DrivenField>)> {
+    crate::init_parallel_progress();
     fieldcraft_model::progress::check()?;
     let resolved = model.resolve()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::Driven { .. }), "driven")?;

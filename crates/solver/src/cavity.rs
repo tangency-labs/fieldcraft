@@ -531,6 +531,7 @@ impl Operator for Projected<'_> {
 
 /// The resonant modes of the model's cavity step (`step`, or its only one).
 pub fn solve_cavity(model: &Model, step: Option<&str>, limits: &Limits) -> Result<CavityResult> {
+    crate::init_parallel_progress();
     fieldcraft_model::progress::check()?;
     let resolved = model.resolve()?;
     let step = model.select_step(step, |p| matches!(p, Procedure::Cavity { .. }), "cavity")?;

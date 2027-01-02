@@ -361,7 +361,7 @@ impl Default for Limits {
 }
 
 /// The model being edited, the geometry it is built on and the commands that built it.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Session {
     pub model: Model,
     /// The open SolidCraft design (`geometry.open`); shared, so a snapshot costs nothing.
@@ -517,6 +517,71 @@ pub struct Session {
     /// neither journalled, saved with the model nor undone; a file replacing the session keeps
     /// them. The desktop app keeps them in its preferences and applies them to the device.
     pub spacemouse: fieldcraft_spacemouse::DevicePrefs,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        cmd::solve::init_parallel_progress();
+        Session {
+            model: Model::default(),
+            design: None,
+            surfaces: Vec::new(),
+            sources: fieldcraft_io::Geometry::default(),
+            journal: Vec::new(),
+            journal_header: fieldcraft_io::JournalHeader::default(),
+            default_units: fieldcraft_model::DisplaySystem::default(),
+            pinned_input: None,
+            legacy_replay: false,
+            path: None,
+            migrated_from: None,
+            migration_notes: Vec::new(),
+            sample: None,
+            history: History::default(),
+            revision: 0,
+            saved_revision: None,
+            results: BTreeMap::new(),
+            result_inputs: BTreeMap::new(),
+            results_stored: 0,
+            saved_results: 0,
+            kept_results: None,
+            external: None,
+            external_generation: 0,
+            saved_external_generation: 0,
+            external_range: Arc::default(),
+            fatigue_fields: fatigue::Shared::default(),
+            external_view: None,
+            saved_external_view: None,
+            results_view: None,
+            section: None,
+            style: view::Style::default(),
+            wireframe: std::collections::BTreeSet::new(),
+            limits: Limits::default(),
+            file_access: fieldcraft_io::roots::Roots::default(),
+            opened: 0,
+            view: fieldcraft_io::View::default(),
+            embedded: BTreeMap::new(),
+            embedded_design_paths: BTreeMap::new(),
+            embedded_mesh_paths: BTreeMap::new(),
+            non_journalled_base: false,
+            run: fieldcraft_io::Run::default(),
+            saved_run: fieldcraft_io::Run::default(),
+            pack_geometry: false,
+            saved_view: fieldcraft_io::View::default(),
+            pending_view: None,
+            camera: None,
+            camera_requests: 0,
+            crash_journal: false,
+            solver_diagnostics: None,
+            solver_diagnostic: None,
+            origin: None,
+            usage: None,
+            geometry_marks: None,
+            traced: flow::TraceCache::default(),
+            path_index: path::Cache::default(),
+            path_plot: None,
+            spacemouse: fieldcraft_spacemouse::DevicePrefs::default(),
+        }
+    }
 }
 
 impl Session {

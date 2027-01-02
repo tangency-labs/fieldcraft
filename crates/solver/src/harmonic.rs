@@ -166,6 +166,7 @@ fn refined_warning(worst: f64) -> Option<String> {
 /// Solve a harmonic step (the step named `step`, or the model's only harmonic step): the
 /// steady-state response at each frequency of its sweep.
 pub fn solve_harmonic(model: &Model, step: Option<&str>, options: &HarmonicOptions, limits: &Limits) -> Result<HarmonicResult> {
+    crate::init_parallel_progress();
     // A job cancelled before it starts stops here, before any setup work.
     fieldcraft_model::progress::check()?;
     let resolved: Resolved = model.resolve()?;
