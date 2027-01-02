@@ -681,6 +681,24 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "model.section.outline.preview",
+        &[
+            ("/loops", Dim::Length),
+            ("/width", Dim::Length),
+            ("/height", Dim::Length),
+            ("/area", Dim::Area),
+            ("/centroid", Dim::Length),
+            ("/iy", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/iz", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/iyz", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/principal/angle", Dim::Of(Quantity::Angle)),
+            ("/principal/i11", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/principal/i22", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/size", Dim::Length),
+            ("/shear_centre", Dim::Length),
+        ],
+    ),
+    (
         "model.material.specific_volume",
         &[
             ("/temperature", Dim::Temperature),

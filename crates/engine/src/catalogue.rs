@@ -732,7 +732,7 @@ pub static CATALOGUE: &[Capability] = &[
         Materials,
         "Sections",
         "A beam section of any shape, angles, channels and tees included, from the points of its outline or a closed sketch",
-        &["model.section.outline.edit"],
+        &["model.section.outline.edit", "model.section.outline.preview"],
     ).short("Outline"),
     soon("model.orientation", "Orientation", Materials, "Sections", "M8", "Material orientations"),
     ready_more(

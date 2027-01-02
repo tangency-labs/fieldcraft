@@ -503,9 +503,19 @@ pub(super) fn section_error(e: fieldcraft_solver::section::Error) -> EngineError
 
 /// The section bounded by `loops`, solved on elements of `size` within the command's `max_elements`.
 pub(super) fn solve_section(s: &Session, loops: &[Vec<[f64; 2]>], size: f64, p: &Value) -> Result<fieldcraft_solver::section::SectionProperties> {
+    let max_elements = super::mesh::optional_count(p, "max_elements", 400_000, 4..=4_000_000)?;
+    solve_section_within(s, loops, size, max_elements)
+}
+
+/// The section bounded by `loops`, solved on elements of `size`, at most `max_elements` of them.
+pub(super) fn solve_section_within(
+    s: &Session,
+    loops: &[Vec<[f64; 2]>],
+    size: f64,
+    max_elements: usize,
+) -> Result<fieldcraft_solver::section::SectionProperties> {
     use fieldcraft_solver::section;
 
-    let max_elements = super::mesh::optional_count(p, "max_elements", 400_000, 4..=4_000_000)?;
     let opts = section::Options { size, max_elements, max_factor_entries: fieldcraft_solver::Limits::default().max_factor_entries };
     let threads = s.limits.threads.clamp(1, fieldcraft_parallel::MAX_THREADS);
     super::solve::with_threads(threads, || section::compute(loops, &opts)).map_err(section_error)

@@ -12,7 +12,7 @@ use fieldcraft_model::{BeamProfile, Elastic, Formulation, OutlineAsymmetry, Sect
 use fieldcraft_solver::section;
 use serde_json::{Value, json};
 
-use super::define::{section_loops, solve_section};
+use super::define::{section_loops, solve_section, solve_section_within};
 use super::line_mesh::{chosen, find_sketch};
 use super::{name, opt, req};
 use crate::requirement::Requirement;
@@ -33,6 +33,11 @@ pub(super) const MAX_PROFILE_CURVES: usize = 4000;
 const SETTLED: f64 = 0.01;
 /// Elements through the mean wall, 2 A / perimeter, when no size is given.
 const WALL_ELEMENTS: f64 = 4.0;
+/// About how many elements a preview's shear centre is solved on, and the most: a form asks for it at every change.
+const PREVIEW_ELEMENTS: f64 = 2000.0;
+const MAX_PREVIEW_ELEMENTS: usize = 8000;
+/// The most points of an outline whose shear centre a preview solves: each is a node of its mesh.
+const MAX_PREVIEW_POINTS: usize = 1000;
 
 macro_rules! outline_params {
     ($end:literal) => {
@@ -63,8 +68,115 @@ pub const SECTION_OUTLINE_EDIT: CommandSpec = CommandSpec {
     run: |s: &mut Session, p: &Value| outline_section(s, p, true),
 };
 
-fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
+pub const SECTION_OUTLINE_PREVIEW: CommandSpec = CommandSpec {
+    id: "model.section.outline.preview",
+    label: "Preview Outline Section",
+    params: r#"{"outline": [[y, z], ...] with "holes"?: [[[y, z], ...], ...], or "sketch": "Profile" with "curves"?: ["l1", ...] and "chord_tolerance"?, "size"?} — the shape model.section.outline.create would make of the same parameters, before it is made. Changes nothing in the model. Replies `loops` (the outline, then its holes, measured from the centroid), `points`, `width` and `height` (along y and z), `area`, `centroid` (in the outline's own coordinates), `iy`, `iz`, `iyz`, `principal` {`angle` from y to the major axis, `i11` ≥ `i22`}, `size` (the element size the section would be solved on), `shear_centre` (from the centroid, solved on a coarse mesh, so create's differs a little; null with a `note` saying why when a coarse mesh does not do) and `skipped` (the sketch's curves left out, with why). Refuses what create refuses of the shape"#,
+    form: Some(super::forms::SECTION_OUTLINE_PREVIEW),
+    kind: CommandKind::Model,
+    requires: &[],
+    run: |s: &mut Session, p: &Value| previewed(s, p),
+};
+
+/// What `model.section.outline.preview` replies for `params` (typed in the session's input units), in the display units:
+/// nothing journalled, undone or reported, for a form's live picture.
+pub fn preview(s: &Session, params: &Value) -> Result<Value> {
+    let params = crate::units::convert_params(super::forms::SECTION_OUTLINE_PREVIEW, params, s.input_units(), crate::units::si())?;
+    let mut reply = previewed(s, &params)?;
+    crate::units::convert_reply(SECTION_OUTLINE_PREVIEW.id, &mut reply, crate::units::si(), s.units())?;
+    Ok(reply)
+}
+
+fn previewed(s: &Session, p: &Value) -> Result<Value> {
+    let (loops, skipped) = drawn_loops(s, p)?;
+    let Centred { loops, centroid, geometric: g } = centred(&loops)?;
+    let size = element_size(p, &loops, g.area)?;
+    let (lo, hi) = bounds(&loops);
+    let points: usize = loops.iter().map(Vec::len).sum();
+    let (shear_centre, note) = if points > MAX_PREVIEW_POINTS {
+        (None, Some(format!("the shear centre of an outline of more than {MAX_PREVIEW_POINTS} points is solved when the section is made")))
+    } else {
+        // Equilateral triangles of side h cover √3 h²/4 each.
+        let coarse = libm::sqrt(4.0 * g.area / (libm::sqrt(3.0) * PREVIEW_ELEMENTS));
+        match solve_section_within(s, &loops, size.max(coarse), MAX_PREVIEW_ELEMENTS) {
+            Ok(r) => (Some(r.fine.shear_centre), None),
+            Err(e) => (None, Some(format!("the shear centre is not previewed: {e}"))),
+        }
+    };
+    let (angle, i11, i22) = g.principal();
+    Ok(json!({
+        "loops": loops,
+        "points": points,
+        "width": hi[0] - lo[0],
+        "height": hi[1] - lo[1],
+        "area": g.area,
+        "centroid": centroid,
+        "iy": g.iy,
+        "iz": g.iz,
+        "iyz": g.iyz,
+        "principal": {"angle": angle, "i11": i11, "i22": i22},
+        "size": size,
+        "shear_centre": shear_centre,
+        "note": note,
+        "skipped": skipped,
+    }))
+}
+
+/// The section's loops as they are drawn, from the typed outline or the sketch, and the sketch's curves left out.
+fn drawn_loops(s: &Session, p: &Value) -> Result<(Vec<Vec<[f64; 2]>>, Vec<Value>)> {
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    match (given("outline"), given("sketch")) {
+        (Some(_), Some(_)) => Err(EngineError::Params("give `outline` (with `holes`) or `sketch`, not both".into())),
+        (None, None) => Err(EngineError::Params("give either the section's `outline` or the `sketch` it is drawn in".into())),
+        (Some(_), None) => {
+            if ["curves", "chord_tolerance"].into_iter().any(|k| given(k).is_some()) {
+                return Err(EngineError::Params("`curves` and `chord_tolerance` are for a `sketch`".into()));
+            }
+            Ok((section_loops(p)?, Vec::new()))
+        }
+        (None, Some(sketch)) => {
+            if given("holes").is_some() {
+                return Err(EngineError::Params("`holes` are for an `outline`: a sketch's inner loops are its holes".into()));
+            }
+            let sketch = sketch.as_str().ok_or_else(|| EngineError::param("sketch", ProblemKind::NotText))?;
+            from_sketch(s, sketch, p)
+        }
+    }
+}
+
+/// A section's loops about its centroid, where the beams' nodes are.
+struct Centred {
+    loops: Vec<Vec<[f64; 2]>>,
+    /// In the coordinates the outline is drawn in.
+    centroid: [f64; 2],
+    geometric: fieldcraft_model::outline::Geometric,
+}
+
+fn centred(loops: &[Vec<[f64; 2]>]) -> Result<Centred> {
+    let mut loops = oriented_loops(loops)?;
+    // From one of its points first, so that a section drawn far from the origin keeps its digits.
+    let from = loops.first().and_then(|l| l.first()).copied().unwrap_or_default();
+    shift(&mut loops, from);
+    let geometric = section::polygon_properties(&loops).map_err(super::define::section_error)?;
+    shift(&mut loops, geometric.centroid);
+    let centroid = [from[0] + geometric.centroid[0], from[1] + geometric.centroid[1]];
+    Ok(Centred { loops, centroid, geometric })
+}
+
+/// The element size given, else a share of the mean wall.
+fn element_size(p: &Value, loops: &[Vec<[f64; 2]>], area: f64) -> Result<f64> {
+    Ok(opt::<f64>(p, "size")?.unwrap_or_else(|| 2.0 * area / perimeter(loops) / WALL_ELEMENTS))
+}
+
+/// The lowest and the highest y and z of the loops.
+fn bounds(loops: &[Vec<[f64; 2]>]) -> ([f64; 2], [f64; 2]) {
+    loops
+        .iter()
+        .flatten()
+        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([0, 1].map(|k| lo[k].min(p[k])), [0, 1].map(|k| hi[k].max(p[k]))))
+}
+
+fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
     let n = name(p)?;
     // What the model refuses whatever the shape, before anything is solved.
     match s.model.section(n) {
@@ -72,36 +184,9 @@ fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
         Some(_) if !replace => return Err(fieldcraft_model::Error::Invalid(format!("section `{n}` already exists")).into()),
         _ => {}
     }
-    let (loops, skipped) = match (given("outline"), given("sketch")) {
-        (Some(_), Some(_)) => return Err(EngineError::Params("give `outline` (with `holes`) or `sketch`, not both".into())),
-        (None, None) => return Err(EngineError::Params("give either the section's `outline` or the `sketch` it is drawn in".into())),
-        (Some(_), None) => {
-            if ["curves", "chord_tolerance"].into_iter().any(|k| given(k).is_some()) {
-                return Err(EngineError::Params("`curves` and `chord_tolerance` are for a `sketch`".into()));
-            }
-            (section_loops(p)?, Vec::new())
-        }
-        (None, Some(sketch)) => {
-            if given("holes").is_some() {
-                return Err(EngineError::Params("`holes` are for an `outline`: a sketch's inner loops are its holes".into()));
-            }
-            let sketch = sketch.as_str().ok_or_else(|| EngineError::param("sketch", ProblemKind::NotText))?;
-            from_sketch(s, sketch, p)?
-        }
-    };
-
-    // About the centroid, where the beams' nodes are.
-    let mut loops = oriented_loops(&loops)?;
-    // From one of its points first, so that a section drawn far from the origin keeps its digits.
-    let from = loops.first().and_then(|l| l.first()).copied().unwrap_or_default();
-    shift(&mut loops, from);
-    let drawn = section::polygon_properties(&loops).map_err(super::define::section_error)?;
-    shift(&mut loops, drawn.centroid);
-    let centroid = [from[0] + drawn.centroid[0], from[1] + drawn.centroid[1]];
-    let size = match opt::<f64>(p, "size")? {
-        Some(size) => size,
-        None => 2.0 * drawn.area / perimeter(&loops) / WALL_ELEMENTS,
-    };
+    let (loops, skipped) = drawn_loops(s, p)?;
+    let Centred { loops, centroid, geometric } = centred(&loops)?;
+    let size = element_size(p, &loops, geometric.area)?;
     let r = solve_section(s, &loops, size, p)?;
     let (g, fine) = (r.geometric, r.fine);
     let (shear_y, shear_z) = (fine.shear.y, fine.shear.z);
@@ -120,10 +205,7 @@ fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
         reference_point: None,
     };
     let points: usize = loops.iter().map(Vec::len).sum();
-    let (lo, hi) = loops
-        .iter()
-        .flatten()
-        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([0, 1].map(|k| lo[k].min(p[k])), [0, 1].map(|k| hi[k].max(p[k]))));
+    let (lo, hi) = bounds(&loops);
     let extent = libm::hypot(hi[0] - lo[0], hi[1] - lo[1]);
     let outline = SectionOutline { loops, size, shear_centre: fine.shear_centre };
     if replace {
@@ -332,7 +414,7 @@ mod tests {
     use fieldcraft_geometry::{Piece, SketchCurve, SketchCurves};
     use serde_json::json;
 
-    use super::{SectionKind, closed_loops};
+    use super::{MAX_PREVIEW_POINTS, SectionKind, closed_loops, preview};
     use crate::Session;
 
     fn with_beam(mut s: Session) -> Session {
@@ -476,6 +558,59 @@ mod tests {
         // 6 % of the two flexibilities' mean in a separate solution (numpy, a structured mesh of the parallelogram).
         let share = a.shear_yz.abs() * (coupled.shear_y * coupled.shear_z).sqrt() / coupled.area;
         assert!((share - 0.0615).abs() < 1e-3, "{share}");
+    }
+
+    #[test]
+    fn a_preview_shows_what_create_makes_and_keeps_nothing() {
+        let close = |got: f64, want: f64, tol: f64| (got - want).abs() <= tol * want.abs();
+        let mut s = with_beam(Session::default());
+        // A channel: its shear centre is off its centroid, outside the web.
+        let channel = json!([[100, 0], [150, 0], [150, 5], [105, 5], [105, 95], [150, 95], [150, 100], [100, 100]]);
+        let before = (s.revision(), s.journal.len(), s.undo_depth());
+        let seen = preview(&s, &json!({"outline": channel})).unwrap();
+        assert_eq!((s.revision(), s.journal.len(), s.undo_depth()), before, "the preview leaves no trace");
+        let made = s.execute("model.section.outline.create", &outline(json!({"outline": channel}))).unwrap();
+        assert_eq!(seen["points"], made["points"]);
+        // To rounding: the moments are taken before and after the shift to the centroid.
+        for (a, b) in [(&seen["area"], &made["area"]), (&seen["iy"], &made["iy"]), (&seen["iz"], &made["iz"]), (&seen["size"], &made["mesh"]["size"])]
+        {
+            assert!(close(a.as_f64().unwrap(), b.as_f64().unwrap(), 1e-9), "{seen} {made}");
+        }
+        assert!(close(seen["centroid"][0].as_f64().unwrap(), made["centroid"][0].as_f64().unwrap(), 1e-9), "{seen} {made}");
+        let at = |v: &serde_json::Value, k: usize| v["shear_centre"][k].as_f64().unwrap();
+        assert!(at(&made, 0) < -15.0, "{made}");
+        assert!((0..2).all(|k| (at(&seen, k) - at(&made, k)).abs() < 1.0), "{seen} {made}");
+        assert!(close(seen["width"].as_f64().unwrap(), 50.0, 1e-9) && close(seen["height"].as_f64().unwrap(), 100.0, 1e-9), "{seen}");
+        // About the centroid, in the display units.
+        let left = seen["loops"][0].as_array().unwrap().iter().map(|p| p[0].as_f64().unwrap()).fold(f64::INFINITY, f64::min);
+        assert!(close(left, 100.0 - seen["centroid"][0].as_f64().unwrap(), 1e-9), "{seen}");
+        // The command replies the same.
+        assert_eq!(s.execute("model.section.outline.preview", &json!({"outline": channel})).unwrap()["loops"], seen["loops"]);
+    }
+
+    #[test]
+    fn a_preview_refuses_the_shape_create_refuses_and_bounds_its_solve() {
+        let s = Session::default();
+        for (params, says) in [
+            (json!({}), "either the section's `outline`"),
+            (json!({"outline": [[0, 0], [1, 0]]}), "at least 3"),
+            (json!({"outline": [[0, 0], [10, 10], [10, 0], [0, 10]]}), "cross"),
+            (json!({"outline": [[0, 0], [10, 0], [10, 10]], "sketch": "Bar"}), "not both"),
+            (json!({"sketch": "Bar"}), "open a design"),
+        ] {
+            let e = preview(&s, &params).unwrap_err().to_string();
+            assert!(e.contains(says), "{params}: {e}");
+        }
+        // However fine the size asked for, the preview's own mesh is coarse.
+        let fine = preview(&s, &json!({"outline": [[0, 0], [20, 0], [20, 60], [0, 60]], "size": 1e-4})).unwrap();
+        assert!(fine["shear_centre"][0].as_f64().is_some_and(|y| y.abs() < 1e-3) && fine["note"].is_null(), "{fine}");
+        let round: Vec<[f64; 2]> = (0..=MAX_PREVIEW_POINTS)
+            .map(|k| std::f64::consts::TAU * k as f64 / (MAX_PREVIEW_POINTS + 1) as f64)
+            .map(|a| [50.0 * a.cos(), 50.0 * a.sin()])
+            .collect();
+        let many = preview(&s, &json!({"outline": round})).unwrap();
+        assert!(many["shear_centre"].is_null() && many["note"].as_str().is_some_and(|n| n.contains("when the section is made")), "{many}");
+        assert!(many["area"].as_f64().is_some_and(|a| (a - std::f64::consts::PI * 2500.0).abs() < 1.0));
     }
 
     fn design(commands: serde_json::Value) -> (crate::tests::TempDir, Session) {

@@ -100,7 +100,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Sections | Section — Solid, shell (shell thickness), beam, rod, 2D (plane stress, plane strain, axisymmetric) or axisymmetric shell section assigned to a set, with its element formulation | ready | `model.section.create`, `model.section.edit`, `model.section.delete`, `model.beam.orientation`, `model.beam.orientation.clear` |
 | Sections | Composite — Composite layups and continuum shells | coming soon (M8) |  |
 | Sections | Section Properties — A beam section's area, second moments, principal axes, torsion constant, shear centre, warping constant and shear flexibility, computed from its outline | ready | `model.section.compute` |
-| Sections | Outline Section — A beam section of any shape, angles, channels and tees included, from the points of its outline or a closed sketch | ready | `model.section.outline.create`, `model.section.outline.edit` |
+| Sections | Outline Section — A beam section of any shape, angles, channels and tees included, from the points of its outline or a closed sketch | ready | `model.section.outline.create`, `model.section.outline.edit`, `model.section.outline.preview` |
 | Sections | Orientation — Material orientations | coming soon (M8) |  |
 
 ## Interactions

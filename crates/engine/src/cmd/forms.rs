@@ -644,6 +644,23 @@ pub const SECTION_COMPUTE: &[Field] = &[
         .req(),
     int("max_elements", "Max elements", 4, 4_000_000).help("Cap on the elements of the finer mesh.").def("400000"),
 ];
+/// What an outline section is drawn from, in the forms that make one and the one that previews it.
+const OUTLINE_SKETCH: Field = reference("sketch", "Sketch", C::Sketch)
+    .help("The sketch the section is drawn in: closed curves, the largest loop the outer one, the others its holes.")
+    .hint("or type an outline");
+const OUTLINE_CURVES: Field = non_empty_list("curves", "Curves", &LINE_CURVE, super::section_outline::MAX_PROFILE_CURVES)
+    .help("The section's curves, when the sketch has others; construction geometry is never used.")
+    .hint("every drawn curve");
+const OUTLINE_CHORD: Field = positive("chord_tolerance", "Chord tolerance", D::Length)
+    .help("How far a straight side may stray from an arc or a spline of the sketch.")
+    .hint("1e-4 of the section's extent");
+const OUTLINE_POINTS: Field = table("outline", "Outline", D::Length, &["y", "z"], SECTION_POINTS + 1)
+    .help("The section's outer boundary in place of a sketch: three or more y, z points in order round it.")
+    .hint("instead of a sketch");
+const OUTLINE_HOLES: Field = list("holes", "Holes", &SECTION_HOLE, SECTION_HOLES).help("Holes in a typed outline, each three or more y, z points.");
+const OUTLINE_SIZE: Field = positive("size", "Element size", D::Length)
+    .help("Element size of the mesh the section's torsion and shear are solved on.")
+    .hint("a quarter of the mean wall");
 pub const SECTION_OUTLINE: &[Field] = &[
     NAME,
     reference("set", "Region", C::Set).help("The beams the section applies to.").req(),
@@ -652,27 +669,18 @@ pub const SECTION_OUTLINE: &[Field] = &[
         .help("A direction that sets the outline's first axis, its y or the sketch's x (not along the beam).")
         .req()
         .def("[0, 0, 1]"),
-    reference("sketch", "Sketch", C::Sketch)
-        .help("The sketch the section is drawn in: closed curves, the largest loop the outer one, the others its holes.")
-        .hint("or type an outline"),
-    non_empty_list("curves", "Curves", &LINE_CURVE, super::section_outline::MAX_PROFILE_CURVES)
-        .help("The section's curves, when the sketch has others; construction geometry is never used.")
-        .hint("every drawn curve"),
-    positive("chord_tolerance", "Chord tolerance", D::Length)
-        .help("How far a straight side may stray from an arc or a spline of the sketch.")
-        .hint("1e-4 of the section's extent"),
-    table("outline", "Outline", D::Length, &["y", "z"], SECTION_POINTS + 1)
-        .help("The section's outer boundary in place of a sketch: three or more y, z points in order round it.")
-        .hint("instead of a sketch"),
-    list("holes", "Holes", &SECTION_HOLE, SECTION_HOLES).help("Holes in a typed outline, each three or more y, z points."),
-    positive("size", "Element size", D::Length)
-        .help("Element size of the mesh the section's torsion and shear are solved on.")
-        .hint("a quarter of the mean wall"),
+    OUTLINE_SKETCH,
+    OUTLINE_CURVES,
+    OUTLINE_CHORD,
+    OUTLINE_POINTS,
+    OUTLINE_HOLES,
+    OUTLINE_SIZE,
     int("max_elements", "Max elements", 4, 4_000_000).help("Cap on the elements of the section mesh.").def("400000"),
     choice("beam_theory", "Beam theory", &[("timoshenko", "Timoshenko"), ("euler_bernoulli", "Euler–Bernoulli")])
         .help("Timoshenko: with shear deformation and rotary inertia. Euler–Bernoulli: shear-rigid, for slender members.")
         .def("\"timoshenko\""),
 ];
+pub const SECTION_OUTLINE_PREVIEW: &[Field] = &[OUTLINE_SKETCH, OUTLINE_CURVES, OUTLINE_CHORD, OUTLINE_POINTS, OUTLINE_HOLES, OUTLINE_SIZE];
 pub const BEAM_ORIENTATION: &[Field] = &[
     int("element", "Element", 1, u32::MAX as i64).help("Beam element (beam2 or beam3) whose local-1 orientation vector is overridden.").req(),
     xyz("orientation", "Orientation", D::None)

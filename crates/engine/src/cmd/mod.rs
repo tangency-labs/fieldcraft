@@ -45,6 +45,7 @@ pub use nodes::merge_preview as node_merge_preview;
 pub use octree::estimate as octree_estimate;
 pub use plan::untagged_faces;
 pub use relax::{Preview as RelaxPreview, preview as relax_preview, sphere as relax_sphere};
+pub use section_outline::preview as section_outline_preview;
 pub use sizes::automatic_size;
 pub use solve::{FluidEstimate, fluid_estimate};
 mod external;
@@ -236,6 +237,7 @@ pub static ALL: &[CommandSpec] = &[
     define::SECTION_COMPUTE,
     section_outline::SECTION_OUTLINE_CREATE,
     section_outline::SECTION_OUTLINE_EDIT,
+    section_outline::SECTION_OUTLINE_PREVIEW,
     define::BEAM_ORIENTATION,
     define::BEAM_ORIENTATION_CLEAR,
     define::REFERENCE_POINT_CREATE,
