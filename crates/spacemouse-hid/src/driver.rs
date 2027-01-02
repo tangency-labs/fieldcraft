@@ -32,6 +32,7 @@ pub(crate) struct Hub(Mutex<Waiting>);
 struct Waiting {
     connected: bool,
     /// The driver said its device went away, and has not named one since.
+    #[cfg(any(target_os = "macos", test))]
     removed: bool,
     reports: VecDeque<Vec<u8>>,
     /// The reader thread, waiting for a report or for the driver to take over.
@@ -43,7 +44,13 @@ pub(crate) static HUB: Hub = Hub::new();
 
 impl Hub {
     const fn new() -> Hub {
-        Hub(Mutex::new(Waiting { connected: false, removed: false, reports: VecDeque::new(), waker: None }))
+        Hub(Mutex::new(Waiting {
+            connected: false,
+            #[cfg(any(target_os = "macos", test))]
+            removed: false,
+            reports: VecDeque::new(),
+            waker: None,
+        }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Waiting> {
