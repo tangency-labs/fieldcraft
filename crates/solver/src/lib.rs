@@ -29,6 +29,8 @@
 // Matrix kernels read as the textbook formulas with index loops.
 #![allow(clippy::needless_range_loop)]
 
+pub mod acoustic;
+pub mod acoustic_response;
 pub mod analysis;
 pub mod buckle;
 pub mod cavity;
@@ -57,7 +59,10 @@ pub mod sparse;
 pub mod system;
 mod tem;
 pub mod tie;
+pub mod vibroacoustic;
 
+pub use acoustic::{AcousticInput, AcousticMode, AcousticResult, solve_acoustic_modes};
+pub use acoustic_response::{AcousticFrame, AcousticResponse, AcousticResponseInput, Lining, MovingWall, solve_acoustic_response};
 pub use analysis::{
     ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
     solve_static,
@@ -75,6 +80,7 @@ pub use magnetostatic::{BodyForce, ElementB, MagnetostaticResult, solve_magnetos
 pub use mass::{ElementGroup, MassBy, MissingMembers, ModelMass, PointMasses, Principal, RigidMass, model_mass};
 pub use nonlinear::{solve_nonlinear, solve_nonlinear_chain, solve_nonlinear_from};
 pub use psd::{PsdDamping, PsdInput, PsdInterpolation, PsdResult, solve_psd};
+pub use vibroacoustic::{NodeResponse, VibroacousticFrame, VibroacousticInput, VibroacousticResult, solve_vibroacoustic};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum Error {

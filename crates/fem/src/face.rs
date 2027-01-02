@@ -16,6 +16,29 @@ pub fn normal_weights(xyz: &[[f64; 3]]) -> Result<Vec<[f64; 3]>> {
     fieldcraft_model::nodal::face_normal_weights(xyz).map_err(|e| Error::Invalid(e.to_string()))
 }
 
+/// ∫ N_a N_b n dA over a face, n out of its element, row-major in (a, b): the nodal forces of a
+/// pressure Σ N_b p_b that pushes out of the element (a fluid's on the wall around it), and in
+/// (b, a) the flux through the face of the motion Σ N_a u_a.
+pub fn normal_coupling(xyz: &[[f64; 3]]) -> Result<Vec<[f64; 3]>> {
+    // Checked before the nodes-by-nodes allocation: a face of any other count is refused.
+    if !matches!(xyz.len(), 3 | 4 | 6 | 8) {
+        return Err(Error::Invalid(format!("a face has 3, 4, 6 or 8 nodes, not {}", xyz.len())));
+    }
+    let nodes = xyz.len();
+    let mut out = vec![[0.0; 3]; nodes * nodes];
+    fieldcraft_model::nodal::integrate_face(xyz, |n, nda| {
+        for (row, na) in out.chunks_exact_mut(nodes.max(1)).zip(n) {
+            for (v, nb) in row.iter_mut().zip(n) {
+                for c in 0..3 {
+                    v[c] += na * nb * nda[c];
+                }
+            }
+        }
+    })
+    .map_err(|e| Error::Invalid(e.to_string()))?;
+    Ok(out)
+}
+
 /// Consistent nodal forces of a uniform pressure (positive pushes into the element).
 pub fn pressure(xyz: &[[f64; 3]], magnitude: f64) -> Result<Vec<[f64; 3]>> {
     Ok(normal_weights(xyz)?.into_iter().map(|w| w.map(|c| -magnitude * c)).collect())
@@ -131,6 +154,25 @@ pub fn follower_edge_pressure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Σ_b N_b = 1, so a row of the coupling adds up to the node's share of a uniform pressure.
+    #[test]
+    fn the_coupling_adds_up_to_a_uniform_pressure() {
+        let quad = [[0., 0., 0.], [2., 0., 0.], [2., 3., 0.5], [0., 3., 0.], [1., 0., 0.1], [2., 1.5, 0.2], [1., 3., 0.2], [0., 1.5, 0.]];
+        for face in [&quad[..], &quad[..4], &quad[..3]] {
+            let n = face.len();
+            let coupling = normal_coupling(face).unwrap();
+            for (a, w) in normal_weights(face).unwrap().iter().enumerate() {
+                for c in 0..3 {
+                    let sum: f64 = (0..n).map(|b| coupling[a * n + b][c]).sum();
+                    assert!((sum - w[c]).abs() < 1e-13, "{n} nodes, {a}, {c}: {sum} vs {}", w[c]);
+                    for b in 0..n {
+                        assert!((coupling[a * n + b][c] - coupling[b * n + a][c]).abs() < 1e-14);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn pressure_on_flat_faces_is_the_textbook_split() {

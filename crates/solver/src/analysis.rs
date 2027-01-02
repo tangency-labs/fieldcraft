@@ -858,9 +858,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     })
 }
 
-struct ShiftInvert<'a> {
-    m: &'a Csr,
-    factor: &'a Factor,
+pub(crate) struct ShiftInvert<'a> {
+    pub(crate) m: &'a Csr,
+    pub(crate) factor: &'a Factor,
 }
 
 impl Operator for ShiftInvert<'_> {

@@ -2115,6 +2115,69 @@ mod tests {
         assert_eq!(again.value["expected"]["agrees"], true);
     }
 
+    /// The acoustic solves run off the window thread from their forms too, and their job brings back only the reply. A
+    /// closed pipe sounds at half a wave, c/2L = 857.5 Hz; four linear elements along it read about 2.6 % high.
+    #[test]
+    fn an_acoustic_solve_from_its_form_is_a_job() {
+        assert!(crate::files::is_long("solve.acoustic_modes") && crate::files::is_long("solve.acoustic_response"));
+        let mut app = ModelApp::new(bar_with_motor());
+        let before = app.session.model.clone();
+        app.open_form("solve.acoustic_modes", json!({"sound_speed": 343000, "modes": 1}));
+        app.submit_dialog();
+        assert_eq!(app.loading.as_ref().unwrap().command, "solve.acoustic_modes");
+        app.wait_loaded();
+        let reply = app.reply.as_ref().expect("the reply is open");
+        let hertz = reply.value["modes"][0]["frequency"].as_f64().unwrap();
+        assert!((hertz / 857.5 - 1.0).abs() < 0.05, "{hertz}");
+        assert!(app.session.model == before);
+    }
+
+    /// The coupled solve of a structure and its fluid is such a job too: a metal block pushed at one end, with water
+    /// behind it.
+    #[test]
+    fn a_vibroacoustic_solve_from_its_form_is_a_job() {
+        assert!(crate::files::is_long("solve.vibroacoustic"));
+        let mut s = fieldcraft_engine::Session::default();
+        let block = |body: &str, a: f64, b: f64, faces: serde_json::Value| {
+            let corners = json!([[a, 0, 0], [b, 0, 0], [b, 50, 0], [a, 50, 0], [a, 0, 50], [b, 0, 50], [b, 50, 50], [a, 50, 50]]);
+            json!({"body": body, "kind": "hex20", "corners": corners, "divisions": [2, 1, 1], "faces": faces})
+        };
+        for (command, params) in [
+            ("mesh.block", block("Metal", 0.0, 100.0, json!({"6": "push"}))),
+            ("mesh.block", block("Water", 100.0, 300.0, json!({"4": "far"}))),
+            ("model.set.create", json!({"name": "Metal", "geometry": [{"body": "Metal"}]})),
+            ("model.set.create", json!({"name": "Push", "geometry": [{"body": "Metal", "face": "push"}]})),
+            ("model.set.create", json!({"name": "Far", "geometry": [{"body": "Water", "face": "far"}]})),
+            (
+                "model.material.create",
+                json!({"name": "Alloy", "elastic": {"type": "isotropic", "young": 70000, "poisson": 0}, "density": "2700 kg/m³"}),
+            ),
+            ("model.section.create", json!({"name": "block", "set": "Metal", "material": "Alloy", "kind": {"type": "solid"}})),
+            (
+                "model.boundary_condition.create",
+                json!({"name": "guide", "type": "displacement", "target": {"set": "Metal"}, "values": [null, 0, 0, null, null, null]}),
+            ),
+            ("model.load.create", json!({"name": "push", "type": "pressure", "set": "Push", "magnitude": "1000 Pa"})),
+            (
+                "model.step.create",
+                json!({"name": "Shake", "procedure": {"type": "harmonic", "start_hz": 50, "stop_hz": 100, "points": 2},
+                    "boundary_conditions": ["guide"], "loads": ["push"]}),
+            ),
+        ] {
+            s.execute(command, &params).unwrap();
+        }
+        let mut app = ModelApp::new(s);
+        let before = app.session.model.clone();
+        let water = json!({"sound_speed": "1482 m/s", "density": "998 kg/m³", "linings": [{"set": "Far", "resistance": 1}]});
+        app.open_form("solve.vibroacoustic", water);
+        app.submit_dialog();
+        assert_eq!(app.loading.as_ref().unwrap().command, "solve.vibroacoustic");
+        app.wait_loaded();
+        let reply = app.reply.as_ref().expect("the reply is open");
+        assert_eq!(reply.value["response"].as_array().unwrap().len(), 2);
+        assert!(app.session.model == before);
+    }
+
     /// Mass Properties shows the numbers with their units, whether the expected mass is met, what is
     /// not counted, and a table each for the sections and the point masses.
     #[test]

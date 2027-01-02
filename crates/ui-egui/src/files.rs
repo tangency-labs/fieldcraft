@@ -266,6 +266,9 @@ pub const BACKGROUND: &[&str] = &[
     "results.import.vtu",
     "mesh.import.orphan",
     "deck.read",
+    "solve.acoustic_modes",
+    "solve.acoustic_response",
+    "solve.vibroacoustic",
     "mesh.tet.generate",
     "mesh.hex.generate",
     "mesh.hex.sweep",
@@ -1083,6 +1086,8 @@ fn spawn(
                 "results.path" => (v, Product::PathPlot(s.path_plot.take(), std::mem::take(&mut s.path_index))),
                 "model.mass" => (v, Product::Mass(s.units().clone())),
                 CONTOUR => (v, Product::Contour),
+                // Only a reply, like the mass report.
+                "solve.acoustic_modes" | "solve.acoustic_response" | "solve.vibroacoustic" => (v, Product::Mass(s.units().clone())),
                 _ => {
                     // What the window draws of the new session is built here too, not in a frame. A fatigue field that
                     // cannot be is said by the plot.

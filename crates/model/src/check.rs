@@ -13,6 +13,9 @@ use crate::connector::axis_zero;
 use crate::loads::Distribution;
 use crate::{BoundaryCondition, Elastic, ElementKind, Error, Extent, Load, Model, Procedure, Result, SectionKind, Target};
 
+/// The warning of a harmonic step with no load.
+pub const NOTHING_RESPONDS: &str = "nothing loads the model in this step, so its response is zero";
+
 /// Phrase starting the warning and refusal for contact in a linear static step, matched by UI
 /// quick-fixes to offer switching the step to nonlinear static.
 pub const CONTACT_LINEAR_STEP_HINT: &str = "contact needs a nonlinear static step";
@@ -93,9 +96,35 @@ pub struct Resolved {
     /// Whether the model's axisymmetric sections carry twist (the hoop displacement as a third
     /// unknown); a model has it in all of them or in none.
     pub twist: bool,
+    /// What the sets lost with the fluid that [`Model::resolve_beside`] leaves out, for those that lost all of it.
+    pub(crate) lost: BTreeMap<String, Lost>,
+}
+
+/// What a set has none of any more, without the fluid.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Lost {
+    nodes: bool,
+    faces: bool,
+    elements: bool,
 }
 
 impl Resolved {
+    /// Whether what `load` acts on went with the fluid: the nodes of its set, or the elements or faces it is made from.
+    pub fn lost_load(&self, load: &Load) -> bool {
+        let by_element = matches!(
+            load,
+            Load::BodyForce { .. } | Load::Gravity { .. } | Load::Centrifugal { .. } | Load::PipePressure { .. } | Load::CurrentDensity { .. }
+        );
+        load.set().and_then(|s| self.lost.get(s)).is_some_and(|l| l.nodes || if by_element { l.elements } else { l.faces })
+    }
+
+    /// Whether what `condition` holds went with the fluid: the nodes of its set, or the faces of a frictionless support.
+    /// The others hold the nodes, those of a face of the fluid on the structure as well.
+    pub fn lost_condition(&self, condition: &BoundaryCondition) -> bool {
+        let by_face = matches!(condition, BoundaryCondition::Frictionless { .. });
+        condition.target().set().and_then(|s| self.lost.get(s)).is_some_and(|l| l.nodes || (by_face && l.faces))
+    }
+
     /// Whether the model is a 2D model (its sections are plane stress, plane strain or
     /// axisymmetric).
     pub fn is_planar(&self) -> bool {
@@ -243,6 +272,16 @@ fn first_labels(labels: &[u32]) -> String {
     }
 }
 
+/// The resolved model with its warnings, or every error of its check.
+fn ready((mut resolved, diagnostics): (Resolved, Vec<Diagnostic>)) -> Result<Resolved> {
+    let errors: Vec<String> = diagnostics.iter().filter(|d| d.severity == Severity::Error).map(ToString::to_string).collect();
+    if !errors.is_empty() {
+        return Err(Error::Invalid(format!("the model is not ready for analysis: {}", errors.join("; "))));
+    }
+    resolved.warnings = diagnostics;
+    Ok(resolved)
+}
+
 #[derive(Default)]
 struct Diagnostics(Vec<Diagnostic>);
 
@@ -298,7 +337,16 @@ impl Model {
     /// Resolve the model for writing or solving. Fails with every error the check finds, and on a
     /// model that is one sector of a cyclic part ([`Model::resolve_sector`] takes that one).
     pub fn resolve(&self) -> Result<Resolved> {
-        let resolved = self.resolve_sector()?;
+        self.resolve_beside(&BTreeSet::new())
+    }
+
+    /// [`Model::resolve`] for the structure beside a fluid of the elements `fluid`, which need no
+    /// section: they, their faces and edges, and the nodes only they have are left out of every
+    /// resolved set, so loads and boundary conditions act on the structure alone. Those with nothing left to act on
+    /// are not checked: a step that uses one is for the caller to refuse ([`Resolved::lost_load`],
+    /// [`Resolved::lost_condition`]).
+    pub fn resolve_beside(&self, fluid: &BTreeSet<u32>) -> Result<Resolved> {
+        let resolved = ready(self.analyze_beside(fluid))?;
         match self.cyclic_symmetries.keys().next() {
             None => Ok(resolved),
             Some(name) => Err(Error::Invalid(format!(
@@ -311,13 +359,7 @@ impl Model {
     /// [`Model::resolve`] for a caller that ties a sector's cuts, or refuses the model's cyclic
     /// symmetries itself.
     pub fn resolve_sector(&self) -> Result<Resolved> {
-        let (mut resolved, diagnostics) = self.analyze();
-        let errors: Vec<String> = diagnostics.iter().filter(|d| d.severity == Severity::Error).map(ToString::to_string).collect();
-        if !errors.is_empty() {
-            return Err(Error::Invalid(format!("the model is not ready for analysis: {}", errors.join("; "))));
-        }
-        resolved.warnings = diagnostics;
-        Ok(resolved)
+        ready(self.analyze())
     }
 
     /// The mesh nodes with rotational degrees of freedom: those of shells (2D elements that are
@@ -346,6 +388,36 @@ impl Model {
     }
 
     pub(crate) fn analyze(&self) -> (Resolved, Vec<Diagnostic>) {
+        self.analyze_beside(&BTreeSet::new())
+    }
+
+    /// Leave the elements `fluid`, and the nodes only they have, out of `sets`; what that takes all of from a set.
+    fn leave_out(&self, fluid: &BTreeSet<u32>, sets: &mut BTreeMap<String, ResolvedSet>) -> BTreeMap<String, Lost> {
+        let mut all = BTreeMap::new();
+        if fluid.is_empty() {
+            return all;
+        }
+        let nodes = |inside: bool| -> BTreeSet<u32> {
+            self.elements.iter().filter(|(l, _)| fluid.contains(l) == inside).flat_map(|(_, e)| e.nodes.iter().copied()).collect()
+        };
+        let (wet, dry) = (nodes(true), nodes(false));
+        for (name, set) in sets {
+            let had = [!set.nodes.is_empty(), !set.faces.is_empty(), !set.elements.is_empty()];
+            set.elements.retain(|e| !fluid.contains(e));
+            set.faces.retain(|f| !fluid.contains(&f.element));
+            set.edges.retain(|e| !fluid.contains(&e.element));
+            set.nodes.retain(|n| dry.contains(n) || !wet.contains(n));
+            let [nodes, faces, elements] = had;
+            let lost =
+                Lost { nodes: nodes && set.nodes.is_empty(), faces: faces && set.faces.is_empty(), elements: elements && set.elements.is_empty() };
+            if lost != Lost::default() {
+                all.insert(name.clone(), lost);
+            }
+        }
+        all
+    }
+
+    fn analyze_beside(&self, fluid: &BTreeSet<u32>) -> (Resolved, Vec<Diagnostic>) {
         let mut d = Diagnostics::default();
         let mut resolved = Resolved::default();
         let shown = self.display_units.clone().unwrap_or_default();
@@ -408,6 +480,7 @@ impl Model {
             }
             resolved.sets.insert(name.clone(), r);
         }
+        resolved.lost = self.leave_out(fluid, &mut resolved.sets);
         // The elements of 2D sections.
         for sec in self.sections.values() {
             if let (Some(extent), Some(r)) = (sec.kind.extent(), resolved.sets.get(&sec.set)) {
@@ -529,7 +602,8 @@ impl Model {
             }
         }
         let fluid_cells = self.fluid_cells();
-        let unsectioned: Vec<u32> = self.elements.keys().filter(|e| !owner.contains_key(e) && !fluid_cells.contains(e)).copied().collect();
+        let unsectioned: Vec<u32> =
+            self.elements.keys().filter(|e| !owner.contains_key(e) && !fluid_cells.contains(e) && !fluid.contains(e)).copied().collect();
         if !unsectioned.is_empty() {
             d.error("model", format!("elements {} have no section", first_labels(&unsectioned)));
         }
@@ -753,6 +827,9 @@ impl Model {
         // Boundary conditions.
         for (name, bc) in &self.boundary_conditions {
             let subject = format!("boundary condition `{name}`");
+            if resolved.lost_condition(bc) {
+                continue;
+            }
             if let Target::Set(s) = bc.target()
                 && set_of(s).nodes.is_empty()
             {
@@ -784,6 +861,9 @@ impl Model {
         let mut nodal_loads = BTreeMap::new();
         for (name, load) in &self.loads {
             let subject = format!("load `{name}`");
+            if resolved.lost_load(load) {
+                continue;
+            }
             match self.nodal_values(load, &resolved) {
                 Ok(Some(values)) => {
                     nodal_loads.insert(name.clone(), values);
@@ -1006,7 +1086,7 @@ impl Model {
                 // The loads drive the response; the boundary conditions hold at zero.
                 Procedure::Harmonic(_) => {
                     if s.loads.is_empty() {
-                        d.warning(&subject, "nothing loads the model in this step, so its response is zero");
+                        d.warning(&subject, NOTHING_RESPONDS);
                     }
                     if prescribes_motion {
                         d.error(

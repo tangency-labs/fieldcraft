@@ -113,12 +113,19 @@ impl HarmonicResult {
 
 /// The amplitude |U| and phase atan2(Y, X) (radians, in (−π, π]) of one complex component.
 pub fn amplitude_and_phase(re: f64, im: f64) -> (f64, f64) {
-    ((re * re + im * im).sqrt(), libm::atan2(im, re))
+    (libm::hypot(re, im), libm::atan2(im, re))
 }
 
 /// The step's load vector as the real and imaginary parts of Σ F e^{iφ}: each load's own vector
 /// (as a static step distributes it) turned by its phase, the loads in name order.
-fn phased_loads(model: &Model, resolved: &Resolved, mesh: &Mesh, step: &Step, harmonic: &Harmonic, active: &[bool]) -> Result<(Vec<f64>, Vec<f64>)> {
+pub(crate) fn phased_loads(
+    model: &Model,
+    resolved: &Resolved,
+    mesh: &Mesh,
+    step: &Step,
+    harmonic: &Harmonic,
+    active: &[bool],
+) -> Result<(Vec<f64>, Vec<f64>)> {
     let n = mesh.dofs();
     let (mut re, mut im) = (vec![0.0; n], vec![0.0; n]);
     for name in &step.loads {
@@ -157,7 +164,7 @@ fn check_refined(f: f64, error: f64) -> Result<()> {
 }
 
 /// The warning for the worst backward error of a sweep, when it is above [`REPORTED_BACKWARD_ERROR`].
-fn refined_warning(worst: f64) -> Option<String> {
+pub(crate) fn refined_warning(worst: f64) -> Option<String> {
     (worst > REPORTED_BACKWARD_ERROR).then(|| {
         format!("the largest relative backward error of the harmonic solves is {worst:e} after iterative refinement (round-off is about 1e-16): the response is less accurate than usual near a natural frequency")
     })
