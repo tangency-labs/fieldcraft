@@ -46,6 +46,16 @@ impl TemperatureTable {
         sorted_value(&self.0, kelvin)
     }
 
+    /// How fast the value rises with the temperature at `kelvin`, 0 where it is held outside the table; at a point,
+    /// that of the line below it.
+    pub fn slope(&self, kelvin: f64) -> f64 {
+        let i = self.0.partition_point(|p| p[0] < kelvin);
+        match (i.checked_sub(1).and_then(|i| self.0.get(i)), self.0.get(i)) {
+            (Some(a), Some(b)) => (b[1] - a[1]) / (b[0] - a[0]),
+            _ => 0.0,
+        }
+    }
+
     /// Whether `kelvin` lies within the table's temperatures.
     pub fn covers(&self, kelvin: f64) -> bool {
         let [a, b] = self.range();
@@ -192,6 +202,9 @@ mod tests {
         assert!(!t.covers(f64::NAN));
         assert_eq!(t.value(f64::INFINITY), 2.0);
         assert_eq!(t.range(), [300.0, 500.0]);
+        for (kelvin, slope) in [(300.0, 0.0), (350.0, 0.02), (400.0, 0.02), (450.0, -0.01), (501.0, 0.0), (f64::NAN, 0.0)] {
+            assert_eq!(t.slope(kelvin), slope, "{kelvin}");
+        }
     }
 
     #[test]
