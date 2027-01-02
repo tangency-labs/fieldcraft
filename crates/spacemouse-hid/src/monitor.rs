@@ -46,8 +46,8 @@ pub const MAX_CALIBRATIONS: usize = 16;
 /// Which device was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceSummary {
-    /// Product name from the id table ("3Dconnexion device" for an id not in it), or another
-    /// vendor's own product string ([`crate::ids::display_name`]).
+    /// Product name from the id table, or the device's own product string for an id not in it
+    /// ([`crate::ids::display_name`]).
     pub name: String,
     pub vendor_id: u16,
     pub product_id: u16,

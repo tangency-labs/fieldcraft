@@ -1,7 +1,8 @@
 # 3D mouse
 
 FieldCraft reads a 3D mouse (a 3Dconnexion SpaceMouse, or another device that declares itself a
-HID multi-axis controller) directly, on the desktop app. Plug it in and move the cap: the model
+HID multi-axis controller) on the desktop app: directly, or on a Mac through the 3Dconnexion driver
+while that is installed and running. Plug it in and move the cap: the model
 moves like an object in your hand. Push the cap right and the model moves right, pull it towards
 you and the model comes closer, twist it and the model turns the same way, tilt it forwards and
 the model tips forwards.

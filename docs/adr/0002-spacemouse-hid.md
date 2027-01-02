@@ -36,7 +36,7 @@ vendor driver when it is running. Everything it links must be permissively licen
   total (tested on every prefix, all ids and lengths, and a pseudo-random sweep).
 - **Match by usage, not product id.** Usage page 0x01 / usage 0x08 (Multi-axis Controller), any
   vendor; a device with that usage needs no listed product id. Product ids name the device:
-  unknown 3Dconnexion ids work as "3Dconnexion device", another vendor's device shows its own
+  a device whose id the table does not list shows its own
   product string. One exception: an interface whose usage the platform could not read (page and
   usage both 0) is opened only when it is a 3Dconnexion-class product the id table lists as a 3D
   mouse, or a receiver named for one 3D mouse (such as `256F:C62F`, the SpaceMouse Wireless
@@ -149,6 +149,31 @@ UI kit as `solidcraft_ui_kit::space_mouse` (SolidCraft v0.51.2 on), written `spa
   button's own number), which is also the raw bit position on the fixed path for 3Dconnexion's
   contiguous button fields. Button numbers past 32 (the SpaceMouse Enterprise's) are not in the
   mask; `space_mouse::ButtonSet` covers them for the device buttons.
+
+## Addendum: the driver on macOS
+
+Status: proposed 2027-01-02 on tangency-labs/fieldcraft#2414.
+
+On macOS the driver's helper opens the device exclusively while it runs, so `async-hid` cannot open
+it and the reader finds nothing. The driver passes the cap and the buttons on to the programs that
+register with it. The reader therefore has a second source (`crates/spacemouse-hid/src/driver.rs`):
+
+- **The client is SolidCraft's `solidcraft-3dx-client`** (ADR 0001). It loads
+  `/Library/Frameworks/3DconnexionClient.framework`, which the driver installs, at run time.
+  Nothing links against it, nothing of 3Dconnexion is bundled, and the declarations are
+  SolidCraft's own. The SDK stays rejected (below). The `unsafe` for the calls is the client's.
+- **One reader for both.** What the driver sends becomes reports in the fixed format, so
+  calibration, button edges, disconnects and stopping work as for a device that is read directly.
+  While the driver has a device the HID device is not read, so a push never counts twice.
+- **Without the driver nothing changes**: the client reports that it is not installed, and the
+  device is read directly.
+- **When it registers.** With the first reader that starts, so not while the 3D mouse is switched
+  off in the settings. It leaves the driver when the program ends. The client can start once per
+  process, so switching the 3D mouse off later stops the reader and keeps the registration.
+- **Signing.** The framework is signed by 3Dconnexion, and the hardened runtime loads only our own
+  libraries. The app has the entitlement `com.apple.security.cs.disable-library-validation` for it.
+- **Which device it is** the driver does not say. It is taken from the HID devices that are
+  listed; with several 3D mice attached the buttons have the general defaults.
 
 ## Addendum: the driver's per-application profile
 
