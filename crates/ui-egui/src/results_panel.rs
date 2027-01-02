@@ -1737,6 +1737,10 @@ fn reactions_table(ui: &mut egui::Ui, r: &Value, plot: &Plot) {
     let moment_scale = largest(&mut rows.iter().filter_map(|r| r.2));
     let (force, moment) = (unit_of(Quantity::Force, &plot.units), unit_of(Quantity::Moment, &plot.units));
     let about = vector(&r["about"]).unwrap_or_default();
+    // Sums of a result the model has changed since: said first, as the legend says it.
+    if r["stale"].as_bool().unwrap_or(false) {
+        kit::status_line(ui, "Stale: the model changed since this step was solved. Solve again for its reactions", kit::StatusTone::Warning);
+    }
     kit::status_line(ui, &format!("Moments about ({})", components(&about, 0.0)), kit::StatusTone::Dim);
     let cells = |v: Option<[f64; 3]>, scale: f64| -> Vec<String> {
         (0..3).map(|k| v.and_then(|v| v.get(k).copied()).map_or("—".into(), |x| number_in(x, scale))).collect()
