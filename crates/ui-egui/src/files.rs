@@ -263,6 +263,10 @@ fn fresh(command: &str) -> bool {
 
 /// Commands a form runs in the background: they can take a while on a large part.
 pub const BACKGROUND: &[&str] = &[
+    "solve.plasma_gap",
+    "solve.vlasov",
+    "solve.charged_particles",
+    "solve.electrostatic",
     "results.import.vtu",
     "mesh.import.orphan",
     "deck.read",
@@ -1742,15 +1746,25 @@ impl ModelApp {
         };
         let Some(l) = self.loading.take() else { return false };
         // The panel, status line and control channel must all see the same numbers and labels.
-        if let Some(Ok((value, Product::Mass(from)))) = &mut outcome
-            && from != self.session.units()
-        {
-            // convert_reply leaves a command's own units object intact. Replace the one it generated on the worker.
-            if let Some(fields) = value.as_object_mut() {
-                fields.remove("units");
-            }
-            if let Err(e) = fieldcraft_engine::units::convert_reply(l.command, value, from, self.session.units()) {
-                outcome = Some(Err(e.to_string()));
+        if let Some(Ok((value, product))) = &mut outcome {
+            let (from, to) = match product {
+                Product::Mass(from) => (Some(from.clone()), self.session.units().clone()),
+                // The default units may have changed since the solver started: the window's stay.
+                Product::Session(solved, _) if l.command.starts_with("solve.") => {
+                    let from = solved.units().clone();
+                    solved.default_units = self.session.default_units.clone();
+                    (Some(from), solved.units().clone())
+                }
+                _ => (None, self.session.units().clone()),
+            };
+            if let Some(from) = from.filter(|from| *from != to) {
+                // convert_reply leaves a command's own units object intact. Replace the one it generated on the worker.
+                if let Some(fields) = value.as_object_mut() {
+                    fields.remove("units");
+                }
+                if let Err(e) = fieldcraft_engine::units::convert_reply(l.command, value, &from, &to) {
+                    outcome = Some(Err(e.to_string()));
+                }
             }
         }
         let reply = match &outcome {
@@ -1921,7 +1935,9 @@ impl ModelApp {
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
         // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        // A solver's job shows its whole reply too, as it does when it runs on the window's thread.
+        let solved = o.command.starts_with("solve.") && crate::reply::is_rich(&o.reply);
+        if solved || crate::message::keeps_report(o.command, &o.reply) {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),
@@ -3763,6 +3779,27 @@ pub(crate) mod tests {
             assert_eq!((reply.command.as_str(), reply.params["path"].as_str()), ("file.open", Some(backup.as_str())));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The default units changed while a solver runs: its reply comes in the new ones.
+    #[test]
+    fn a_solvers_reply_is_in_the_units_of_when_it_ends() {
+        let si = fieldcraft_model::DisplaySystem::new(fieldcraft_model::units::Preset::MKgS);
+        let params = json!({"beams": [{"density": "1e16 1/m³", "thermal_voltage": "2 V"}], "wavelength": "1 mm", "amplitude": 1e-3,
+            "duration": "0.5 ns", "space_cells": 32, "velocity_cells": 64, "history_points": 5});
+        let mut app = ModelApp::new(Session::default());
+        assert_ne!(app.session.units(), &si);
+        app.start_job("solve.vlasov", params.clone()).unwrap();
+        app.set_default_units(si.clone());
+        app.wait_loaded();
+        let reply = app.reply.clone().unwrap_or_else(|| panic!("{:?}", app.status.as_ref().map(|s| &s.text)));
+        assert_eq!(app.session.units(), &si);
+        let mut session = Session::default();
+        session.default_units = si;
+        let want = session.execute("solve.vlasov", &params).unwrap();
+        let length = |v: &Value| v["debye_length"].as_f64().unwrap();
+        assert!((length(&reply.value) / length(&want) - 1.0).abs() < 1e-9, "{} {}", reply.value, want);
+        assert_eq!(reply.value["units"], want["units"]);
     }
 
     #[test]

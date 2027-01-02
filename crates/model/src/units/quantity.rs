@@ -55,6 +55,7 @@ quantities! {
     SecondMomentOfArea = "second_moment_of_area", d(4, 0, 0, 0), "m⁴";
     WarpingConstant = "warping_constant", d(6, 0, 0, 0), "m⁶";
     InverseLength = "inverse_length", d(-1, 0, 0, 0), "1/m";
+    NumberDensity = "number_density", d(-3, 0, 0, 0), "1/m³";
     Mass = "mass", d(0, 1, 0, 0), "kg";
     RotaryInertia = "rotary_inertia", d(2, 1, 0, 0), "kg·m²";
     Density = "density", d(-3, 1, 0, 0), "kg/m³";
@@ -99,10 +100,15 @@ quantities! {
     HeatGeneration = "heat_generation", d(-1, 1, -3, 0), "W/m³";
     ElectricalConductivity = "electrical_conductivity", di(-3, -1, 3, 0, 2), "S/m";
     ElectricalResistance = "electrical_resistance", di(2, 1, -3, 0, -2), "Ω";
+    ElectricCurrent = "electric_current", di(0, 0, 0, 0, 1), "A";
     ElectricCurrentDensity = "electric_current_density", di(-2, 0, 0, 0, 1), "A/m²";
     Magnetization = "magnetization", di(-1, 0, 0, 0, 1), "A/m";
     MagneticFluxDensity = "magnetic_flux_density", di(0, 1, -2, 0, -1), "T";
     MagneticVectorPotential = "magnetic_vector_potential", di(1, 1, -2, 0, -1), "T·m";
+    ElectricPotential = "electric_potential", di(2, 1, -3, 0, -1), "V";
+    ElectricField = "electric_field", di(1, 1, -3, 0, -1), "V/m";
+    ElectricCharge = "electric_charge", di(0, 0, 1, 0, 1), "C";
+    Capacitance = "capacitance", di(-2, -1, 4, 0, 2), "F";
 }
 
 impl Quantity {
