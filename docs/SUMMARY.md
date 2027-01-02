@@ -53,6 +53,7 @@
   - [GPU backend](manual/fluid/gpu.md)
   - [Finite-volume flow](manual/fluid/finite-volume.md)
   - [Fluid results](manual/fluid/fluid-results.md)
+  - [Particle traces](manual/fluid/particles.md)
   - [OpenFOAM cases](manual/fluid/openfoam.md)
   - [What works: verified fluid capabilities](manual/fluid/what-works.md)
 

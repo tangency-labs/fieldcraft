@@ -85,6 +85,12 @@ fn setup_commands(r: &ResultsSetup) -> Vec<(&'static str, Value)> {
     if r.contour.as_ref().is_some_and(|p| p.get("field").and_then(Value::as_str) == Some("none")) {
         out.sort_by_key(|(id, _)| *id == "results.contour");
     }
+    match &r.particles {
+        Some(p) => out.push(("results.particles", with_step(p))),
+        // A lattice step's view without particles hides those shown now.
+        None if r.surface.is_some() => out.push(("results.particles", json!({"step": r.step, "show": false}))),
+        None => {}
+    }
     out
 }
 
@@ -105,6 +111,33 @@ pub(crate) fn run_in(s: &mut Session, id: &str, params: &Value, units: &DisplayS
     })();
     s.pinned_input = pinned;
     result
+}
+
+/// The `results.particles` parameters that show `view`, in `display`.
+fn particle_params(view: &crate::flow::particles::ParticleView, display: &DisplaySystem) -> Value {
+    use crate::results::{shown, shown_all};
+    let mut p = json!({"show": true, "count": view.count, "max_steps": view.max_steps, "unsteady": view.unsteady});
+    if let Some(s) = &view.sphere {
+        p["diameter"] = json!(shown(Quantity::Length, s.diameter, display));
+        p["density"] = json!(shown(Quantity::Density, s.density, display));
+        p["fluid_density"] = json!(shown(Quantity::Density, s.fluid_density, display));
+        p["fluid_viscosity"] = json!(shown(Quantity::DynamicViscosity, s.fluid_viscosity, display));
+        p["gravity"] = json!(shown_all(Quantity::Acceleration, s.gravity, display));
+    }
+    if let Some(v) = view.velocity {
+        p["velocity"] = json!(shown_all(Quantity::Velocity, v, display));
+    }
+    if view.unsteady {
+        // Its own unit: restored from seconds, so the value is unchanged and still inside the frames.
+        p["start"] = json!({"value": view.start, "unit": "s"});
+    }
+    if let Some(d) = view.duration {
+        p["duration"] = json!(shown(Quantity::Time, d, display));
+    }
+    if let Some(seeds) = &view.seeds {
+        p["seeds"] = json!(seeds.iter().map(|q| shown_all(Quantity::Length, *q, display)).collect::<Vec<_>>());
+    }
+    p
 }
 
 /// What the results display shows now, as the commands that set it take it, in `display`.
@@ -152,6 +185,7 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
             }
             None => json!({"show": false}),
         });
+        out.particles = flow.particles.as_ref().and_then(|view| object(particle_params(view, display)));
     }
     Some(out)
 }
@@ -337,6 +371,25 @@ pub(crate) mod tests {
             s.execute(id, &p).unwrap();
         }
         s
+    }
+
+    /// A saved view brings its particles back, and one without them hides those shown.
+    #[test]
+    fn a_saved_view_keeps_its_particles() {
+        let mut s = cutaway();
+        s.execute("view.save", &json!({"name": "Plain"})).unwrap();
+        let ask = json!({"count": 3, "unsteady": true, "diameter": 0.001, "density": 2.5e-9, "fluid_density": 1e-12, "fluid_viscosity": 1e-11});
+        s.execute("results.particles", &ask).unwrap();
+        let shown = |s: &Session| s.results_view.as_ref().and_then(|v| v.flow.as_ref()).and_then(|f| f.particles.clone());
+        let before = shown(&s).unwrap();
+        s.execute("view.save", &json!({"name": "Dust"})).unwrap();
+        s.execute("view.restore", &json!({"name": "Plain"})).unwrap();
+        assert!(shown(&s).is_none());
+        s.execute("view.restore", &json!({"name": "Dust"})).unwrap();
+        let after = shown(&s).unwrap();
+        assert_eq!((after.count, after.unsteady, after.start), (before.count, true, before.start));
+        let (a, b) = (after.sphere.unwrap(), before.sphere.unwrap());
+        assert!((a.diameter / b.diameter - 1.0).abs() < 1e-12 && (a.fluid_viscosity / b.fluid_viscosity - 1.0).abs() < 1e-12, "{a:?} {b:?}");
     }
 
     /// #645: a saved view comes back when the model opens, the same display and the camera asked

@@ -61,6 +61,9 @@ pub struct ResultsSetup {
     /// `results.streamlines`' parameters (fluid steps: `show`, `count`, `max_steps`, `seeds`, `line`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub streamlines: Option<Params>,
+    /// `results.particles`' parameters (lattice fluid steps showing particles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particles: Option<Params>,
 }
 
 /// A named view: a camera and what the results display shows.

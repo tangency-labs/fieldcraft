@@ -170,7 +170,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Fringes | Iso-surface — Surfaces of constant value | coming soon (M9) |  |
 | Fringes | Envelope — The largest and smallest values over steps and frames | coming soon (M9) |  |
 | Flow | Streamlines — A fluid step's velocity, pressure or temperature on slices and obstacles, speed or temperature along streamlines, and signed wall heat per area | ready | `results.streamlines` |
-| Flow | Particle Traces — Particles carried by a flow | coming soon (M12) |  |
+| Flow | Particle Traces — Tracers, dust and droplets carried by a fluid step, and where they end | ready | `results.particles` |
 
 ## Graphs
 

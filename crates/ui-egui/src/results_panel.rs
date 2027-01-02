@@ -1066,6 +1066,16 @@ fn flow_rows(plot: &Plot, ui: &mut egui::Ui, run: &mut Vec<(&'static str, Value)
             }
         }
     });
+    if let Some(p) = &view.particles {
+        kit::row(ui, "Particles", |ui| {
+            let mut on = true;
+            if kit::checkbox(ui, "", &mut on).backing_on_hover_text("The particles carried by the flow").changed() {
+                run.push(("results.particles", json!({"show": on})));
+            }
+            let kind = if p.sphere.is_some() { "spheres" } else { "tracers" };
+            kit::text(ui, &format!("{} {kind}", flow.particles.len()), kit::Text::Cell);
+        });
+    }
 }
 
 /// The probed node's values, one row each, or how to probe one; the export's parameters when
