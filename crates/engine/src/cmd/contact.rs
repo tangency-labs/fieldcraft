@@ -248,7 +248,7 @@ fn tie(p: &Value) -> Result<Tie> {
 pub const TIE: CommandSpec = CommandSpec {
     id: "interaction.tie",
     label: "Tie",
-    params: r#"{"name": "glue", "main": "plate" (a set of element faces), "secondary": "rib" (another), "position_tolerance": 0.1 (optional: how far a secondary node may lie from the main surface and still be tied; default half the main element's thickness)} — bonds the secondary surface to the main one across non-matching meshes: each secondary node follows the main surface under it (dual mortar constraints in the implicit analyses; a constant stress crosses the tie exactly); fails if the name is taken"#,
+    params: r#"{"name": "glue", "main": "plate" (a set of solid element faces), "secondary": "rib" (a set of solid element faces, or of linear 3D shell element edges), "position_tolerance": 0.1 (optional: how far a secondary node may lie from the main surface and still be tied; default half the main element's thickness)} — bonds the secondary surface (or shell edge, with bending-moment transfer across the shell thickness) to the main solid surface across non-matching meshes by dual mortar constraints for solid-face ties and linear-mortar Mindlin–Reissner projection for shell-edge ties in the implicit analyses; fails if the name is taken"#,
     form: Some(super::forms::TIE),
     kind: CommandKind::Model,
     requires: &[Requirement::Set],

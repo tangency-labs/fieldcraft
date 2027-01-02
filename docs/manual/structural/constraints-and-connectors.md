@@ -13,10 +13,10 @@ remote displacements, built on the same constraints, have [a page of their own](
 | | |
 |---|---|
 | **Commands** | `model.reference_point.create\|edit\|delete`, `model.coupling.create\|edit\|delete`, `interaction.tie`, `interaction.tie.edit`, `interaction.tie.delete`, `model.boundary_condition.create` (`"type": "symmetry"`), `model.boundary_condition.symmetry`, `model.spring.create\|edit\|delete`, `model.mass.create\|edit\|delete` |
-| **Step procedure** | Couplings, ties: `"static"`, `"frequency"`, `"buckle"`, `"nonlinear_static"` (ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"` (translational only). Dashpots: `"explicit_dynamic"` |
+| **Step procedure** | Couplings, solid–solid ties: `"static"`, `"frequency"`, `"buckle"`, `"harmonic"`, `"implicit_dynamic"`, `"nonlinear_static"` (solid–solid ties also `"heat_transfer"`, `"coupled_temperature_displacement"`). Shell-edge-to-solid-face ties: linear implicit structural steps (`"static"`, `"frequency"`, `"buckle"`, `"harmonic"`, `"implicit_dynamic"`). Symmetry, springs, point masses: the implicit structural steps and `"explicit_dynamic"` (translational only). Dashpots: `"explicit_dynamic"` |
 | **Solver** | `crates/solver` (`constraints`, `tie`, `discrete`), `crates/explicit` (`discrete`, `integrate`); CPU, f64 |
-| **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); dual mortar ties (Wohlmuth 2000; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010) |
-| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-heat-series`, `tie-heat-series-quadratic` |
+| **Method** | Master–slave elimination by transformation (Cook, Malkus, Plesha & Witt 2002 §9.2; Abel & Shephard 1979); dual mortar ties (Wohlmuth 2000; Puso, Laursen & Solberg 2008; Popp et al. 2012); interpolation constraints (Heirman & Desmet 2010); Mindlin–Reissner shell–solid edge projection (Bathe 2014) |
+| **Verified by** | `crates/solver/tests/{couplings,contact,quadratic_ties,shell_solid_tie,inclined_symmetry,one_d}.rs`, `crates/explicit/tests/{one_d,inclined_symmetry}.rs`; oracle cases `tube-torsion-coupling`, `pure-bending-coupling`, `tie-patch`, `tie-patch-quadratic`, `tie-cantilever-tet10`, `tie-shell-solid-cantilever`, `tie-heat-series`, `tie-heat-series-quadratic` |
 
 ## Synopsis
 
@@ -61,7 +61,8 @@ remote displacements, built on the same constraints, have [a page of their own](
 | Field | Value | Default | Meaning |
 |---|---|---|---|
 | `name` | text | required | |
-| `main`, `secondary` | face sets | required | Each secondary node follows the main surface under it. |
+| `main` | solid face set | required | The solid surface the secondary side follows. |
+| `secondary` | solid face set or linear 3D shell edge set | required | Solid faces (bonded by translations) or linear `tri3`/`quad4` shell edges (bonded by translations and bending rotations across the shell thickness). |
 | `position_tolerance` | length | half the main element's thickness | How far a secondary node may lie from the main surface and still be tied. |
 
 **Symmetry** (`model.boundary_condition.create`, `"type": "symmetry"`):
@@ -237,7 +238,46 @@ were one tie: two near-repeated constraints would make the elimination divide by
 holding one interface both ways are an error naming them, and so are constraints that still nearly
 repeat each other (a tie and a coupling on one node, longer loops).
 
-**Heat.** The same weights tie temperatures, T_A = Σ_J w_AJ T_J (one row per secondary node), in
+**Shell edge to solid face.** When `secondary` is a set of linear 3D shell element edges
+(`tri3` or `quad4`) and `main` is a set of solid element faces, each shell edge `(A, B)` of
+thickness `t`, eccentricity `e = −offset · t`, and shell normal `n` sweeps a rectangular virtual
+strip `S_e` across `z ∈ [e − t/2, e + t/2]`. Overlaps `D` between `S_e` and the main solid faces
+within `position_tolerance` are integrated by `fieldcraft_fem::mortar::integrate_faces`
+(Puso, Laursen & Solberg 2008). Minimizing the linear-mortar least-squares mismatch
+`Π = ½ Σ ∫_D |u_0(s) + θ(s) × r − u_m|² dA` over the overlap — with `u_0(s) = (1 − s) u_A + s u_B`,
+`θ(s) = (1 − s) θ_A + s θ_B`, lever `r = x_m − x_ref(s)`, and `N_0(s) = 1 − s`, `N_1(s) = s` —
+yields the coupled Mindlin–Reissner equilibrium equations at each shell edge node `A`
+(Bathe 2014; Cook et al. 2002; Heirman & Desmet 2010):
+
+- Translation rows `F_A^u = Σ ∫_D N_a(s) [u_0(s) + θ(s) × r − u_m] dA = 0` give
+  `Σ_B (m_AB u_B − p_AB × θ_B) = Σ_J m_AJ u_J`, keeping the full lever term `−p_AB × θ_B` whenever
+  node `A` is tied (even on grazing slivers where bending rotations are not constrained
+  independently).
+- Rotation rows shifted by `c_A × F_A^u` (with `W_A = Σ ∫_D N_a dA` and
+  `c_A = (Σ ∫_D N_a r dA) / W_A`) give
+  `F_A^θ = Σ ∫_D N_a(s) (r − c_A) × [u_0(s) + θ(s) × r − u_m] dA = 0`. Using the non-negative linear
+  basis `N_a(s)` keeps `W_A > 0` and the shifted rotational inertia
+  `K_A = Σ ∫_D N_a (|r − c_A|² I − (r − c_A)(r − c_A)ᵀ) dA` symmetric positive semidefinite for every
+  overlap, including partial edge overlaps and beveled solid faces.
+- The active bending/drilling subspace is determined from the pure through-thickness rotational
+  inertia `K_thick = Σ_strip var_z(strip, A) (I − n nᵀ)` so along-edge gap variation on beveled
+  faces cannot mask a thin shell's bending axes. On a flat, smooth, or beveled shell edge
+  (`K_thick` has rank 2), the smallest eigenvector is the shell drilling axis, which stays
+  unconstrained; the two bending/twisting equations are formed by projecting `F_A^θ` onto
+  `U = [v_0, v_1]` via `E = U (Uᵀ K_A U)⁻¹ Uᵀ` and pivoting on the two global rotational axes
+  outside the largest component of the null vector (frame-invariant, pivot conditioning ≤ √2).
+- At a folded corner where non-coplanar shell edges meet and `K_thick` passes the numerical rank
+  threshold (`ROT_RANK_TOL = 1e-2`, i.e., `λ_2 / λ_0 ≥ 10⁻²`, bounding the projection condition
+  number to `λ_0 / λ_2 ≤ 100`), all three rotations are eliminated via `K_A⁻¹ F_A^θ = 0`. Shallow
+  folds below that threshold (for two equally weighted shell edges, `λ_2 / λ_0 = sin²(α/2) < 10⁻²`,
+  i.e., kink angle `α < 2 arcsin(0.1) ≈ 11.5°`, such as a `10°` fold) are classified as rank 2 and
+  emit only two rotational rows, leaving the approximate drilling axis unconstrained.
+- Because `u_0(s) + θ(s) × (x_m − x_ref(s)) − u_m` vanishes identically pointwise at every
+  quadrature point under any rigid-body motion, all six rigid-body modes remain exact across
+  offsets, standoff gaps, partial edge overlaps, beveled faces, and grazing slivers, and rotations
+  are coupled even when the shell edge shares conformal nodes with the solid face.
+
+**Heat.** The same solid–solid weights tie temperatures, T_A = Σ_J w_AJ T_J (one row per secondary node), in
 steady and transient heat transfer and in the heat solution of coupled temperature–displacement
 steps. The heat solver eliminates them with the prescribed temperatures through the same
 transformation, so the interface has no resistance, the heat leaving one side enters the other, and
@@ -461,6 +501,14 @@ Tests:
   non-matching within 0.01 % deflection and 0.5 % interface stress, converging under h/2
   refinement); series heat conduction across quadratic and mixed ties to 10⁻⁹; rejection of a
   secondary mid-side node shared between `tri6` and `quad8`.
+- `crates/solver/tests/shell_solid_tie.rs`: half-`hex20` solid tied to non-matching half-`quad4`
+  shell cantilever in pure bending, transverse shear, and uniaxial tension against exact
+  Timoshenko/Euler–Bernoulli closed forms; `tri3` shells, `tet10` solids, and incompatible-mode
+  `hex8` solids; top/bottom shell offsets (`±0.5`) with zero spurious bending in tension and exact
+  neutral-axis shift in bending; oblique 3D rotation invariance; conformal shared-node mesh
+  (hinge without tie vs exact bending with tie); 90° folded corner (rank 3) and standoff-gap
+  free-free rigid-body mode checks; Euler buckling match, nonlinear refusal, out-of-tolerance
+  warning, and solid/shell tie conflict refusal.
 - `crates/solver/tests/inclined_symmetry.rs`: a turned half cantilever with its inclined plane
   solves to the turned displacements of the unturned half and of the whole (10⁻⁹, 10⁻⁸), the
   plane's reactions balancing the load; an eighth of a simply supported plate cut on the diagonal
@@ -484,8 +532,14 @@ Tests:
   discrete elements on reference points, rotary inertia and rotational springs.
 - Ties take linear and quadratic solid faces (`tri3`, `quad4`, `tri6`, `quad8` of `tet4`, `tet10`,
   `wedge6`, `hex8`, `hex20`, including mixed linear/quadratic pairs) in 3D models, for heat as for
-  displacement; a secondary surface may not share a mid-side node between a `tri6` face and a
-  `quad8` face. Nastran refuses ties.
+  displacement, as well as linear 3D shell edges (`tri3`, `quad4`) on `secondary` bonded to solid
+  faces on `main` in linear implicit structural steps (`"static"`, `"frequency"`, `"buckle"`,
+  `"harmonic"`, `"implicit_dynamic"`). A solid–solid secondary surface may not share a mid-side
+  node between a `tri6` face and a `quad8` face. Shell-edge ties refuse quadratic shell edges
+  (`tri6`, `quad8`), shell faces, shell-to-shell edges, 2D planar models, nonlinear static,
+  explicit dynamics, and heat transfer steps by name; Nastran refuses all ties, and Abaqus and
+  LS-DYNA deck writers refuse shell-edge ties by name (`*SHELL TO SOLID COUPLING` and
+  `*CONTACT_TIED_SHELL_EDGE_TO_SURFACE` are not written yet).
 - Dashpots and connector damping act in explicit, harmonic and implicit dynamic steps; static, nonlinear
   static and frequency steps ignore them with a warning.
 - Connector stops, locks and actuation, and nonstructural mass, are not implemented.
@@ -502,7 +556,8 @@ Tests:
   skew solver, and compatibility checks).
 - `crates/solver/src/constraints.rs`: coupling rows, `symmetry_rows`, `Reduction` (the
   elimination, reactions, memory budget).
-- `crates/solver/src/tie.rs`: pairing, dual shape functions, `rows_of`.
+- `crates/solver/src/tie.rs`, `crates/solver/src/tie/shell_solid.rs`: pairing, dual shape
+  functions, `rows_of`, and shell-edge-to-solid-face Mindlin–Reissner projection.
 - `crates/solver/src/discrete.rs`: point masses, springs and dashpots in the implicit system.
 - `crates/explicit/src/discrete.rs`, `crates/explicit/src/integrate.rs` (`constrain`): explicit
   springs, dashpots, point masses, inclined planes.
@@ -517,6 +572,8 @@ Tests:
 - C. A. Felippa. *Introduction to Finite Element Methods*, ch. 8, University of Colorado lecture notes.
 - J. F. Abel, M. S. Shephard. *An algorithm for multipoint constraints in finite element analysis.* IJNME 14(3):464–467, 1979.
 - G. H. K. Heirman, W. Desmet. *Interface reduction of flexible bodies for efficient modeling of body flexibility in multibody dynamics.* Multibody Syst. Dyn. 24(2):219–234, 2010.
+- K.-J. Bathe. *Finite Element Procedures*, 2nd ed., 2014 (Mindlin–Reissner shell kinematics and constraint elimination).
+- M. A. Puso, T. A. Laursen, J. Solberg. *A segment-to-segment mortar contact method for quadratic elements and large deformations.* CMAME 197:555–566, 2008.
 - B. I. Wohlmuth. *A mortar finite element method using dual spaces for the Lagrange multiplier.* SIAM J. Numer. Anal. 38(3):989–1012, 2000.
 - A. Popp, B. I. Wohlmuth, M. W. Gee, W. A. Wall. *Dual quadratic mortar finite element methods for 3D finite deformation contact.* SIAM J. Sci. Comput. 34(4):B421–B446, 2012.
 - T. Belytschko, W. K. Liu, B. Moran, K. Elkhodary. *Nonlinear Finite Elements for Continua and Structures*, 2nd ed., Wiley 2014 (§2.4, §4.5, §6.2, §6.3).

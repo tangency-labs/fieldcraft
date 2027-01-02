@@ -6,8 +6,8 @@ mod common;
 use common::{abaqus, lsdyna, nastran};
 use fieldcraft_decks::Error;
 use fieldcraft_model::{
-    BoundaryCondition, Contact, ContactSurfaces, Elastic, ElementFace, ElementKind, Friction, InitialPenetration, Material, Model, Procedure,
-    Section, SectionKind, Set, Step, Target, Tie,
+    BoundaryCondition, Contact, ContactSurfaces, Elastic, ElementEdge, ElementFace, ElementKind, Friction, InitialPenetration, Material, Model,
+    Procedure, Section, SectionKind, Set, Step, Target, Tie,
 };
 
 /// Two unit hex8 cubes, the second on top of the first (separate nodes), with face sets for the
@@ -103,5 +103,61 @@ fn nastran_refuses_contact_by_name() {
             assert!(what.contains("tie `glue`"), "{what}");
         }
         other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn shell_edge_tie_is_refused_by_all_deck_writers() {
+    let mut m = Model::default();
+    let corners = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.], [0., 1., 1.]];
+    for (i, c) in corners.iter().enumerate() {
+        m.set_node(i as u32 + 1, *c).unwrap();
+    }
+    m.set_element(1, ElementKind::Hex8, (1..=8).collect()).unwrap();
+    for (i, c) in [[1., 0., 0.5], [2., 0., 0.5], [2., 1., 0.5], [1., 1., 0.5]].iter().enumerate() {
+        m.set_node(11 + i as u32, *c).unwrap();
+    }
+    m.set_element(2, ElementKind::Quad4, vec![11, 12, 13, 14]).unwrap();
+    m.add_set("solid_el", Set { elements: vec![1], ..Set::default() }).unwrap();
+    m.add_set("shell_el", Set { elements: vec![2], ..Set::default() }).unwrap();
+    m.add_set("solid_face", Set { faces: vec![ElementFace { element: 1, face: 4 }], ..Set::default() }).unwrap();
+    m.add_set("shell_edge", Set { edges: vec![ElementEdge { element: 2, edge: 4 }], ..Set::default() }).unwrap();
+    m.add_set("root", Set { nodes: vec![1, 4, 5, 8], ..Set::default() }).unwrap();
+    m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 210_000.0, poisson: 0.3 }), ..Material::default() }).unwrap();
+    m.add_section(
+        "solid_sec",
+        Section {
+            set: "solid_el".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Solid {},
+            formulation: Default::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_section(
+        "shell_sec",
+        Section {
+            set: "shell_el".into(),
+            material: "Steel".into(),
+            kind: SectionKind::Shell { thickness: 0.2, offset: 0.0, points: 5 },
+            formulation: Default::default(),
+            reference_point: None,
+        },
+    )
+    .unwrap();
+    m.add_tie("bond", Tie::new("solid_face", "shell_edge")).unwrap();
+    m.add_boundary_condition("fix", BoundaryCondition::Fixed { target: Target::Set("root".into()) }).unwrap();
+    let mut step = Step::new("Load", Procedure::Static {});
+    step.boundary_conditions.insert("fix".into());
+    m.add_step(step, None).unwrap();
+
+    for (fmt, res) in
+        [("abaqus", abaqus::write(&m).map(|_| ())), ("lsdyna", lsdyna::write(&m).map(|_| ())), ("nastran", nastran::write(&m).map(|_| ()))]
+    {
+        match res {
+            Err(Error::Unsupported { what, .. }) => assert!(what.contains("tie `bond`"), "{fmt}: {what}"),
+            other => panic!("{fmt}: expected Unsupported naming `tie `bond``, got {other:?}"),
+        }
     }
 }

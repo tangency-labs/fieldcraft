@@ -888,9 +888,10 @@ fn tie_rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &HeatMesh, warnings
     if model.ties().is_empty() {
         return Ok(Vec::new());
     }
+    let ties: Vec<(&'m str, &'m fieldcraft_model::Tie)> = model.ties().iter().map(|(n, t)| (n.as_str(), t)).collect();
     let nodes = TieNodes { xyz: &mesh.xyz, labels: &mesh.labels, faces: |owner: &str, set: &str| tie_faces(model, resolved, mesh, owner, set) };
     let dof = |slot: usize, kind: DofKind| mesh.layout.dof(slot, kind).ok_or_else(|| Error::Internal("node temperature".into()));
-    rows_of(model, &nodes, &[DofKind::T], dof, warnings)
+    rows_of(&ties, &nodes, &[DofKind::T], dof, warnings)
 }
 
 /// Solve the step's temperatures (steady unless the step is transient).
@@ -899,6 +900,9 @@ fn tie_rows<'m>(model: &'m Model, resolved: &Resolved, mesh: &HeatMesh, warnings
 /// ([`crate::constraints::Reduction`]): T = T_f q + T_p T̄ (T̄ the prescribed values), with the free temperatures q numbered
 /// by nested dissection. Without ties it is the plain elimination of the prescribed values.
 fn run(model: &Model, resolved: &Resolved, step: &Step, limits: &Limits) -> Result<Solution> {
+    if let Some((name, _)) = model.ties().iter().find(|(_, t)| model.is_shell_edge_tie(resolved, t)) {
+        return Err(Error::NotSupported(format!("shell-edge tie `{name}` in heat transfer steps")));
+    }
     let transient = match step.procedure {
         Procedure::HeatTransfer { transient } => transient,
         _ => None,

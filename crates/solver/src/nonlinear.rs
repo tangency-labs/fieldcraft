@@ -1530,6 +1530,9 @@ fn check_supported(
     warnings: &mut Vec<String>,
 ) -> Result<()> {
     let at = |what: String| Error::NotSupported(format!("{what} in nonlinear steps (step `{}`)", step.name));
+    if let Some((name, _)) = model.ties().iter().find(|(_, t)| model.is_shell_edge_tie(resolved, t)) {
+        return Err(at(format!("shell-edge ties (`{name}`), whose finite rotations are not implemented yet")));
+    }
     if mesh.twist {
         return Err(at("axisymmetric elements with twist".into()));
     }

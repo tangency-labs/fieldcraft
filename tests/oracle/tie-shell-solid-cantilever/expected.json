@@ -1,0 +1,129 @@
+{
+ "title": "Half-solid hex20 to half-shell quad4 tied cantilever in bending, shear, and tension",
+ "kind": "theory",
+ "source": "S. P. Timoshenko, J. N. Goodier, Theory of Elasticity, 3rd ed., McGraw-Hill 1970, §102 (pure bending w = -M L² / (2 E I), θ_y = M L / (E I), σ_xx = M z / I); S. P. Timoshenko and J. M. Gere, Mechanics of Materials, Van Nostrand 1972 (cantilever tip shear w = F_z L³ / (3 E I) + F_z L / (κ G A)); G. R. Cowper, J. Appl. Mech. 33:335–340, 1966 (κ = 5/6 for a rectangle at ν = 0); R. D. Cook, D. S. Malkus, M. E. Plesha, R. J. Witt, Concepts and Applications of Finite Element Analysis, 4th ed., Wiley 2002, §9.2; M. A. Puso, T. A. Laursen, J. Solberg, CMAME 197:555–566, 2008",
+ "quantities": [
+  {
+   "id": "bend_tip_uz",
+   "quantity": "pure bending tip deflection u_z at TipRP (10, 1, 0)",
+   "measure": {
+    "from": "bend",
+    "pointer": "/reference_points/0/displacement/2"
+   },
+   "value": -0.3,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "with ν = 0 pure bending is exact in both hex20 and MITC4 shells; the linear-mortar shell-edge tie transfers M_y across the non-matching 2×2 / 3 interface with tip deflection within 0.1% of -M L² / (2 E I) = -0.3"
+  },
+  {
+   "id": "bend_tip_ry",
+   "quantity": "pure bending tip rotation r_y at TipRP (10, 1, 0)",
+   "measure": {
+    "from": "bend",
+    "pointer": "/reference_points/0/displacement/4"
+   },
+   "value": 0.06,
+   "tolerance": {
+    "relative": 0.001
+   },
+   "reason": "exact bending slope θ_y(L) = M L / (E I) = 0.06 transferred continuously across the shell-edge-to-solid-face tie within 0.1%"
+  },
+  {
+   "id": "bend_solid_sxx_top",
+   "quantity": "pure bending stress σ_xx on solid top fibre at tied interface (5, 1, 0.5)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [5.0, 1.0, 0.5]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 300.0,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "linear bending stress σ_xx = M (t/2) / I = 300 crosses the non-matching 2×2 quad8 / 3 quad4 shell-edge tie within 0.5%"
+  },
+  {
+   "id": "bend_shell_sxx_top",
+   "quantity": "pure bending stress σ_xx on shell top surface at mid-span of shell half (7.5, 0, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Bend",
+     "at": [
+      [7.5, 0.0, 0.0]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 300.0,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "shell top-surface stress σ_xx = M (t/2) / I = 300 under constant pure bending moment within 0.5%"
+  },
+  {
+   "id": "shear_tip_uz",
+   "quantity": "tip shear deflection u_z at TipRP (10, 1, 0)",
+   "measure": {
+    "from": "shear",
+    "pointer": "/reference_points/0/displacement/2"
+   },
+   "value": -2.012,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "Timoshenko cantilever tip deflection F_z L³ / (3 E I) + F_z L / (κ G A) = -2.0 - 0.012 = -2.012 (κ = 5/6); 0.5% bounds the linear-moment discretization of 10 MITC4 shell elements plus the localized shear-warping transition at x = 5"
+  },
+  {
+   "id": "shear_tip_ry",
+   "quantity": "tip shear rotation r_y at TipRP (10, 1, 0)",
+   "measure": {
+    "from": "shear",
+    "pointer": "/reference_points/0/displacement/4"
+   },
+   "value": 0.3,
+   "tolerance": {
+    "relative": 0.005
+   },
+   "reason": "cantilever tip section rotation θ_y = -F_z L² / (2 E I) = 0.3 within 0.5% for 10 linear MITC4 shell elements"
+  },
+  {
+   "id": "tension_tip_ux",
+   "quantity": "uniaxial tension tip elongation u_x at TipRP (10, 1, 0)",
+   "measure": {
+    "from": "tension",
+    "pointer": "/reference_points/0/displacement/0"
+   },
+   "value": 0.01,
+   "tolerance": {
+    "relative": 1e-8
+   },
+   "reason": "exact uniaxial patch test u_x(L) = F_x L / (E A) = 0.01 across the linear-mortar shell-edge tie to round-off"
+  },
+  {
+   "id": "tension_shell_sxx",
+   "quantity": "uniaxial tension stress σ_xx on shell at (7.5, 0, 0)",
+   "measure": {
+    "command": "solve.probe",
+    "params": {
+     "step": "Tension",
+     "at": [
+      [7.5, 0.0, 0.0]
+     ]
+    },
+    "pointer": "/nodes/0/stress/0"
+   },
+   "value": 100.0,
+   "tolerance": {
+    "relative": 1e-6
+   },
+   "reason": "exact uniform axial stress σ_xx = F_x / A = 100 across the linear-mortar shell-edge tie"
+  }
+ ]
+}

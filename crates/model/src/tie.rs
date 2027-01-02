@@ -1,14 +1,16 @@
-//! Tie: two surfaces of non-matching meshes bonded together.
+//! Tie: non-matching meshes bonded together.
 //!
-//! A tie names a `main` and a `secondary` surface, sets of element faces. The solvers make every
-//! node of the secondary surface follow the main surface under it (the implicit solver by mortar
-//! constraints with dual shape functions, so a constant stress crosses the tie exactly). Nodes of
-//! the secondary surface farther than the `position_tolerance` from the main surface stay free
-//! (by default half the thickness of the main element under them).
+//! A tie names a `main` surface (a set of solid element faces) and a `secondary` surface: either a
+//! set of solid element faces, or a set of linear 3D shell element edges (`tri3` or `quad4`). The
+//! implicit solver bonds them by mortar constraints with dual shape functions, so a uniform stress
+//! crosses a solid–solid tie exactly and a shell edge tied to a solid face transfers both
+//! translations and bending moments across the shell thickness (Mindlin–Reissner fibre kinematics).
+//! Secondary nodes farther than the `position_tolerance` from the main surface stay free (by
+//! default half the thickness of the main element under them).
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Model, Result, context, insert_new, remove_existing, replace_existing, require};
+use crate::{Error, Model, Resolved, Result, context, insert_new, remove_existing, replace_existing, require};
 
 /// Most ties in a model.
 pub const MAX_TIES: usize = 1000;
@@ -80,6 +82,18 @@ impl Model {
     /// The ties that name a set, as ``tie `name` `` strings.
     pub(crate) fn tie_users<'a>(&'a self, set: &'a str) -> impl Iterator<Item = String> + 'a {
         self.ties.iter().filter(move |(_, t)| t.main == set || t.secondary == set).map(|(n, _)| format!("tie `{n}`"))
+    }
+
+    /// Whether `tie` bonds 3D shell element edges (on `secondary`) to solid element faces
+    /// (on `main`), rather than two solid surfaces.
+    pub fn is_shell_edge_tie(&self, resolved: &Resolved, tie: &Tie) -> bool {
+        resolved.sets.get(&tie.secondary).is_some_and(|s| {
+            s.faces.is_empty()
+                && !s.edges.is_empty()
+                && s.edges
+                    .iter()
+                    .all(|e| !resolved.planar.contains_key(&e.element) && self.elements.get(&e.element).is_some_and(|el| el.kind.dimension() == 2))
+        })
     }
 }
 

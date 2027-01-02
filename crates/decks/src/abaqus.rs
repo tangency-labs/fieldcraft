@@ -241,7 +241,7 @@ pub fn write_resolved(model: &Model, r: &Resolved, units: Preset) -> Result<Stri
     crate::refuse_fluid(FORMAT, model)?;
     let pressurised = pressurised_sections(model, r);
     let by_type = elements_by_type(model, r, &pressurised)?;
-    check_expressible(model)?;
+    check_expressible(model, r)?;
     let discrete = discrete_groups(model, r)?;
     let mut d = Deck::default();
     d.heading(units);
@@ -465,9 +465,14 @@ fn elements_by_type<'m>(model: &'m Model, r: &Resolved, pressurised: &BTreeSet<&
 }
 
 /// Everything else the format cannot express: case-only name clashes, orthotropic materials
-/// outside solids, distributing couplings with a free translation.
-fn check_expressible(model: &Model) -> Result<()> {
+/// outside solids, distributing couplings with a free translation, shell-edge ties.
+fn check_expressible(model: &Model, r: &Resolved) -> Result<()> {
     let mut bad = BTreeSet::new();
+    for (name, t) in model.ties() {
+        if model.is_shell_edge_tie(r, t) {
+            bad.insert(format!("tie `{name}`: shell-edge-to-solid-face tie (*SHELL TO SOLID COUPLING is not written to Abaqus input yet)"));
+        }
+    }
     let namespaces: [(&str, Vec<&str>); 4] = [
         ("sets", model.sets().keys().map(String::as_str).collect()),
         ("materials", model.materials().keys().map(String::as_str).collect()),
