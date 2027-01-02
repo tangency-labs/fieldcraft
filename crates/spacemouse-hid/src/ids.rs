@@ -25,7 +25,7 @@ pub const USAGE_PAGE_GENERIC_DESKTOP: u16 = 0x01;
 /// HID usage Multi-axis Controller on the Generic Desktop page (HID Usage Tables 1.5, section 4:
 /// usage 0x08, type CA).
 pub const USAGE_MULTI_AXIS: u16 = 0x08;
-/// Shown for a 3Dconnexion-class device the table does not list and that gives no name itself.
+/// Shown for a 3Dconnexion-class device the table does not list.
 pub const UNKNOWN_NAME: &str = "3Dconnexion device";
 /// Shown for another vendor's multi-axis controller without a usable product string.
 pub const GENERIC_NAME: &str = "3D mouse";
@@ -96,37 +96,20 @@ pub fn is_known_3d_mouse_of_unknown_usage(vendor_id: u16, product_id: u16, usage
         && matches!(lookup(vendor_id, product_id), Some((_, Kind::Mouse | Kind::Receiver)))
 }
 
-/// The name to show: the table's, else the device's own product string (control characters
-/// removed, trimmed, at most 64 chars), else UNKNOWN_NAME for 3Dconnexion-class vendors and
-/// GENERIC_NAME for the others.
+/// The name to show: the table's for 3Dconnexion-class vendors (UNKNOWN_NAME when unlisted), else
+/// the device's own product string (control characters removed, trimmed, at most 64 chars), else
+/// GENERIC_NAME.
 pub fn display_name(vendor_id: u16, product_id: u16, product_string: &str) -> String {
-    if let Some((name, _)) = lookup(vendor_id, product_id) {
-        return name.to_string();
+    if is_3dconnexion_class(vendor_id) {
+        return product_name(vendor_id, product_id).to_string();
     }
     let cleaned: String = product_string.chars().filter(|c| !c.is_control()).collect();
     let shortened: String = cleaned.trim().chars().take(MAX_NAME_CHARS).collect();
     let shortened = shortened.trim_end();
-    match shortened {
-        "" if is_3dconnexion_class(vendor_id) => UNKNOWN_NAME.to_string(),
-        "" => GENERIC_NAME.to_string(),
-        name => name.to_string(),
-    }
+    if shortened.is_empty() { GENERIC_NAME.to_string() } else { shortened.to_string() }
 }
 
 /// The table's name for a (vendor, product), or UNKNOWN_NAME.
 pub fn product_name(vendor_id: u16, product_id: u16) -> &'static str {
     lookup(vendor_id, product_id).map_or(UNKNOWN_NAME, |(name, _)| name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_unlisted_device_has_the_name_it_gives() {
-        assert_eq!(display_name(VENDOR_3DCONNEXION, 0xC635, "other"), "SpaceMouse Compact", "the table comes first");
-        assert_eq!(display_name(VENDOR_3DCONNEXION, 0xC63A, " SpaceMouse Wireless BT\0"), "SpaceMouse Wireless BT");
-        assert_eq!(display_name(VENDOR_3DCONNEXION, 0xC63A, ""), UNKNOWN_NAME);
-        assert_eq!(display_name(0x1234, 1, "\n"), GENERIC_NAME);
-    }
 }

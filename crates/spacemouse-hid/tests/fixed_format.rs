@@ -98,8 +98,7 @@ fn product_names_follow_usb_ids() {
 #[test]
 fn display_names() {
     assert_eq!(display_name(VENDOR_3DCONNEXION, 0xC635, "ignored"), "SpaceMouse Compact");
-    assert_eq!(display_name(VENDOR_3DCONNEXION, 0x0001, "Whatever"), "Whatever");
-    assert_eq!(display_name(VENDOR_3DCONNEXION, 0x0001, ""), UNKNOWN_NAME);
+    assert_eq!(display_name(VENDOR_3DCONNEXION, 0x0001, "Whatever"), UNKNOWN_NAME);
     assert_eq!(display_name(0x1234, 0x0001, "  My\u{7}Stick\n "), "MyStick");
     assert_eq!(display_name(0x1234, 0x0001, " \t\r\n"), GENERIC_NAME);
     assert_eq!(display_name(0x1234, 0x0001, ""), GENERIC_NAME);
