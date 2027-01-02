@@ -37,6 +37,12 @@ const CURRENT: Dimension = Dimension::CURRENT;
 const RESISTANCE: Dimension = Dimension::new(2, 1, -3, 0).with_current(-2);
 /// Tesla: kg/(A·s²).
 const FLUX_DENSITY: Dimension = Dimension::new(0, 1, -2, 0).with_current(-1);
+/// Volt: W/A.
+const POTENTIAL: Dimension = Dimension::new(2, 1, -3, 0).with_current(-1);
+/// Coulomb: A·s.
+const CHARGE: Dimension = Dimension::new(0, 0, 1, 0).with_current(1);
+/// Farad: C/V.
+const CAPACITANCE: Dimension = Dimension::new(-2, -1, 4, 0).with_current(2);
 /// Electrical conductance, A²·s³/(kg·m²).
 const CONDUCTANCE: Dimension = Dimension::new(-2, -1, 3, 0).with_current(2);
 const ACCELERATION: Dimension = Dimension::new(1, 0, -2, 0);
@@ -144,6 +150,19 @@ const ATOMS: &[Atom] = &[
     // Magnetic flux density (tesla): the magnetic vector potential is T·m.
     ten(&["T"], FLUX_DENSITY, 0),
     ten(&["mT"], FLUX_DENSITY, -3),
+    // Electric potential (volt), charge (coulomb) and capacitance (farad): an electric field is V/m.
+    ten(&["V"], POTENTIAL, 0),
+    ten(&["mV"], POTENTIAL, -3),
+    ten(&["kV"], POTENTIAL, 3),
+    ten(&["MV"], POTENTIAL, 6),
+    ten(&["C"], CHARGE, 0),
+    ten(&["µC", "μC", "uC"], CHARGE, -6),
+    ten(&["nC"], CHARGE, -9),
+    ten(&["pC"], CHARGE, -12),
+    ten(&["F"], CAPACITANCE, 0),
+    ten(&["µF", "μF", "uF"], CAPACITANCE, -6),
+    ten(&["nF"], CAPACITANCE, -9),
+    ten(&["pF"], CAPACITANCE, -12),
     // Dimensionless: angles and ratios.
     angle(&["rad"], ONE, 1.0),
     angle(&["deg", "°"], ONE, DEGREE),

@@ -30,9 +30,11 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod analysis;
+pub mod beam;
 pub mod buckle;
 pub mod cavity;
 pub mod cholesky;
+pub mod coils;
 pub mod constraints;
 pub mod contact;
 mod cyclic;
@@ -40,6 +42,7 @@ pub mod discrete;
 pub mod driven;
 pub(crate) mod edges;
 pub mod eigen;
+pub mod electrostatic;
 pub mod excitation;
 pub mod harmonic;
 pub mod heat;
@@ -62,12 +65,15 @@ pub use analysis::{
     ElementStress, FrequencyOptions, FrequencyResult, Location, MassKind, Mode, PointResult, StaticResult, Stats, StepResult, solve_frequency,
     solve_static,
 };
+pub use beam::{BeamInput, BeamResult, Fate, Particle, Source, Start, Track, solve_beam};
 pub use buckle::{Buckling, BucklingResult, solve_buckle};
 pub use cavity::{CavityMode, CavityResult, solve_cavity};
+pub use coils::Coil;
 pub use driven::{
     DrivenField, DrivenPoint, DrivenResult, FarFieldPoint, FarFieldRequest, LUMPED, PatternPoint, PortMode, decibels_and_phase, magnitude_and_phase,
     solve_driven, solve_driven_fields, solve_driven_with,
 };
+pub use electrostatic::{Conductor, ConductorState, Dielectric, DielectricState, ElectrostaticInput, ElectrostaticResult, Held, solve_electrostatic};
 pub use harmonic::{HarmonicFrame, HarmonicOptions, HarmonicResult, solve_harmonic};
 pub use heat::{HeatResult, solve_heat};
 pub use implicit_dynamic::{DynamicEnergy, DynamicFrame, DynamicHistory, DynamicResult, ImplicitDynamicOptions, solve_implicit_dynamic};

@@ -712,6 +712,34 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
     ),
     ("results.far_field", &[("/points/*/frequency", Dim::Hertz), ("/points/*/power", Dim::Power), ("/points/*/pattern/*/cross_section", Dim::Area)]),
     (
+        "solve.electrostatic",
+        &[
+            ("/conductors/*/potential", Dim::Of(Quantity::ElectricPotential)),
+            ("/conductors/*/charge", Dim::Of(Quantity::ElectricCharge)),
+            ("/capacitance/*", Dim::Of(Quantity::Capacitance)),
+            ("/energy", Dim::Of(Quantity::Energy)),
+            ("/max_field/value", Dim::Of(Quantity::ElectricField)),
+            ("/dielectrics/*/energy", Dim::Of(Quantity::Energy)),
+            ("/dielectrics/*/max_field/value", Dim::Of(Quantity::ElectricField)),
+            ("/nodes/*/potential", Dim::Of(Quantity::ElectricPotential)),
+            ("/nodes/*/field", Dim::Of(Quantity::ElectricField)),
+        ],
+    ),
+    (
+        "solve.charged_particles",
+        &[
+            ("/conductors/*/potential", Dim::Of(Quantity::ElectricPotential)),
+            ("/conductors/*/charge", Dim::Of(Quantity::ElectricCharge)),
+            ("/landed/*/voltage", Dim::Of(Quantity::ElectricPotential)),
+            ("/particles/*/start", Dim::Length),
+            ("/particles/*/end", Dim::Length),
+            ("/particles/*/time", Dim::Time),
+            ("/particles/*/velocity", Dim::Velocity),
+            ("/particles/*/voltage", Dim::Of(Quantity::ElectricPotential)),
+            ("/particles/*/path", Dim::Length),
+        ],
+    ),
+    (
         "solve.magnetostatic",
         &[
             ("/max_b/value", Dim::Of(Quantity::MagneticFluxDensity)),

@@ -96,10 +96,15 @@ const TABLE: &[Row] = {
         // stay SI in every one: a bare conductivity is S/m whatever the system, as it always was.
         (Q::ElectricalConductivity, ["S/m", "S/m", "S/m", "S/m", "S/m"]),
         (Q::ElectricalResistance, ["Ω", "Ω", "Ω", "Ω", "Ω"]),
+        (Q::ElectricCurrent, ["A", "A", "A", "A", "A"]),
         (Q::ElectricCurrentDensity, ["A/m²", "A/m²", "A/m²", "A/m²", "A/m²"]),
         (Q::Magnetization, ["A/m", "A/m", "A/m", "A/m", "A/m"]),
         (Q::MagneticFluxDensity, ["T", "T", "T", "T", "T"]),
         (Q::MagneticVectorPotential, ["T·m", "T·m", "T·m", "T·m", "T·m"]),
+        (Q::ElectricPotential, ["V", "V", "V", "V", "V"]),
+        (Q::ElectricField, ["V/m", "V/m", "V/m", "V/m", "V/m"]),
+        (Q::ElectricCharge, ["C", "C", "C", "C", "C"]),
+        (Q::Capacitance, ["F", "F", "F", "F", "F"]),
     ]
 };
 
