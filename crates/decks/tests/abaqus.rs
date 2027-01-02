@@ -1328,7 +1328,15 @@ fn three_node_beams_are_b32_or_refused_by_name() {
 /// A 20 × 60 bar as an outline section in place of the girder's.
 fn with_outline_girder(mut m: Model) -> (Model, BeamProfile) {
     let p = BeamProfile::Rectangle { width: 20.0, height: 60.0 }.properties(0.0);
-    let profile = BeamProfile::Outline { area: p.area, iy: p.iy, iz: p.iz, torsion: p.torsion, shear_y: [1.2, 0.0, 4.0], shear_z: [1.2, 0.0, 0.1] };
+    let profile = BeamProfile::Outline {
+        area: p.area,
+        iy: p.iy,
+        iz: p.iz,
+        torsion: p.torsion,
+        shear_y: [1.2, 0.0, 4.0],
+        shear_z: [1.2, 0.0, 0.1],
+        asymmetry: None,
+    };
     let outline = fieldcraft_model::SectionOutline {
         loops: vec![vec![[-10.0, -30.0], [10.0, -30.0], [10.0, 30.0], [-10.0, 30.0]]],
         size: 4.0,

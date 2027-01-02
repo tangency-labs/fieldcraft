@@ -529,13 +529,26 @@ straight sides within `chord_tolerance`).
 - The outline and its solved properties, but for the warping constant, are kept in the model (an
   `outline` profile). Neither a later change of the design nor a later version of the solver changes
   a saved section; edit it to read the sketch again. Changing its material changes its shear areas with Poisson's ratio.
-- **Refused by name: shapes that bend or twist a beam sideways**, which the beam elements do not take
-  yet. The principal axes must be the local axes: the product of inertia may deflect the beam
-  sideways by at most 10⁻⁶ of its deflection, room for rounded coordinates only. The shear centre
-  must be at the centroid, within 10⁻³ of the walls' thickness √(3J/A), room for the error of the
-  solved shear centre: the torque left out changes the shear stress by at most 0.3 %. Angles, channels and
-  tees are refused. So is a skew shape, as a parallelogram on its principal axes, where a shear force along one
-  axis also shears the section along the other, by more than 10⁻⁴ of the two shear flexibilities' mean.
+- **Angles, channels and tees** bend sideways or twist under a load, as the real ones do. The two bending
+  planes are coupled by the product of inertia I_yz and the shear flexibility across them, and bending is
+  coupled with torsion by the distance from the centroid to the shear centre (`crate::beam::asymmetric`).
+  The nodes are at the centroid, and a force on them acts there. A channel carried by its web, or a load on
+  a flange, needs the torque of its distance from the centroid as a moment. N, M_y and M_z are given about
+  the centroid, T about the shear centre, where it is the torque that twists the beam. **Restrained
+  warping is not included** (Pilkey 2002, ch. 7). Where an end is held against warping, the real beam twists
+  less than computed, and a normal stress is missing that dies away over √(E I_w/(G J)). It is not small: a
+  cantilever 1 m long of a channel with a 100 mm web, 50 mm flanges and 2 mm walls, loaded through its web,
+  has 1.19 MPa of it at the flange tips for 10 N, beside 0.75 MPa of bending and
+  1.22 MPa (√3 τ) of torsion. The reply's `warnings` say so for a section that any force at its centroid twists and whose warping reaches
+  further than its own size: a channel, but not an ordinary angle or tee.
+- A section counts as symmetric when I_yz deflects it sideways by less than 10⁻⁶ of its deflection and its shear
+  centre is within 10⁻³ of the walls' thickness √(3J/A) from the centroid, along each local axis: room for
+  rounded coordinates and for the error of the solved shear centre. The torque left out changes the shear
+  stress by at most 0.3 %.
+  Its shear along one axis must not shear it along the other either, by more than 10⁻⁴ of the two shear
+  flexibilities' mean.
+- An asymmetric section is taken by two-node beams in linear steps. Three-node beams, explicit steps, all three
+  decks, and 2D models it is not symmetric in refuse it by name.
 - Decks: Abaqus (`*BEAM GENERAL SECTION`) and Nastran (`PBEAM`, `PBAR`) carry the properties, not the
   shape. LS-DYNA's resultant beam takes one shear area, so an outline whose two differ
   by more than the solution's error (10⁻⁴) is refused.
@@ -943,6 +956,9 @@ four: equilibrium does not depend on the formulation.
 | Beam section: equilateral triangle, J = √3 a⁴/80, shear centre at the centroid | theory (Timoshenko & Goodier 1970, §110) | J 8·10⁻⁸, shear centre 10⁻⁸ mm | 10⁻⁶ | `equilateral_triangle_torsion`, `section-triangle-torsion` (oracle) |
 | Beam section, thin-walled limits as t/b → 0: channel shear centre 3b²t_f/(h t_w + 6 b t_f), I-section I_w = t_f b³ h²/24, equal angle shear centre at the legs' corner and I_w → b³t³/18 | theory (Pilkey 2002; Trahair 1993; Vlasov 1961) | second order in t/b: 6.5·10⁻⁴, 2.5·10⁻⁴, 0.010 t and 1.1·10⁻³ at t/b = 1/40 | 2·10⁻³, 10⁻³, 0.05 mm, 3·10⁻³ | `thin_walled_*`, `section-thin-walled` (oracle) |
 | Beam section: a moved and turned section, the same outline on 1 and 8 threads | theory | centres move with it, J and I_w within 10⁻⁴; bit-identical | as stated | `moving_and_turning_a_section_moves_its_centres_only`, `sections_are_deterministic` |
+| Asymmetric beam: tip displacements with I_yz, coupled shear and the shear centre off the centroid, all at once | theory (virtual work) | one element exact | 10⁻¹⁰ | `end_loads_are_exact_with_everything_coupled` |
+| Asymmetric beam: channel loaded in its web, twist P e L/(G J), e = 3b²/(h + 6b); equal angle out of the load's plane by −I_yz/I_z | theory (Timoshenko 1955, ch. VII; Pilkey 2002, ch. 1) | one element exact | 10⁻¹⁰ | `a_channel_loaded_in_its_web_twists`, `an_angle_bends_out_of_the_loads_plane` |
+| Unequal angle, channel and tee from their outlines as cantilevers: tip displacements and twist | theory | as the solved properties | 10⁻³ | `asymmetric_outlines_bend_sideways_and_twist_by_their_closed_forms` |
 | Beam section properties computed for a 256-sided tube, entered as a general profile: cantilever tip deflections and twist | theory (Timoshenko & Gere 1972) | within the polygon's 3·10⁻⁴ of the circular tube | 10⁻³ | `computed_section_properties_give_a_cantilever_its_closed_form_deflections` |
 | Shape functions, every family | theory | Kronecker delta, partition of unity, monomial reproduction to `degree()` with gradients and Hessians, derivatives against central differences, physical Hessians on affine and curved maps | round-off | `basis::tests`, `dof::tests`, `jet::tests` |
 

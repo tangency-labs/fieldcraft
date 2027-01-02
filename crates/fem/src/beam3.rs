@@ -154,6 +154,9 @@ impl Beam3 {
         if section.theory != BeamTheory::Timoshenko {
             return Err(Error::NotSupported("the Euler–Bernoulli theory on three-node beams (beam3 is a Timoshenko beam)".into()));
         }
+        if section.properties.asymmetry.is_some() {
+            return Err(Error::NotSupported(format!("{} on three-node beams: use beam2", fieldcraft_model::ASYMMETRIC)));
+        }
         let xyz: &[[f64; 3]; NODES] =
             xyz.try_into().map_err(|_| Error::Invalid(format!("a three-node beam has {NODES} nodes, got {}", xyz.len())))?;
         fieldcraft_model::check_coordinates(xyz.as_flattened()).map_err(|e| Error::Invalid(e.to_string()))?;

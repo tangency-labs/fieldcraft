@@ -39,11 +39,17 @@
 //! torsion constant and the shear areas; the polar moment I_y + I_z is the rotary inertia of
 //! torsion.
 //!
+//! **Asymmetric sections** (channels, angles, tees: [`fieldcraft_model::Asymmetry`]) couple the two bending planes, and bending with torsion:
+//! [`asymmetric`]. Their nodes are at the centroid like every section's; N, M_y and M_z are about the centroid, and T is
+//! the torque about the shear centre, the one that twists the beam and causes its shear stress.
+//!
 //! **2D models.** A beam in the XY plane of a 2D model keeps the in-plane block of these
 //! matrices, Ux, Uy and Rz at each node: the plane frame element (Przemieniecki 1968, §5.6, with
 //! the shear of the interdependent interpolation). The section's orientation is then along Z, so
 //! Z is a principal axis of the profile and the block is uncoupled from Uz, Rx and Ry. The
 //! solver takes the block (`fieldcraft_solver::system::structural_kinds`).
+
+mod asymmetric;
 
 use fieldcraft_model::{BeamProfile, BeamProperties, BeamTheory, Elastic};
 
@@ -80,7 +86,11 @@ impl BeamSection {
     pub fn new(profile: &BeamProfile, elastic: &Elastic, theory: BeamTheory) -> Result<BeamSection> {
         profile.validate().map_err(|e| Error::Invalid(e.to_string()))?;
         let (young, shear_modulus, poisson) = moduli(elastic, "beam")?;
-        Ok(BeamSection { properties: profile.properties(poisson), young, shear_modulus, theory, poisson, wall: PipeWall::of(profile) })
+        let section = BeamSection { properties: profile.properties(poisson), young, shear_modulus, theory, poisson, wall: PipeWall::of(profile) };
+        if section.properties.asymmetry.is_some_and(|a| !asymmetric::is_stiff(&section, &a)) {
+            return Err(Error::Invalid("the beam section's bending or shear stiffness is not positive in every direction".into()));
+        }
+        Ok(section)
     }
 }
 
@@ -320,6 +330,9 @@ impl Beam {
     /// Local stiffness and consistent mass, 12 × 12.
     fn local(&self, density: f64) -> (Matrix, Matrix) {
         let (p, e, g, l) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
+        if let Some(a) = &p.asymmetry {
+            return asymmetric::matrices(&self.section, a, l, density);
+        }
         let (mut k, mut m) = (Matrix::zeros(12), Matrix::zeros(12));
         let pair = |k: &mut Matrix, m: &mut Matrix, dofs: [usize; 2], stiff: f64, mass: f64| {
             for (a, &i) in dofs.iter().enumerate() {
@@ -364,10 +377,18 @@ impl Beam {
         let half = density * p.area * l / 2.0;
         let mut d = Matrix::zeros(12);
         // Bending rotations scaled like their plane's translations (equal in both planes).
-        for (rotation, deflection) in [(5, 1), (4, 2)] {
+        let scales = [(5, 1), (4, 2)].map(|(rotation, deflection)| {
             let scale = 2.0 * half / (m.get(deflection, deflection) + m.get(deflection + 6, deflection + 6));
             d.add(rotation, rotation, scale * m.get(rotation, rotation));
             d.add(rotation + 6, rotation + 6, scale * m.get(rotation + 6, rotation + 6));
+            scale
+        });
+        if p.asymmetry.is_some() {
+            // The product of inertia between them: scaled by both, the block stays positive.
+            let scale = (scales[0] * scales[1]).sqrt();
+            for (i, j) in [(4, 5), (5, 4), (10, 11), (11, 10)] {
+                d.add(i, j, scale * m.get(i, j));
+            }
         }
         for node in [0, 6] {
             for c in 0..3 {
@@ -433,7 +454,11 @@ impl Beam {
         let ku = self.local(0.0).0.mul_vec(&rotate_to_local(u, &self.axes));
         let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
-        Ok(BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
+        let mut ends = [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))];
+        if let Some(a) = &self.section.properties.asymmetry {
+            ends = ends.map(|f| asymmetric::about_shear_centre(f, a));
+        }
+        Ok(BeamForces { axes: [self.axes; 2], ends })
     }
 
     /// The displacement and the rotation of the axis at the fraction `t` of the length (global
@@ -553,7 +578,8 @@ impl Beam {
     /// nodal displacements and rotations `u` (`[u_A, θ_A, u_B, θ_B]`).
     ///
     /// Evaluates `K_local u_local` directly from the closed-form axial, torsional, and
-    /// interdependent Timoshenko / Euler–Bernoulli bending stiffnesses without allocating.
+    /// interdependent Timoshenko / Euler–Bernoulli bending stiffnesses without allocating: those of a symmetric
+    /// section, so the explicit solver, which calls this, refuses an asymmetric one by name before it starts.
     pub fn small_forces(&self, u: &[f64; 12]) -> CorotationalResponse {
         let mut u_local = [0.0; 12];
         for blk in 0..4 {
@@ -628,6 +654,9 @@ impl Beam {
     /// energy of a closed cycle of finite local rotations is exact to second order in the local
     /// rotation only.
     pub fn corotational_forces(&self, x: [[f64; 3]; 2], triads: [Mat3; 2]) -> Result<CorotationalResponse> {
+        if self.section.properties.asymmetry.is_some() {
+            return Err(Error::NotSupported(format!("{} in large rotations", fieldcraft_model::ASYMMETRIC)));
+        }
         let d = sub(x[1], x[0]);
         let l = norm(d);
         let e1 = unit(d).ok_or_else(|| Error::Degenerate("corotational beam element has collapsed to zero length".into()))?;

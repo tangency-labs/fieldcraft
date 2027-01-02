@@ -59,8 +59,7 @@ pub enum BeamProfile {
         shear_y: f64,
         shear_z: f64,
     },
-    /// Any shape with the local axes as its principal axes and its shear centre at its centroid:
-    /// the solved properties of the outline the model keeps beside the section
+    /// Any shape: the solved properties of the outline the model keeps beside the section
     /// ([`crate::SectionOutline`]). The shear areas depend on the material: A / A_s = c₀ + c₁ n + c₂ n²
     /// with n = ν / (2 (1 + ν)), c the coefficients for shear along local 1 (`shear_y`) and local 2
     /// (`shear_z`) (`fieldcraft_solver::section`).
@@ -71,6 +70,9 @@ pub enum BeamProfile {
         torsion: f64,
         shear_y: [f64; 3],
         shear_z: [f64; 3],
+        /// Left out when the local axes are principal axes and the shear centre is the centroid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asymmetry: Option<OutlineAsymmetry>,
     },
 }
 
@@ -141,6 +143,11 @@ impl BeamProfile {
         }
     }
 
+    /// Whether the profile couples its bending planes, or bending with torsion: [`ASYMMETRIC`].
+    pub fn is_asymmetric(&self) -> bool {
+        matches!(self, BeamProfile::Outline { asymmetry: Some(_), .. })
+    }
+
     /// Whether the profile is known by its section properties, not by the dimensions of a shape:
     /// what a deck writes as numbers.
     pub fn is_by_properties(&self) -> bool {
@@ -187,7 +194,7 @@ impl BeamProfile {
                 }
                 general_bounds(area, iy, iz, torsion, shear_y, shear_z)?;
             }
-            BeamProfile::Outline { area, iy, iz, torsion, shear_y, shear_z } => {
+            BeamProfile::Outline { area, iy, iz, torsion, shear_y, shear_z, asymmetry } => {
                 for (what, v) in [("area", area), ("iy", iy), ("iz", iz), ("torsion", torsion)] {
                     positive(what, v)?;
                 }
@@ -203,6 +210,20 @@ impl BeamProfile {
                     }
                 }
                 general_bounds(area, iy, iz, torsion, area / shear_y[0], area / shear_z[0])?;
+                if let Some(OutlineAsymmetry { iyz, shear_yz, shear_centre }) = asymmetry {
+                    for v in [iyz].iter().chain(&shear_yz).chain(&shear_centre) {
+                        finite("asymmetry", *v)?;
+                    }
+                    if iyz * iyz >= iy * iz {
+                        return Err(Error::Invalid(format!(
+                            "an outline profile's iyz = {iyz} is too large for its iy and iz: iyz² must be below iy iz"
+                        )));
+                    }
+                    // Without Poisson's effect, and far beyond any material's: what lies between is checked for the material.
+                    if shear_yz[0] * shear_yz[0] >= shear_y[0] * shear_z[0] || shear_yz[2] * shear_yz[2] > shear_y[2] * shear_z[2] {
+                        return Err(Error::Invalid("an outline profile's shear flexibility must be positive in every direction".into()));
+                    }
+                }
             }
         }
         Ok(())
@@ -244,19 +265,20 @@ impl BeamProfile {
                     torsion: rectangle_torsion(width, height),
                     shear_y: k * area,
                     shear_z: k * area,
+                    asymmetry: None,
                 }
             }
             BeamProfile::Circle { radius } => {
                 let i = pi * radius.powi(4) / 4.0;
                 let k = 6.0 * (1.0 + poisson) / (7.0 + 6.0 * poisson);
-                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area }
+                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area, asymmetry: None }
             }
             BeamProfile::Pipe { radius, thickness } => {
                 let inner = radius - thickness;
                 let i = pi * (radius.powi(4) - inner.powi(4)) / 4.0;
                 let m2 = (inner / radius).powi(2);
                 let k = 6.0 * (1.0 + poisson) * (1.0 + m2).powi(2) / ((7.0 + 6.0 * poisson) * (1.0 + m2).powi(2) + (20.0 + 12.0 * poisson) * m2);
-                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area }
+                BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area, asymmetry: None }
             }
             BeamProfile::I { height, width, web, flange } => {
                 let inside = height - 2.0 * flange;
@@ -267,6 +289,7 @@ impl BeamProfile {
                     torsion: (2.0 * width * flange.powi(3) + (height - flange) * web.powi(3)) / 3.0,
                     shear_y: 5.0 / 6.0 * 2.0 * width * flange,
                     shear_z: (height - flange) * web,
+                    asymmetry: None,
                 }
             }
             BeamProfile::Box { width, height, thickness: t } => {
@@ -279,12 +302,21 @@ impl BeamProfile {
                     torsion: 4.0 * (wm * hm).powi(2) * t / (2.0 * (wm + hm)),
                     shear_y: 2.0 * wm * t,
                     shear_z: 2.0 * hm * t,
+                    asymmetry: None,
                 }
             }
-            BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => BeamProperties { area, iy, iz, torsion, shear_y, shear_z },
-            BeamProfile::Outline { area, iy, iz, torsion, shear_y, shear_z } => {
-                BeamProperties { area, iy, iz, torsion, shear_y: area / shear_ratio(shear_y, poisson), shear_z: area / shear_ratio(shear_z, poisson) }
+            BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => {
+                BeamProperties { area, iy, iz, torsion, shear_y, shear_z, asymmetry: None }
             }
+            BeamProfile::Outline { area, iy, iz, torsion, shear_y, shear_z, asymmetry } => BeamProperties {
+                area,
+                iy,
+                iz,
+                torsion,
+                shear_y: area / shear_ratio(shear_y, poisson),
+                shear_z: area / shear_ratio(shear_z, poisson),
+                asymmetry: asymmetry.map(|a| Asymmetry { iyz: a.iyz, shear_yz: shear_ratio(a.shear_yz, poisson), shear_centre: a.shear_centre }),
+            },
         }
     }
 }
@@ -318,6 +350,33 @@ pub struct BeamProperties {
     /// Shear areas for shear along y and along z.
     pub shear_y: f64,
     pub shear_z: f64,
+    /// What couples the two bending planes and the twist; `None` where nothing does.
+    pub asymmetry: Option<Asymmetry>,
+}
+
+/// What a section without two axes of symmetry along its local axes adds to its [`BeamProperties`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Asymmetry {
+    /// ∫ y z dA about the centroid.
+    pub iyz: f64,
+    /// A / A_s of the shear along y caused by a force along z, and the other way round.
+    pub shear_yz: f64,
+    /// (y, z) from the centroid to the shear centre.
+    pub shear_centre: [f64; 2],
+}
+
+/// What a feature that cannot take a [`BeamProfile::is_asymmetric`] profile calls it.
+pub const ASYMMETRIC: &str =
+    "a beam section whose principal axes are turned or whose shear centre is off its centroid (as in channels, angles and tees)";
+
+/// [`Asymmetry`] as an outline profile holds it, for any material.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineAsymmetry {
+    pub iyz: f64,
+    /// The coefficients of A / A_s, as those of `shear_y` and `shear_z`.
+    pub shear_yz: [f64; 3],
+    pub shear_centre: [f64; 2],
 }
 
 /// Saint-Venant's torsion constant of a solid rectangle.

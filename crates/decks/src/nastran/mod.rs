@@ -523,6 +523,9 @@ impl<'m> Deck<'m> {
                     self.add_property(sname, Property::Shell { mid, thickness, offset, mcid }, elements.iter().copied())?;
                 }
                 SectionKind::Beam { profile, orientation } => {
+                    if profile.is_asymmetric() {
+                        self.problems.insert(format!("section `{sname}`: {}", fieldcraft_model::ASYMMETRIC));
+                    }
                     if elements.iter().any(|e| kind_of(*e) == Some(ElementKind::Beam3)) {
                         self.problems.insert(format!("section `{sname}`: three-node beams (beam3; the CBEAM written here has two grids)"));
                     }
@@ -1334,7 +1337,7 @@ fn beam_property(pid: u32, mid: u32, p: BeamProfile, poisson: f64) -> Card {
         BeamProfile::I { height, width, web, flange } => pbeaml("I", vec![height, width, width, web, flange, flange]),
         BeamProfile::Box { width, height, thickness } => pbeaml("BOX", vec![width, height, thickness, thickness]),
         BeamProfile::General { .. } | BeamProfile::Outline { .. } => {
-            let BeamProperties { area, iy, iz, torsion, shear_y, shear_z } = p.properties(poisson);
+            let BeamProperties { area, iy, iz, torsion, shear_y, shear_z, asymmetry: _ } = p.properties(poisson);
             let section = [area, iy, iz, 0.0, torsion];
             Card::new("PBEAM")
                 .int(pid)

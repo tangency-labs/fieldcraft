@@ -7,9 +7,8 @@
 
 use fieldcraft_geometry::{SketchCurve, SketchCurves};
 use fieldcraft_mesh::quad::oriented_loops;
-use fieldcraft_model::outline::{MAX_COUPLING, shear_is_coupled};
 use fieldcraft_model::units::{Quantity, Typed};
-use fieldcraft_model::{BeamProfile, Elastic, Formulation, Section, SectionKind, SectionOutline};
+use fieldcraft_model::{BeamProfile, Elastic, Formulation, OutlineAsymmetry, Section, SectionKind, SectionOutline};
 use fieldcraft_solver::section;
 use serde_json::{Value, json};
 
@@ -38,7 +37,7 @@ const WALL_ELEMENTS: f64 = 4.0;
 macro_rules! outline_params {
     ($end:literal) => {
         concat!(
-            r#"{"name": "rail", "set": "rails", "material": "Aluminium", "orientation": [x, y, z], "outline": [[y, z], ...] with "holes"?: [[[y, z], ...], ...], or "sketch": "Profile" (a sketch of the open design, by name or `F<id>`) with "curves"?: ["l1", ...] (default every drawn curve) and "chord_tolerance"? (how far a straight side may stray from an arc or a spline; default 1e-4 of the profile's extent), "size"? (element size of the section mesh; default a quarter of the mean wall, twice the area over the perimeter), "max_elements"?: 400000, "beam_theory"?: "timoshenko" (default) | "euler_bernoulli"} — a beam section of any shape: an outer loop and holes, in the section's local axes (y along local 1, the orientation vector made normal to the beam; z along local 2; a sketch's x and y). The beams' nodes are at the centroid, wherever the outline is drawn. Its area and second moments are exact; the torsion constant, shear centre, warping constant and the shear areas (of equal strain energy, for the material's Poisson's ratio) are solved by finite elements as in model.section.compute and, but for the warping constant, kept in the model with the outline, so they stay as they are until the section is edited. A sketch's curves must close into loops, the largest the outer one; it is read once, and a later change of the design does not change the section. Refused by name: an outline whose principal axes are turned from its local axes, or whose shear centre is off its centroid, or a skew one whose shear along one axis comes with shear along the other (angles, channels, tees, parallelograms: a beam would bend sideways or twist under its load, which the beam elements do not do yet); curves that leave a gap, branch or cross. Abaqus and Nastran decks carry the section by its properties, not its shape; LS-DYNA decks refuse one whose shear areas differ by direction. Replies the properties, `centroid` (in the outline's own coordinates), `shear_centre` (from the centroid), `points`, `mesh`, `convergence` (relative change of `torsion` and the shear areas from a mesh of twice the size), `skipped` (the sketch's curves left out, with why) and `warnings` (a `size` too coarse for either to settle within 1 %)"#,
+            r#"{"name": "rail", "set": "rails", "material": "Aluminium", "orientation": [x, y, z], "outline": [[y, z], ...] with "holes"?: [[[y, z], ...], ...], or "sketch": "Profile" (a sketch of the open design, by name or `F<id>`) with "curves"?: ["l1", ...] (default every drawn curve) and "chord_tolerance"? (how far a straight side may stray from an arc or a spline; default 1e-4 of the profile's extent), "size"? (element size of the section mesh; default a quarter of the mean wall, twice the area over the perimeter), "max_elements"?: 400000, "beam_theory"?: "timoshenko" (default) | "euler_bernoulli"} — a beam section of any shape: an outer loop and holes, in the section's local axes (y along local 1, the orientation vector made normal to the beam; z along local 2; a sketch's x and y). The beams' nodes are at the centroid, wherever the outline is drawn. Its area and second moments are exact; the torsion constant, shear centre, warping constant and the shear areas (of equal strain energy, for the material's Poisson's ratio) are solved by finite elements as in model.section.compute and, but for the warping constant, kept in the model with the outline, so they stay as they are until the section is edited. A sketch's curves must close into loops, the largest the outer one; it is read once, and a later change of the design does not change the section. A channel, an angle or a tee bends sideways or twists under its load as it should (its product of inertia `iyz` and its shear centre): a force on the nodes acts at the centroid, so a channel carried by its web needs the torque of the distance as a moment. Restrained warping is left out: an end held against it stiffens the beam in torsion and adds a normal stress there, in a channel as large as the torsion's shear stress. Two-node beams in linear steps take such a section; three-node beams, explicit steps, 2D models it is not symmetric in and the decks refuse it by name. Refused by name: curves that leave a gap, branch or cross. Abaqus and Nastran decks carry a symmetric section by its properties, not its shape; LS-DYNA decks refuse one whose shear areas differ by direction. Replies the properties, `centroid` (in the outline's own coordinates), `shear_centre` (from the centroid), `points`, `mesh`, `convergence` (relative change of `torsion` and the shear areas from a mesh of twice the size), `skipped` (the sketch's curves left out, with why) and `warnings` (a `size` too coarse for either to settle within 1 %; a section whose restrained warping matters)"#,
             $end
         )
     };
@@ -105,12 +104,9 @@ fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
     };
     let r = solve_section(s, &loops, size, p)?;
     let (g, fine) = (r.geometric, r.fine);
-    if shear_is_coupled([fine.shear.y, fine.shear.z, fine.shear.yz], r.coarse.shear.yz) && g.iyz.abs() <= MAX_COUPLING * g.iy.min(g.iz) {
-        return Err(EngineError::Params(
-            "a shear force along one axis of the outline also shears it along the other (a skew shape), which beams do not take yet".into(),
-        ));
-    }
-    let profile = BeamProfile::Outline { area: g.area, iy: g.iy, iz: g.iz, torsion: fine.torsion, shear_y: fine.shear.y, shear_z: fine.shear.z };
+    let (shear_y, shear_z) = (fine.shear.y, fine.shear.z);
+    let asymmetry = OutlineAsymmetry::of(&g, fine.torsion, fine.shear_centre, [shear_y, shear_z, fine.shear.yz], r.coarse.shear.yz);
+    let profile = BeamProfile::Outline { area: g.area, iy: g.iy, iz: g.iz, torsion: fine.torsion, shear_y, shear_z, asymmetry };
     let material: String = req(p, "material")?;
     let poisson = match s.model.material(&material).and_then(|m| m.elastic) {
         Some(Elastic::Isotropic { poisson, .. }) => Some(poisson),
@@ -124,6 +120,11 @@ fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
         reference_point: None,
     };
     let points: usize = loops.iter().map(Vec::len).sum();
+    let (lo, hi) = loops
+        .iter()
+        .flatten()
+        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([0, 1].map(|k| lo[k].min(p[k])), [0, 1].map(|k| hi[k].max(p[k]))));
+    let extent = libm::hypot(hi[0] - lo[0], hi[1] - lo[1]);
     let outline = SectionOutline { loops, size, shear_centre: fine.shear_centre };
     if replace {
         s.model.replace_outline_section(n, section, outline)?;
@@ -132,7 +133,7 @@ fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
     }
     let shear = poisson.map(|nu| profile.properties(nu));
     let change = [("torsion constant", r.torsion_change()), ("shear areas", r.shear_change(poisson.unwrap_or(0.0)))];
-    let warnings: Vec<String> = change
+    let mut warnings: Vec<String> = change
         .iter()
         .filter(|(_, c)| *c > SETTLED)
         .map(|(what, c)| {
@@ -142,11 +143,20 @@ fn outline_section(s: &mut Session, p: &Value, replace: bool) -> Result<Value> {
             )
         })
         .collect();
+    // The stress of restrained warping dies away from a held end over √(E I_w/(G J)) (Pilkey 2002, ch. 7): within a section's own
+    // size that is an end effect like any other, beyond it the beam's stress misses it. Off its shear centre any force twists.
+    let held = libm::sqrt(2.0 * (1.0 + poisson.unwrap_or(0.0)) * fine.warping / fine.torsion);
+    if asymmetry.is_some_and(|a| a.shear_centre != [0.0; 2]) && held > extent {
+        warnings.push(format!(
+            "section `{n}`: a force at its centroid twists it, and where an end is held against warping the normal stress of that is left out: it may be as large as the torsion's shear stress, so the beam stresses and safety factors there are too favourable"
+        ));
+    }
     Ok(json!({
         "name": n,
         "area": g.area,
         "iy": g.iy,
         "iz": g.iz,
+        "iyz": asymmetry.map_or(0.0, |a| a.iyz),
         "torsion": fine.torsion,
         "warping": fine.warping,
         // Without an isotropic material there is no Poisson's ratio to give them for.
@@ -322,7 +332,7 @@ mod tests {
     use fieldcraft_geometry::{Piece, SketchCurve, SketchCurves};
     use serde_json::json;
 
-    use super::closed_loops;
+    use super::{SectionKind, closed_loops};
     use crate::Session;
 
     fn with_beam(mut s: Session) -> Session {
@@ -364,6 +374,13 @@ mod tests {
         let coarse = outline(json!({"name": "coarse", "outline": [[0, 0], [20, 0], [20, 60], [0, 60]], "size": 20}));
         let coarse = s.execute("model.section.outline.create", &coarse).unwrap();
         assert!(coarse["warnings"][0].as_str().is_some_and(|w| w.contains("torsion constant") && w.contains("smaller `size`")), "{coarse}");
+        // The mesh of a symmetric section is not symmetric: that does not make the section asymmetric, which the decks would refuse.
+        let i = json!([[0, 0], [60, 0], [60, 8], [33, 8], [33, 92], [60, 92], [60, 100], [0, 100], [0, 92], [27, 92], [27, 8], [0, 8]]);
+        s.execute("model.section.outline.create", &outline(json!({"name": "i", "outline": i}))).unwrap();
+        for name in ["rail", "i"] {
+            let SectionKind::Beam { profile, .. } = s.model.section(name).unwrap().kind else { panic!("a beam") };
+            assert!(!profile.is_asymmetric(), "{name}: {profile:?}");
+        }
         let kept = s.model.section_outline("rail").unwrap();
         assert!(kept.loops[0].iter().all(|p| close(p[0].abs(), 0.01, 1e-9) && close(p[1].abs(), 0.03, 1e-9)), "{kept:?}");
 
@@ -382,28 +399,8 @@ mod tests {
     }
 
     #[test]
-    fn outlines_that_bend_or_twist_a_beam_sideways_are_refused_and_change_nothing() {
+    fn what_is_not_an_outline_is_refused_and_changes_nothing() {
         let mut s = with_beam(Session::default());
-        for (points, says) in [
-            (json!([[0, 0], [50, 0], [50, 5], [5, 5], [5, 50], [0, 50]]), "principal axes are turned"),
-            (json!([[0, 0], [50, 0], [50, 6], [6, 6], [6, 94], [50, 94], [50, 100], [0, 100]]), "shear centre"),
-            (json!([[-25, 0], [25, 0], [25, 5], [3, 5], [3, 60], [-3, 60], [-3, 5], [-25, 5]]), "shear centre"),
-        ] {
-            let e = s.execute("model.section.outline.create", &outline(json!({"outline": points}))).unwrap_err().to_string();
-            assert!(e.contains(says), "{e}");
-        }
-        // A parallelogram on its principal axes: its shear centre is its centroid, and only its shear is coupled.
-        let skew = |turn: f64| {
-            vec![
-                [[27.0, 10.0], [-13.0, 10.0], [-27.0, -10.0], [13.0, -10.0]]
-                    .into_iter()
-                    .map(|[y, z]: [f64; 2]| [turn.cos() * y - turn.sin() * z, turn.sin() * y + turn.cos() * z])
-                    .collect::<Vec<_>>(),
-            ]
-        };
-        let turn = fieldcraft_model::outline::polygon_moments(&skew(0.0)).unwrap().turn();
-        let e = s.execute("model.section.outline.create", &outline(json!({"outline": skew(-turn)[0]}))).unwrap_err().to_string();
-        assert!(e.contains("skew shape"), "{e}");
         for (params, says) in [
             (json!({}), "outline"),
             (json!({"sketch": "A"}), "open a design"),
@@ -414,6 +411,71 @@ mod tests {
             assert!(e.contains(says), "{e}");
         }
         assert!(s.model.sections().is_empty());
+    }
+
+    /// A cantilever of an unequal angle, a channel and a tee under a force at its end's centroid: it bends by the inverse of the second moments'
+    /// matrix, P L³/(3 E), and twists by the force's torque about the shear centre, T L/(G J), which also moves the centroid.
+    #[test]
+    fn asymmetric_outlines_bend_sideways_and_twist_by_their_closed_forms() {
+        let (length, young, poisson) = (1000.0f64, 210_000.0f64, 0.3f64);
+        // Only the channel's warping reaches beyond its own size: an angle's and a tee's walls meet in one point.
+        for (points, warps) in [
+            (json!([[0, 0], [50, 0], [50, 5], [5, 5], [5, 80], [0, 80]]), false),
+            (json!([[0, 0], [50, 0], [50, 6], [6, 6], [6, 94], [50, 94], [50, 100], [0, 100]]), true),
+            (json!([[-25, 0], [25, 0], [25, 5], [3, 5], [3, 60], [-3, 60], [-3, 5], [-25, 5]]), false),
+        ] {
+            let mut s = with_beam(Session::default());
+            let made = s.execute("model.section.outline.create", &outline(json!({"outline": points, "beam_theory": "euler_bernoulli"}))).unwrap();
+            let (fy, fz) = (100.0, -200.0);
+            let replies = s
+                .run_script(&json!([
+                    {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+                    {"command": "model.set.create", "params": {"name": "tip", "nodes": [2]}},
+                    {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+                    {"command": "model.load.create", "params": {"name": "force", "type": "force", "target": {"set": "tip"}, "vector": [0, fy, fz], "distribution": "per_node"}},
+                    {"command": "model.step.create", "params": {"name": "Tip", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["force"]}},
+                    {"command": "solve.static", "params": {"step": "Tip"}},
+                    {"command": "solve.probe", "params": {"step": "Tip", "nodes": [2]}},
+                ]))
+                .unwrap();
+            let number = |v: &serde_json::Value, pointer: &str| v.pointer(pointer).and_then(serde_json::Value::as_f64).unwrap();
+            let [iy, iz, iyz, j, ys, zs] = ["/iy", "/iz", "/iyz", "/torsion", "/shear_centre/0", "/shear_centre/1"].map(|k| number(&made, k));
+            let bend = length.powi(3) / (3.0 * young * (iy * iz - iyz * iyz));
+            let twist = (zs * fy - ys * fz) * length / (young / (2.0 * (1.0 + poisson)) * j);
+            let want = [twist, bend * (iy * fy - iyz * fz) + twist * zs, bend * (iz * fz - iyz * fy) - twist * ys];
+            let probe = replies.last().unwrap();
+            let got = ["rotation/0", "displacement/1", "displacement/2"].map(|k| number(probe, &format!("/nodes/0/{k}")));
+            // The shear centre of a symmetric shape is taken to be on its axis, which its solution is on but for its error.
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-3 * w.abs(), "{made}: {got:?} vs {want:?}");
+            }
+            assert!(s.model.section_outline("rail").is_some());
+            let warned = made["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("warping"));
+            assert_eq!(warned, warps, "{made}");
+        }
+    }
+
+    #[test]
+    fn a_skew_outlines_shear_is_coupled() {
+        let mut s = with_beam(Session::default());
+        // A parallelogram on its principal axes: its shear centre is its centroid, and only its shear is coupled.
+        let skew = |turn: f64| {
+            vec![
+                [[27.0, 10.0], [-13.0, 10.0], [-27.0, -10.0], [13.0, -10.0]]
+                    .into_iter()
+                    .map(|[y, z]: [f64; 2]| [turn.cos() * y - turn.sin() * z, turn.sin() * y + turn.cos() * z])
+                    .collect::<Vec<_>>(),
+            ]
+        };
+        let turn = fieldcraft_model::outline::polygon_moments(&skew(0.0)).unwrap().turn();
+        s.execute("model.section.outline.create", &outline(json!({"outline": skew(-turn)[0]}))).unwrap();
+        let SectionKind::Beam { profile, .. } = s.model.section("rail").unwrap().kind else { panic!("a beam") };
+        let coupled = profile.properties(0.3);
+        let a = coupled.asymmetry.unwrap();
+        assert!(a.iyz == 0.0 && a.shear_centre == [0.0; 2], "{a:?}");
+        // 6 % of the two flexibilities' mean in a separate solution (numpy, a structured mesh of the parallelogram).
+        let share = a.shear_yz.abs() * (coupled.shear_y * coupled.shear_z).sqrt() / coupled.area;
+        assert!((share - 0.0615).abs() < 1e-3, "{share}");
     }
 
     fn design(commands: serde_json::Value) -> (crate::tests::TempDir, Session) {

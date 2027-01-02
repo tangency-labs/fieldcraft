@@ -500,6 +500,9 @@ fn beam_properties(model: &Model, name: &str, section: &Section, profile: BeamPr
         Some(Material { elastic: Some(Elastic::Isotropic { poisson, .. }), .. }) => *poisson,
         _ => return Err(format!("section `{name}`: material `{material}` on beams (LS-DYNA's resultant beams take an isotropic elastic material)")),
     };
+    if profile.is_asymmetric() {
+        return Err(format!("section `{name}`: {}", fieldcraft_model::ASYMMETRIC));
+    }
     let p = profile.properties(poisson);
     let room = if matches!(profile, BeamProfile::Outline { .. }) { SOLVED * p.shear_y } else { 0.0 };
     if (p.shear_y - p.shear_z).abs() > room {
