@@ -50,6 +50,7 @@ const TABLE: &[Row] = {
         (Q::SecondMomentOfArea, ["m⁴", "mm⁴", "mm⁴", "mm⁴", "in⁴"]),
         (Q::WarpingConstant, ["m⁶", "mm⁶", "mm⁶", "mm⁶", "in⁶"]),
         (Q::InverseLength, ["1/m", "1/mm", "1/mm", "1/mm", "1/in"]),
+        (Q::NumberDensity, ["1/m³", "1/mm³", "1/mm³", "1/mm³", "1/in³"]),
         (Q::Mass, ["kg", "t", "kg", "g", "lbf·s²/in"]),
         (Q::RotaryInertia, ["kg·m²", "t·mm²", "kg·mm²", "g·mm²", "lbf·s²·in"]),
         (Q::Density, ["kg/m³", "t/mm³", "kg/mm³", "g/mm³", "lbf·s²/in⁴"]),
@@ -96,10 +97,15 @@ const TABLE: &[Row] = {
         // stay SI in every one: a bare conductivity is S/m whatever the system, as it always was.
         (Q::ElectricalConductivity, ["S/m", "S/m", "S/m", "S/m", "S/m"]),
         (Q::ElectricalResistance, ["Ω", "Ω", "Ω", "Ω", "Ω"]),
+        (Q::ElectricCurrent, ["A", "A", "A", "A", "A"]),
         (Q::ElectricCurrentDensity, ["A/m²", "A/m²", "A/m²", "A/m²", "A/m²"]),
         (Q::Magnetization, ["A/m", "A/m", "A/m", "A/m", "A/m"]),
         (Q::MagneticFluxDensity, ["T", "T", "T", "T", "T"]),
         (Q::MagneticVectorPotential, ["T·m", "T·m", "T·m", "T·m", "T·m"]),
+        (Q::ElectricPotential, ["V", "V", "V", "V", "V"]),
+        (Q::ElectricField, ["V/m", "V/m", "V/m", "V/m", "V/m"]),
+        (Q::ElectricCharge, ["C", "C", "C", "C", "C"]),
+        (Q::Capacitance, ["F", "F", "F", "F", "F"]),
     ]
 };
 

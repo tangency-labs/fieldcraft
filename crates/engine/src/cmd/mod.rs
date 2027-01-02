@@ -1,5 +1,6 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
+mod beam;
 mod block;
 pub(crate) mod bond_find;
 mod cells;
@@ -12,6 +13,7 @@ pub(crate) mod define;
 pub mod diagnostics;
 mod difference;
 pub(crate) mod edit;
+mod electrostatic;
 mod em_results;
 mod extrude;
 mod fatigue;
@@ -88,6 +90,7 @@ pub mod update;
 pub(crate) mod view;
 pub(crate) mod views;
 mod virtual_faces;
+mod vlasov;
 pub mod xy;
 
 use crate::schema::ProblemKind;
@@ -331,6 +334,9 @@ pub static ALL: &[CommandSpec] = &[
     solve::HEAT,
     solve::EXPLICIT,
     implicit_dynamic::IMPLICIT_DYNAMIC,
+    electrostatic::ELECTROSTATIC,
+    beam::CHARGED_PARTICLES,
+    vlasov::VLASOV,
     solve::HISTORY,
     solve::SETTINGS,
     solve::FLUID,
