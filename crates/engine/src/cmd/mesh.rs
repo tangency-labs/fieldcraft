@@ -931,7 +931,7 @@ fn member_array(s: &mut Session, p: &Value) -> Result<Value> {
             let node = s.model.node(node_label).ok_or_else(|| EngineError::Params(format!("unknown node {node_label}")))?;
             source_nodes.entry(node_label).or_insert(node.xyz);
         }
-        source_elements.push((element.kind, element.nodes.clone()));
+        source_elements.push((element.kind, element.nodes.clone(), element.beam_orientation, element.beam_releases));
     }
 
     let add_elements = count
@@ -967,10 +967,17 @@ fn member_array(s: &mut Session, p: &Value) -> Result<Value> {
             node_map.insert(orig_node, next_node);
             created_nodes.push(next_node);
         }
-        for (kind, orig_nodes) in &source_elements {
+        for (kind, orig_nodes, orientation, releases) in &source_elements {
             let mapped_nodes: Vec<u32> = orig_nodes.iter().map(|n| node_map[n]).collect();
             next_element = next_element.checked_add(1).ok_or_else(|| EngineError::Params("element labels exhausted".into()))?;
             s.model.set_element(next_element, *kind, mapped_nodes)?;
+            // A copy is joined and turned as its source is.
+            if let Some(orientation) = orientation {
+                s.model.set_beam_orientation(next_element, *orientation)?;
+            }
+            if let Some(releases) = releases {
+                s.model.set_beam_releases(next_element, *releases)?;
+            }
             created_elements.push(next_element);
         }
     }
@@ -1828,12 +1835,20 @@ END-ISO-10303-21;
         s.execute("model.set.create", &json!({"name": "bay", "elements": [1, 2]})).unwrap();
         s.execute("model.set.create", &json!({"name": "mixed", "elements": [1, 3]})).unwrap();
 
+        let releases = fieldcraft_model::BeamReleases([fieldcraft_model::BeamReleases::PINNED, [false; 6]]);
+        s.model.set_beam_releases(1, releases).unwrap();
+        s.model.set_beam_orientation(1, [0.0, 0.0, 1.0]).unwrap();
+
         let r = s.execute("mesh.member.array", &json!({"set": "bay", "delta": [2000.0, 0.0, 0.0], "count": 2})).unwrap();
         let nodes: Vec<u32> = serde_json::from_value(r["nodes"].clone()).unwrap();
         let elements: Vec<u32> = serde_json::from_value(r["elements"].clone()).unwrap();
         assert_eq!((nodes.len(), elements.len()), (6, 4));
         assert_eq!(s.model.node(nodes[0]).unwrap().xyz, [2.0, 0.0, 0.0]);
         assert_eq!(s.model.node(nodes[3]).unwrap().xyz, [4.0, 0.0, 0.0]);
+        for (i, copy) in elements.iter().enumerate() {
+            let (released, turned) = if i % 2 == 0 { (releases, Some([0.0, 0.0, 1.0])) } else { (Default::default(), None) };
+            assert_eq!((s.model.beam_releases(*copy), s.model.beam_orientation(*copy)), (released, turned), "{copy}");
+        }
 
         let before = (s.model.nodes().len(), s.model.elements().len());
         for bad in [

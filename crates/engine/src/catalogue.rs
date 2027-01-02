@@ -726,6 +726,7 @@ pub static CATALOGUE: &[Capability] = &[
         "Sections",
         "A beam section's area, second moments, principal axes, torsion constant, shear centre and warping constant, computed from its outline",
     ).short("Compute"),
+    ready("model.beam.ends", "Beam Ends", Materials, "Sections", "How the ends of beams are joined: fixed, pinned, or free in chosen forces and moments"),
     soon("model.orientation", "Orientation", Materials, "Sections", "M8", "Material orientations"),
     ready_more(
         "interaction.bond",

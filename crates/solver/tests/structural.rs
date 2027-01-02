@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Direction, Distribution, Elastic, ElementFace, ElementKind, Formulation, Load, Material, Model,
-    PointMass, Procedure, Section, SectionKind, Set, Spring, Step, Target,
+    BeamProfile, BeamReleases, BeamTheory, BoundaryCondition, Coupling, CouplingKind, Direction, Distribution, Dofs, Elastic, ElementFace,
+    ElementKind, Formulation, Load, Material, Model, PointMass, Procedure, ReferencePoint, Section, SectionKind, Set, Spring, Step, Target,
 };
 use fieldcraft_solver::{FrequencyOptions, Limits, MassKind, StaticResult, solve_buckle, solve_frequency, solve_static};
 
@@ -494,6 +494,110 @@ fn portal_frame_matches_the_slope_deflection_solution() {
     );
     assert!(rel(top, sway) < 5e-4 && rel(rot.abs(), theta.abs()) < 3e-3 && rel(m.abs(), base.abs()) < 5e-4);
     assert!((r.reaction_total[0] + load).abs() < 1e-9 * load);
+}
+
+/// Two bars pinned at every end, their feet in clamped nodes, carry a force at their apex as a truss does (method of
+/// joints): N = −P/(2 sin α) in each and nothing else, and the apex sinks by P L/(2 E A sin² α). Nothing stops the apex
+/// node itself from turning, which is no fault, unless a moment acts on it.
+#[test]
+fn beams_pinned_at_every_end_are_a_truss() {
+    let (half, rise, load, e) = (1500.0f64, 2000.0f64, 1000.0, 210e3);
+    let profile = BeamProfile::I { height: 80.0, width: 46.0, web: 3.8, flange: 5.2 };
+    let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+    for (label, x) in [(1, [0.0, 0.0, 0.0]), (2, [2.0 * half, 0.0, 0.0]), (3, [half, 0.0, rise])] {
+        b.node(label, x);
+    }
+    let bars = vec![b.element(ElementKind::Beam2, vec![1, 3]), b.element(ElementKind::Beam2, vec![3, 2])];
+    b.section("bars", bars.clone(), SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] });
+    for bar in &bars {
+        b.model.set_beam_releases(*bar, BeamReleases([BeamReleases::PINNED; 2])).unwrap();
+    }
+    b.hold_nodes("feet", [Some(0.0); 6], vec![1, 2]);
+    b.hold_nodes("plane", [FREE, Some(0.0), FREE, FREE, FREE, FREE], vec![3]);
+    b.force("push", vec![3], [0.0, 0.0, -load]);
+    let r = b.solve();
+    let (l, area) = (half.hypot(rise), profile.properties(0.3).area);
+    let sine = rise / l;
+    let apex = at(&r, 3);
+    assert!(rel(-r.displacement[apex][2], load * l / (2.0 * e * area * sine * sine)) < 1e-12, "{:?}", r.displacement);
+    assert!(r.rotation[apex].iter().all(|v| v.abs() < 1e-15), "{:?}", r.rotation);
+    for beam in &r.beams {
+        for end in beam.forces.ends {
+            assert!(rel(end[0], -load / (2.0 * sine)) < 1e-12 && end[1..].iter().all(|v| v.abs() < 1e-9 * load), "{end:?}");
+        }
+    }
+    b.model.add_set("top", Set { nodes: vec![3], ..Set::default() }).unwrap();
+    b.load("twist", Load::Moment { target: Target::Set("top".into()), vector: [0.0, 1e5, 0.0], distribution: Distribution::Total });
+    let refused = solve_static(&b.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(refused.contains("node 3") && refused.contains("turns freely"), "{refused}");
+    // One bar joined to the apex in full carries it.
+    b.model.set_beam_releases(bars[0], BeamReleases([BeamReleases::PINNED, [false; 6]])).unwrap();
+    let r = b.solve();
+    assert!(rel(r.beams[0].forces.ends[1][4].abs(), 1e5) < 1e-9 && r.beams[1].forces.ends[0][4] == 0.0, "{:?}", r.beams);
+}
+
+/// A cantilever pinned to a node that is coupled to a free reference point, off to the side: the point can swing about
+/// the node, which strains nothing and is no fault. The tip goes down by P L³/(3 E I) whether the force is on it or on
+/// the point right above it, and a force on the point that would swing it is refused.
+#[test]
+fn a_joint_coupled_to_a_free_point_swings_with_it() {
+    let profile = BeamProfile::Rectangle { width: 40.0, height: 60.0 };
+    let (length, load): (f64, f64) = (1000.0, 1000.0);
+    let want = load * length.powi(3) / (3.0 * 210e3 * profile.properties(0.3).iy);
+    let build = || {
+        let mut b = Build::new(Elastic::Isotropic { young: 210e3, poisson: 0.3 }, 7.85e-9, Procedure::Static {});
+        b.node(1, [0.0; 3]);
+        b.node(2, [length, 0.0, 0.0]);
+        let bar = b.element(ElementKind::Beam2, vec![1, 2]);
+        b.section("beam", vec![bar], SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] });
+        b.euler_bernoulli("beam");
+        b.model.set_beam_releases(bar, BeamReleases([[false; 6], BeamReleases::PINNED])).unwrap();
+        b.hold_nodes("clamp", [Some(0.0); 6], vec![1]);
+        b.model.add_set("tip", Set { nodes: vec![2], ..Set::default() }).unwrap();
+        b.model.add_reference_point("Hook", ReferencePoint { xyz: [length, 0.0, 300.0], label: 0 }).unwrap();
+        let hook = Coupling { reference_point: "Hook".into(), set: "tip".into(), kind: CouplingKind::Kinematic, dofs: Dofs::all() };
+        b.model.add_coupling("hook", hook).unwrap();
+        b
+    };
+    for target in [Target::Set("tip".into()), Target::ReferencePoint("Hook".into())] {
+        let mut b = build();
+        b.load("down", Load::Force { target, vector: [0.0, 0.0, -load], distribution: Distribution::Total });
+        let r = b.solve();
+        let u = r.displacement[at(&r, 2)];
+        assert!(rel(-u[2], want) < 1e-9 && u[0].abs() < 1e-9 * want && u[1].abs() < 1e-9 * want, "{u:?}, not {want} down");
+        assert!(r.reference_points[0].displacement.iter().all(|v| v.is_finite()), "{:?}", r.reference_points);
+    }
+    let mut b = build();
+    b.load("sideways", Load::Force { target: Target::ReferencePoint("Hook".into()), vector: [load, 0.0, 0.0], distribution: Distribution::Total });
+    let refused = solve_static(&b.model, None, &Limits::default()).unwrap_err().to_string();
+    assert!(refused.contains("node 2") && refused.contains("turns freely"), "{refused}");
+}
+
+/// A beam whose end elements are pinned to clamped nodes vibrates as a simply supported one:
+/// f = π/(2L²) √(E I/(ρ A)) in each plane (Euler–Bernoulli).
+#[test]
+fn a_beam_pinned_to_clamped_nodes_vibrates_as_a_simply_supported_one() {
+    let (l, e, rho, n) = (3000.0, 210e3, 7.85e-9, 12u32);
+    let profile = BeamProfile::Rectangle { width: 40.0, height: 60.0 };
+    for mass in [MassKind::Consistent, MassKind::Lumped] {
+        let mut b = Build::new(Elastic::Isotropic { young: e, poisson: 0.3 }, rho, Procedure::Frequency { modes: 2, min_hz: None, max_hz: None });
+        for i in 0..=n {
+            b.node(i + 1, [l * f64::from(i) / f64::from(n), 0.0, 0.0]);
+        }
+        let elements: Vec<u32> = (1..=n).map(|i| b.element(ElementKind::Beam2, vec![i, i + 1])).collect();
+        b.section("beam", elements, SectionKind::Beam { profile, orientation: [0.0, 1.0, 0.0] });
+        b.euler_bernoulli("beam");
+        b.model.set_beam_releases(1, BeamReleases([BeamReleases::PINNED, [false; 6]])).unwrap();
+        b.model.set_beam_releases(n, BeamReleases([[false; 6], BeamReleases::PINNED])).unwrap();
+        b.hold_nodes("ends", [Some(0.0); 6], vec![1, n + 1]);
+        let r = solve_frequency(&b.model, None, &FrequencyOptions { mass, shift: None }, &Limits::default()).unwrap();
+        let p = profile.properties(0.3);
+        assert_eq!(r.modes.len(), 2);
+        for (mode, inertia) in r.modes.iter().zip([p.iy.min(p.iz), p.iy.max(p.iz)]) {
+            let want = std::f64::consts::PI / (2.0 * l * l) * (e * inertia / (rho * p.area)).sqrt();
+            assert!(rel(mode.frequency, want) < 5e-3, "{mass:?}: {} Hz, not {want}", mode.frequency);
+        }
+    }
 }
 
 #[test]

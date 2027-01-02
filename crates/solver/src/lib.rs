@@ -44,6 +44,7 @@ pub mod excitation;
 pub mod harmonic;
 pub mod heat;
 pub mod implicit_dynamic;
+mod joint;
 pub mod ldlt;
 pub mod magnetostatic;
 pub mod mass;

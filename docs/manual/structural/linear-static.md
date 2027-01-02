@@ -255,7 +255,7 @@ arbitrary, are refused.
    (missing or insufficient boundary conditions, a part not connected to the rest, or a reference
    point direction nothing holds)". A non-finite solution is refused as ill-conditioned.
 8. **Recover.** Reactions, element stresses (in parallel, collected in label order), shell
-   section forces and stresses, beam end forces with their body-force loads, nodal averages.
+   section forces and stresses, beam end forces with their body-force loads (zero where an end is released), nodal averages.
 9. **Balance.** The applied and reaction totals per direction (the forces of springs to the ground
    included); a difference above 10⁻⁶ of the largest load or reaction is a warning naming it.
 

@@ -454,6 +454,32 @@ z = x × y (its `height` direction).
   The planar beam is a Timoshenko beam: an Euler–Bernoulli section and a pipe pressure in a 2D model are refused.
   A moment is about Z; end forces are N, V_z and M_y (V_y, T, M_z zero).
 
+- **Released ends** (`model.beam.ends`, two-node beams). An end passes all six section forces on to its node unless
+  it is released in some: pinned (no M_y or M_z; torsion is still carried) or any choice of N, V_y, V_z, T, M_y, M_z in
+  the beam's local axes. The end's own motion in a released direction is then an unknown of the element, not of the
+  node; it is condensed out of the element's stiffness with the force there zero,
+  K = K_aa − K_ab K_bb⁻¹ K_ba (McGuire, Gallagher & Ziemian 2000, ch. 13), its body-force load with it, and its mass by
+  the same transformation (Guyan 1965). Recovery finds the end's own motion again, so section forces and stresses are
+  those of the released beam. Releases that leave the beam free to move are refused: N or T at both ends, or more than
+  two of a plane's four end supports (a shear and a moment at each end), or both its shears. A joint every beam is
+  pinned to keeps a rotation nothing resists: it is held at zero, which changes nothing else, and a moment put on it is
+  refused; where the node has a rotary inertia or a dashpot of its own it turns freely in the dynamic steps that use it
+  (an implicit dynamic step refuses the dashpot without an inertia).
+  In the window, Materials › Sections › Beam Ends picks the half of a beam nearest its end; released ends
+  are drawn with a hinge beside the joint. In linear static, frequency, harmonic and implicit dynamic steps, and in
+  nonlinear static steps with nonlinear geometry; explicit steps refuse released ends. Meshing the beams' curves again
+  carries them over.
+- **Released ends with large rotations.** In a nonlinear static step the end's own rotation is finite, Q exp(w) with Q
+  the node's and w along the released axes of the section as they have turned, and a released N, V_y or V_z moves the end
+  along those same axes. The element finds its ends' motions by Newton's method from the released forces being zero and
+  condenses them out of its tangent, K − K_np K_pp⁻¹ K_pn. A load along the beam does work on its own ends too,
+  q·(L/2 (x₁ + x₂) + L²/12 (t₁ − t₂)) with t the ends' unit tangents (the cubic interpolation's consistent loads at
+  rest; Przemieniecki 1968, ch. 5), so a pinned beam bends between its joints. The bending between its two
+  nodes counts in its length, so an axial force stiffens or softens it as a beam-column: a tie of one element is stable
+  at any tension, and a strut pinned at both ends buckles at 12 E I/L², 22 % above Euler's load (within 1 % with two
+  elements). That, or an end that swings a third of a turn from its joint, cuts the increment back; shorter elements
+  follow the first.
+
 ![Beam local axes from the orientation vector](../../media/manual/elements-3.svg)
 
 ### Beam section properties from an outline
@@ -642,9 +668,9 @@ beams warns that only solid, 2D and truss elements are strained ([Heat transfer]
 | axisymmetric tri3, tri6, quad4, quad8 (and hybrid quad4, quad8, tri6) | yes | yes | refused | yes | tri3 (full integration) and quad4 (one-point reduced integration with hourglass control); hybrid refused |
 | axisymmetric with twist tri3, tri6, quad4, quad8 | yes | refused | refused | refused | refused |
 | generalized plane strain tri3, tri6, quad4 (full, incompatible), quad8 (full, reduced) | yes | refused | refused | yes (pressure and contact refused with nonlinear geometry) | refused |
-| shell tri3, quad4 | yes | refused | refused | refused | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic linear elastic |
+| shell tri3, quad4 | yes | refused | refused | yes (isotropic linear elastic, large rotations; see [Nonlinear static](nonlinear-static.md#shells)) | tri3 (MITC3, full integration) and quad4 (Belytschko–Lin–Tsay one-point reduced integration with hourglass control); isotropic linear elastic |
 | axisymmetric shell beam2 | yes | refused | refused | refused | refused |
-| beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | refused | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
+| beam2, beam3 (also in plane stress and plane strain models) | yes | refused | refused | yes (3D models only; isotropic elastic, large rotations; see [Nonlinear static](nonlinear-static.md)) | beam2 (Timoshenko and Euler–Bernoulli, the latter in 3D models only: a 2D model's beam is Timoshenko; isotropic elastic, linear or corotational `SO(3)`); beam3, reduced integration and inelastic beam laws refused |
 | rod2, rod3 | yes | refused | refused | refused | rod2; rod3 with `nonlinear_geometry: false` only; elastic only |
 | point mass, spring, dashpot | yes (dashpots ignored) | yes (dashpots ignored) | — | springs, along their fixed directions | translational ones, plus diagonal rotary inertia (`I11`, `I22`, `I33`; off-diagonal refused) and rotational springs/dashpots on beam and shell nodes |
 
@@ -675,6 +701,9 @@ a general profile (its section properties given directly) to B31 with a BEAM GEN
 TRANSVERSE SHEAR STIFFNESS (B21 in a 2D model, its first section axis (0, 0, −1)), CBEAM with a uniform
 PBEAM, and the same resultant beam (its stress and strain output in Abaqus are the section forces SF and
 section strains SE, a general section having no section points to give S and E at);
+a beam's released ends to the pin flags PA and PB of CBEAM and CBAR, and to Abaqus RELEASE (moments and torque
+only: a released force is refused; a rotation every beam at a node releases has no stiffness in that deck, and Abaqus
+warns of a zero pivot there), refused for LS-DYNA;
 pyramid5 to C3D5, CPYRAM and an LS-DYNA degenerate solid. Pyramid13 is a CPYRAM
 with all thirteen grids. Abaqus and LS-DYNA exports report pyramid13
 as unsupported. The Euler–Bernoulli beam (`beam_theory`
@@ -915,15 +944,16 @@ explicit, engine and io test suites hashed identically before and after.
 
 ## Limitations
 
-- Shells: tri3 and quad4 only (tri6 and quad8 shells are refused); flat facets (warped quadrilaterals
+- Shells: tri3 and quad4 only (tri6 and quad8 shells are refused); flat facets in linear steps, where nonlinear ones follow the
+  curved surface through their nodes (warped quadrilaterals
   tied to their mean plane by rigid links; a twisted thick shell is soft by (t τ)² / (6 (1 − ν) γ/G),
   see Shells); isotropic,
-  homogeneous sections; explicit dynamics supports isotropic linear-elastic shells (plasticity,
-  damage, erosion, hyperelasticity, orthotropic/composite layups, contact on shell faces, and
-  thermal strain are refused or warned as unsupported); buckling uses the initial-stress stiffness
-  of the membrane forces only, nonlinear static refuses shells, no heat conduction.
-- Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; refused in
-  buckling, nonlinear and heat transfer steps; no thermal strain.
+  homogeneous sections; elastic in explicit dynamics too (plasticity, damage, erosion, hyperelasticity,
+  orthotropic/composite layups, contact on shell faces, and thermal strain are refused or warned as
+  unsupported); buckling uses the initial-stress stiffness of the membrane forces only; large rotations in
+  [nonlinear steps](nonlinear-static.md#shells); no heat conduction, no thermal strain.
+- Beams: beam2 (Timoshenko or Euler–Bernoulli) and beam3 (Timoshenko; no pipe pressure, Abaqus decks only); isotropic material; no warping of open sections; large rotations in
+  [nonlinear steps](nonlinear-static.md#beams); refused in buckling and heat transfer steps; no thermal strain.
 - Pipes under pressure: uniform pressures per load, closed ends only (an open end takes an opposite nodal force); corners are rigid joints with no elbow flexibility or Bourdon effect; no stiffening of a pressurised pipe against bending (second order); the fluid's mass is not added in frequency steps; Abaqus decks only.
 - Trusses: isotropic Young's modulus only; refused in nonlinear steps.
 - Reduced integration exists for hex20 and quad8 only in implicit analyses; reduced hex8 and quad4
@@ -995,6 +1025,8 @@ explicit, engine and io test suites hashed identically before and after.
 - P.-S. Lee, K.-J. Bathe. *Development of MITC isotropic triangular shell finite elements.* Computers & Structures 82(11–13):945–962, 2004.
 - T. J. R. Hughes, F. Brezzi. *On drilling degrees of freedom.* CMAME 72(1):105–121, 1989.
 - J. S. Przemieniecki. *Theory of Matrix Structural Analysis.* McGraw-Hill, 1968.
+- W. McGuire, R. H. Gallagher, R. D. Ziemian. *Matrix Structural Analysis*, 2nd ed. Wiley, 2000.
+- R. J. Guyan. *Reduction of stiffness and mass matrices.* AIAA Journal 3(2):380, 1965.
 - O. C. Zienkiewicz, J. Bauer, K. Morgan, E. Oñate. *A simple and efficient element for axisymmetric shells.* IJNME 11(10):1545–1558, 1977.
 - T. J. R. Hughes, R. L. Taylor, W. Kanoknukulchai. *A simple and efficient finite element for plate bending.* IJNME 11(10):1529–1543, 1977.
 - S. Timoshenko, S. Woinowsky-Krieger. *Theory of Plates and Shells*, 2nd ed. McGraw-Hill, 1959.

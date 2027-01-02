@@ -30,8 +30,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fieldcraft_model::{
-    BeamTheory, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target, centrifugal_acceleration,
-    step_temperatures,
+    BeamReleases, BeamTheory, Elastic, ElementKind, Hyperelastic, Integration, Load, Model, Resolved, SectionKind, Step, Target,
+    centrifugal_acceleration, step_temperatures,
 };
 
 use crate::analysis::MassKind;
@@ -400,6 +400,7 @@ pub enum Section {
     Beam {
         section: BeamSection,
         orientation: [f64; 3],
+        releases: BeamReleases,
     },
     /// The meridian of an axisymmetric shell ([`AxiShell`]), its mid-surface at the nodes.
     AxiShell(ShellSection),
@@ -412,7 +413,7 @@ impl Section {
             SectionKind::Shell { thickness, offset, .. } => Section::Shell(ShellSection::new(*thickness, *offset, elastic)?),
             SectionKind::AxisymmetricShell { thickness } => Section::AxiShell(ShellSection::new(*thickness, 0.0, elastic)?),
             SectionKind::Beam { profile, orientation } => {
-                Section::Beam { section: BeamSection::new(profile, elastic, theory)?, orientation: *orientation }
+                Section::Beam { section: BeamSection::new(profile, elastic, theory)?, orientation: *orientation, releases: BeamReleases::default() }
             }
             _ => return Ok(None),
         }))
@@ -460,10 +461,13 @@ impl StructuralKernel {
     pub fn new(kind: ElementKind, xyz: &[[f64; 3]], section: &Section) -> fieldcraft_fem::Result<StructuralKernel> {
         match *section {
             Section::Shell(s) => Shell::new(kind, xyz, s).map(StructuralKernel::Shell),
-            Section::Beam { section, orientation } if kind == ElementKind::Beam3 => {
+            Section::Beam { section, orientation, .. } if kind == ElementKind::Beam3 => {
                 Beam3::new(xyz, orientation, section).map(|b| StructuralKernel::Beam3(Box::new(b)))
             }
-            Section::Beam { section, orientation } => Beam::new(xyz, orientation, section).map(StructuralKernel::Beam),
+            Section::Beam { section, orientation, releases } => {
+                let beam = Beam::new(xyz, orientation, section)?;
+                Ok(StructuralKernel::Beam(if releases.is_none() { beam } else { beam.with_releases(releases)? }))
+            }
             Section::AxiShell(s) => AxiShell::new(xyz, s).map(StructuralKernel::AxiShell),
         }
     }
@@ -755,14 +759,20 @@ impl Mesh {
                 for &label in &set.elements {
                     let el = model.element(label).ok_or_else(|| Error::Invalid(format!("element {label} is missing")))?;
                     let body = match body {
-                        Section::Beam { section: beam_sec, orientation } => {
+                        Section::Beam { section: beam_sec, orientation, .. } => {
                             let orient = model.beam_orientation(label).unwrap_or(orientation);
                             if planar.is_some() && (orient[0] != 0.0 || orient[1] != 0.0) {
                                 return Err(Error::Invalid(format!(
                                     "element {label} in section `{name}`: in a 2D model a beam's orientation vector is along Z (the profile's width out of the plane, its height in it)"
                                 )));
                             }
-                            Section::Beam { section: beam_sec, orientation: orient }
+                            Section::Beam { section: beam_sec, orientation: orient, releases: model.beam_releases(label) }
+                        }
+                        _ if !model.beam_releases(label).is_none() => {
+                            return Err(Error::NotSupported(format!(
+                                "released ends of element {label}, in section `{name}`: {} elements are joined to their nodes in full",
+                                section.kind.name()
+                            )));
                         }
                         other => other,
                     };

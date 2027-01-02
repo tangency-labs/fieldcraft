@@ -10,9 +10,9 @@ mod common;
 use common::{abaqus, lsdyna, nastran};
 use fieldcraft_decks::Error;
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Coupling, CouplingKind, Direction, Distribution, Dofs, Elastic, ElementFace, ElementKind,
-    Formulation, Integration, Load, Mass, Material, Model, OutputVariable, PointMass, Procedure, ReferencePoint, Section, SectionKind, Set, Spring,
-    Step, Symmetry, Target,
+    BeamProfile, BeamReleases, BeamTheory, BoundaryCondition, Coupling, CouplingKind, Direction, Distribution, Dofs, Elastic, ElementFace,
+    ElementKind, Formulation, Integration, Load, Mass, Material, Model, OutputVariable, PointMass, Procedure, ReferencePoint, Section, SectionKind,
+    Set, Spring, Step, Symmetry, Target,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -894,6 +894,14 @@ fn orthotropic_solids_beams_and_rods_are_written() {
     ] {
         assert!(deck.contains(expected), "{expected}\n{deck}");
     }
+    // Released ends: the moments about the section's first and second axes, and the torque; no force.
+    assert!(!deck.contains("*RELEASE"));
+    let mut pinned = f.clone();
+    pinned.set_beam_releases(1, BeamReleases([[false, false, false, true, true, false], BeamReleases::PINNED])).unwrap();
+    let deck = abaqus::write(&pinned).unwrap();
+    assert!(deck.contains("*RELEASE\n1, S1, M1-T\n1, S2, M1-M2\n"), "{deck}");
+    pinned.set_beam_releases(1, BeamReleases([[true, false, false, false, false, false], [false; 6]])).unwrap();
+    assert!(matches!(abaqus::write(&pinned), Err(Error::Unsupported { what, .. }) if what.contains("releases a force")));
     // An Euler–Bernoulli section: the cubic beam, with the same profile.
     let shear_rigid = Formulation { beam_theory: BeamTheory::EulerBernoulli, ..Formulation::default() };
     f.replace_section("b", Section { set: "beam".into(), material: "Steel".into(), kind: beam, formulation: shear_rigid, reference_point: None })

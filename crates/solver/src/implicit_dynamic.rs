@@ -271,7 +271,11 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     mesh.discrete.add_damping(&mut cd)?;
     fieldcraft_model::progress::check()?;
     let fq = red.rhs(&f, &k);
-    let [kq, mq, cdq] = red.reduce([&k, &m, &cd])?;
+    let [mut kq, mut mq, cdq] = red.reduce([&k, &m, &cd])?;
+    let pinned = crate::joint::hold_loose(&mesh, &red, &mut kq, [Some(&mq), Some(&cdq)], &[&fq])?;
+    for motion in &pinned {
+        motion.weigh(&mut mq)?;
+    }
     let rayleigh = settings.damping;
     let cq = cdq.add_scaled(rayleigh.alpha, &mq)?.add_scaled(rayleigh.beta, &kq)?;
     drop(cdq);
@@ -282,6 +286,9 @@ pub fn solve_implicit_dynamic(model: &Model, step: Option<&str>, options: &Impli
     // The initial state: undeformed, with the step's initial velocities.
     let mut u = vec![0.0; neq];
     let mut v = initial_velocities(settings, &resolved, &mesh, &red, &mut warnings)?;
+    for motion in &pinned {
+        motion.still(&mut v);
+    }
     let mut a = fq.clone();
     if damped {
         let cv = product(&cq, &v);
