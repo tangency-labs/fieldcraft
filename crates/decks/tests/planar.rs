@@ -414,6 +414,13 @@ fn beams_of_a_2d_model_are_planar_beams_held_in_plane_or_refused_by_name() {
     assert!(deck.contains("*ELEMENT, TYPE=B21\n10, 1, 2\n11, 2, 3\n"), "{deck}");
     assert!(deck.contains("*BEAM SECTION, SECTION=RECT, ELSET=rib, MATERIAL=Steel\n2.0, 4.0\n0.0, 0.0, -1.0\n"), "{deck}");
     assert!(!deck.contains("B31"), "{deck}");
+    // An element's own orientation along Z, either way, is the same section; one in the plane is refused by name.
+    let mut turned = stiffened(Formulation::default());
+    turned.set_beam_orientation(11, [0.0, 0.0, -2.0]).unwrap();
+    assert_eq!(abaqus::write(&turned).unwrap(), deck);
+    turned.set_beam_orientation(11, [0.0, 1.0, 1.0]).unwrap();
+    let e = abaqus::write(&turned).unwrap_err().to_string();
+    assert!(e.contains("section `rib`: element 11 has an orientation in the plane"), "{e}");
     // And back: a beam section along Z on the same elements, in a model that is still 2D.
     let read = fieldcraft_decks::abaqus::read_in(&deck, Preset::MmTonneS).unwrap();
     let beams: Vec<_> = read.model.sections().values().filter(|s| matches!(s.kind, SectionKind::Beam { .. })).collect();

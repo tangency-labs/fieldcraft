@@ -3341,6 +3341,20 @@ impl ModelApp {
             self.hex_marks.clear();
             let sel = std::mem::take(&mut self.pick.selection);
             let mut s = self.with_picker(|p| p.overlay(&sel, None, theme::rgb(t.pick_selected), theme::rgb(t.pick_hover)));
+            // The local axes of the selected beam elements that are drawn (#1549). They are the model's, so a results
+            // plot, whose beams may be drawn displaced, has none.
+            let hidden = self.session.hidden_elements();
+            let beams: Vec<u32> = sel
+                .items()
+                .iter()
+                .filter_map(|i| match i {
+                    selection::Item::Element(e) if !hidden.contains(e) => Some(*e),
+                    _ => None,
+                })
+                .collect();
+            if fill && self.ui.show_mesh && !beams.is_empty() {
+                scene::beam_axes(&mut s, &self.session.model, beams, &t);
+            }
             self.pick.selection = sel;
             if !fill {
                 s.tris.clear();

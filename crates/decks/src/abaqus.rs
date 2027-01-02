@@ -221,6 +221,9 @@ pub const BILINEAR_REACH: f64 = 10.0;
 /// Longest line Abaqus reads.
 pub const MAX_LINE: usize = 256;
 
+/// Most characters [`crate::unique_name`] adds to a name that is taken: a hyphen and a `u32`.
+const UNIQUE_ENDING: usize = 11;
+
 /// Labels per set data line.
 const SET_LABELS_PER_LINE: usize = 16;
 
@@ -250,7 +253,7 @@ pub fn write_resolved(model: &Model, r: &Resolved, units: Preset) -> Result<Stri
     d.discrete_elements(&discrete);
     d.sets(model, r)?;
     d.materials(model)?;
-    d.sections(model, r, &pressurised)?;
+    d.sections(model, r, &pressurised, &discrete)?;
     d.discrete_properties(&discrete)?;
     d.couplings(model, r)?;
     d.contacts(model, r)?;
@@ -1524,12 +1527,15 @@ impl Deck {
         Ok(())
     }
 
-    /// `pressurised`: the pipe sections under a pipe pressure ([`pressurised_sections`]).
-    fn sections(&mut self, model: &Model, r: &Resolved, pressurised: &BTreeSet<&str>) -> Result<()> {
+    /// `pressurised`: the pipe sections under a pipe pressure ([`pressurised_sections`]); `discrete`: the element sets
+    /// the deck makes for masses, springs and connectors, whose names are taken.
+    fn sections(&mut self, model: &Model, r: &Resolved, pressurised: &BTreeSet<&str>, discrete: &[DiscreteGroup]) -> Result<()> {
         if model.sections().is_empty() {
             return Ok(());
         }
         self.comment("Sections");
+        let names = model.sets().keys().chain(r.sets.keys()).chain(discrete.iter().map(|g| &g.elset));
+        let mut taken: BTreeSet<String> = names.map(|n| n.to_ascii_uppercase()).collect();
         for (name, s) in model.sections() {
             self.comment(&format!("section {name}"));
             let (set, material) = (&s.set, &s.material);
@@ -1567,17 +1573,27 @@ impl Deck {
                     let _ = writeln!(self.out, ", {points}");
                 }
                 SectionKind::Beam { profile, orientation } => {
-                    if let Some(resolved_set) = r.sets.get(set)
-                        && resolved_set.elements.iter().any(|e| model.beam_orientation(*e).is_some_and(|o| o != orientation))
-                    {
-                        return Err(Error::Unsupported {
-                            format: FORMAT,
-                            what: format!("section `{name}`: per-element beam orientation in Abaqus (*BEAM SECTION takes one orientation per ELSET)"),
-                        });
-                    }
-                    // A planar beam's first section axis is (0, 0, −1) in Abaqus; the model's is
-                    // along Z either way, the same section (its local axes are principal).
-                    let axis = if r.is_planar() { [0.0, 0.0, -1.0] } else { orientation };
+                    // *BEAM SECTION takes one first section axis per ELSET: elements with their own
+                    // orientation (model.beam.orientation) get an ELSET and a section line per
+                    // orientation. A planar beam's first section axis is (0, 0, −1) in Abaqus; the
+                    // model's is along Z either way, the same section (its local axes are
+                    // principal), so a planar section stays one.
+                    let elements = r.sets.get(set).map(|rs| rs.elements.as_slice()).unwrap_or_default();
+                    let groups = if r.is_planar() {
+                        // The model check refuses a section's axis in the plane; an element's own is refused here.
+                        let in_plane = |e: &&u32| model.beam_orientation(**e).is_some_and(|o| o[0] != 0.0 || o[1] != 0.0);
+                        if let Some(e) = elements.iter().find(in_plane) {
+                            return Err(Error::Unsupported {
+                                format: FORMAT,
+                                what: format!(
+                                    "section `{name}`: element {e} has an orientation in the plane of a 2D model, where a beam's is along Z"
+                                ),
+                            });
+                        }
+                        vec![(set.clone(), [0.0, 0.0, -1.0])]
+                    } else {
+                        self.beam_orientation_groups(model, &mut taken, set, elements, orientation)
+                    };
                     // Abaqus profiles: RECT a, b; CIRC r; PIPE and THICK PIPE r, t (the thick
                     // one for pipes under pressure: its wall stresses vary through it); I l, h,
                     // b1, b2, t1, t2, t3 (l: from the section origin to the bottom; centred
@@ -1590,17 +1606,60 @@ impl Deck {
                         BeamProfile::I { height, width, web, flange } => ("I", vec![height / 2.0, height, width, width, flange, flange, web]),
                         BeamProfile::Box { width, height, thickness } => ("BOX", vec![width, height, thickness, thickness, thickness, thickness]),
                         BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => {
-                            self.general_beam_section(model, name, s, [area, iy, iz, torsion, shear_y, shear_z], axis)?;
+                            for (elset, axis) in &groups {
+                                self.general_beam_section(model, name, s, elset, [area, iy, iz, torsion, shear_y, shear_z], *axis)?;
+                            }
                             continue;
                         }
                     };
-                    self.line(&format!("*BEAM SECTION, SECTION={shape}, ELSET={set}, MATERIAL={material}"));
-                    self.numbers_line("", &dims)?;
-                    self.numbers_line("", &axis)?;
+                    for (elset, axis) in &groups {
+                        self.line(&format!("*BEAM SECTION, SECTION={shape}, ELSET={elset}, MATERIAL={material}"));
+                        self.numbers_line("", &dims)?;
+                        self.numbers_line("", axis)?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// The ELSETs a beam section is written on, each with its first section axis: the section's
+    /// `set` when none of its `elements` has an orientation of its own (other than the section's),
+    /// else one ELSET per orientation in order of first element (`<set>_O1`, `<set>_O2`, …, a
+    /// name not in `taken`, and short enough to be read back), each written here.
+    fn beam_orientation_groups(
+        &mut self,
+        model: &Model,
+        taken: &mut BTreeSet<String>,
+        set: &str,
+        elements: &[u32],
+        orientation: [f64; 3],
+    ) -> Vec<(String, [f64; 3])> {
+        let axis_of = |e: u32| model.beam_orientation(e).unwrap_or(orientation);
+        if elements.iter().all(|e| axis_of(*e) == orientation) {
+            return vec![(set.to_string(), orientation)];
+        }
+        let mut groups: Vec<([f64; 3], Vec<u32>)> = Vec::new();
+        let mut group_of: BTreeMap<[u64; 3], usize> = BTreeMap::new();
+        for &e in elements {
+            let axis = axis_of(e);
+            let k = *group_of.entry(axis.map(f64::to_bits)).or_insert(groups.len());
+            match groups.get_mut(k) {
+                Some((_, members)) => members.push(e),
+                None => groups.push((axis, vec![e])),
+            }
+        }
+        let mut out = Vec::with_capacity(groups.len());
+        for (k, (axis, members)) in groups.into_iter().enumerate() {
+            let ending = format!("_O{}", k + 1);
+            // Room for the ending and the number a taken name gets.
+            let stem: String = set.chars().take(fieldcraft_model::MAX_NAME_LEN.saturating_sub(ending.len() + UNIQUE_ENDING)).collect();
+            let elset = crate::unique_name(&format!("{stem}{ending}"), taken);
+            self.line(&format!("*ELSET, ELSET={elset}"));
+            self.labels(&members);
+            out.push((elset, axis));
+        }
+        out
     }
 
     /// A general profile as `*BEAM GENERAL SECTION, SECTION=GENERAL`: A, I11, I12, I22, J (I11 =
@@ -1611,7 +1670,7 @@ impl Deck {
     /// shear areas follow as `*TRANSVERSE SHEAR STIFFNESS` K23 = G A_s,z and K13 = G A_s,y (shear
     /// along local 2 and local 1); without it Abaqus would take G A for both. An Euler–Bernoulli
     /// section is a B33, which has no transverse shear deformation and so takes none.
-    fn general_beam_section(&mut self, model: &Model, name: &str, s: &Section, values: [f64; 6], axis: [f64; 3]) -> Result<()> {
+    fn general_beam_section(&mut self, model: &Model, name: &str, s: &Section, elset: &str, values: [f64; 6], axis: [f64; 3]) -> Result<()> {
         let [area, iy, iz, torsion, shear_y, shear_z] = values;
         let (m, young, poisson) = general_section_material(model, name, s).map_err(|why| match why {
             GeneralMaterial::Missing => Error::Model(fieldcraft_model::Error::NotFound(format!("material `{}` of section `{name}`", s.material))),
@@ -1622,7 +1681,7 @@ impl Deck {
             Some(rho) => format!(", DENSITY={}", number(rho)?),
             None => String::new(),
         };
-        self.line(&format!("*BEAM GENERAL SECTION, SECTION=GENERAL, ELSET={}{density}, POISSON={}", s.set, number(poisson)?));
+        self.line(&format!("*BEAM GENERAL SECTION, SECTION=GENERAL, ELSET={elset}{density}, POISSON={}", number(poisson)?));
         self.numbers_line("", &[area, iy, 0.0, iz, torsion])?;
         self.numbers_line("", &axis)?;
         self.numbers_line("", &[young, shear])?;

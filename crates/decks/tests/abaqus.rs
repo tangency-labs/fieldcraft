@@ -1324,3 +1324,42 @@ fn three_node_beams_are_b32_or_refused_by_name() {
     m.replace_section("arc", section).unwrap();
     assert!(abaqus::write(&m).is_err());
 }
+
+/// The element sets a deck makes for beams with their own orientations take names no set has, whatever its case, and
+/// short enough to be read back.
+#[test]
+fn beam_orientation_sets_have_free_and_readable_names() {
+    let long = "b".repeat(fieldcraft_model::MAX_NAME_LEN);
+    for (set, other, want) in [("bars", "BARS_O1", "bars_O1-2"), (long.as_str(), "other", "b_O1")] {
+        let mut m = Model::default();
+        for (n, x) in (1..=3).zip([0.0, 10.0, 20.0]) {
+            m.set_node(n, [x, 0.0, 0.0]).unwrap();
+        }
+        for e in 1..=2 {
+            m.set_element(e, ElementKind::Beam2, vec![e, e + 1]).unwrap();
+        }
+        m.set_beam_orientation(2, [0.0, 0.0, 1.0]).unwrap();
+        m.add_set(set, elements([1, 2])).unwrap();
+        m.add_set(other, elements([2])).unwrap();
+        m.add_set("base", Set { nodes: vec![1], ..Set::default() }).unwrap();
+        m.add_material("Steel", steel()).unwrap();
+        let kind = SectionKind::Beam { profile: BeamProfile::Rectangle { width: 2.0, height: 4.0 }, orientation: [0.0, 1.0, 0.0] };
+        let section = Section { set: set.into(), material: "Steel".into(), kind, formulation: Formulation::default(), reference_point: None };
+        m.add_section("bars", section).unwrap();
+        m.add_boundary_condition("pin", BoundaryCondition::Fixed { target: Target::Set("base".into()) }).unwrap();
+        m.add_step(step("Modes", Procedure::Frequency { modes: 2, min_hz: None, max_hz: None }, &["pin"], &[]), None).unwrap();
+        let deck = abaqus::write(&m).unwrap();
+        assert!(deck.contains(&format!("{want}\n1\n")), "{deck}");
+        let read = fieldcraft_decks::abaqus::read_in(&deck, fieldcraft_model::units::Preset::MmTonneS).unwrap();
+        let axes: BTreeSet<String> = read
+            .model
+            .sections()
+            .values()
+            .filter_map(|s| match s.kind {
+                SectionKind::Beam { orientation, .. } => Some(format!("{:?} {orientation:?}", read.model.set(&s.set).map(|s| s.elements.clone()))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(axes, ["Some([1]) [0.0, 1.0, 0.0]", "Some([2]) [0.0, 0.0, 1.0]"].map(String::from).into());
+    }
+}
