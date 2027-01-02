@@ -826,7 +826,7 @@ fn zones(domain: &FluidDomain, grid: &Grid, viscosity: f64, dt: f64, density: f6
     let h = grid.spacing;
     let pressure_scale = density * h * h / (dt * dt);
     let volume_flow_scale = h * h * h / dt;
-    let force_scale = density * h.powi(4) / (dt * dt);
+    let force_scale = density * fieldcraft_model::powi(h, 4) / (dt * dt);
     let moment_scale = force_scale * h;
     let place = |kind: &str, name: &str, min, max| {
         cell_range(grid, min, max).ok_or_else(|| {
@@ -1870,7 +1870,7 @@ impl Setup {
 
     /// Model units per lattice unit of volume flow (cell volumes per step).
     pub fn volume_flow_scale(&self) -> f64 {
-        self.grid.spacing.powi(3) / self.time_step
+        fieldcraft_model::powi(self.grid.spacing, 3) / self.time_step
     }
 
     /// Whether a turbulence model (Smagorinsky's, Vreman's or Spalart–Allmaras) gives the cells

@@ -386,7 +386,7 @@ impl Piece {
         for (f, vs) in self.verts.iter().enumerate() {
             for (i, a) in vs.iter().enumerate() {
                 for (j, b) in vs.iter().enumerate().skip(i + 1) {
-                    let l = (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+                    let l = fieldcraft_model::powi(a[0] - b[0], 2) + fieldcraft_model::powi(a[1] - b[1], 2) + fieldcraft_model::powi(a[2] - b[2], 2);
                     if l > len {
                         len = l;
                         best = (f, i, j);

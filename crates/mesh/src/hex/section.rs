@@ -426,7 +426,7 @@ pub(crate) fn shell_region(sides: &[Vec<Side>], all_quad: bool, opts: &QuadOptio
         let n = l.len();
         for i in 0..n {
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
-            spacing += ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt();
+            spacing += (fieldcraft_model::powi(a[0] - b[0], 2) + fieldcraft_model::powi(a[1] - b[1], 2)).sqrt();
             edges += 1;
         }
     }

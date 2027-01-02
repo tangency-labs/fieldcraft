@@ -158,7 +158,7 @@ impl FluidResult {
                 frame.density.get(c).copied().map_or(density, f64::from) * (t + shift)
             })
             .sum();
-        Ok(sum * specific_heat * self.grid.spacing.powi(3))
+        Ok(sum * specific_heat * fieldcraft_model::powi(self.grid.spacing, 3))
     }
 
     /// The fluid's heat budget over `window`.

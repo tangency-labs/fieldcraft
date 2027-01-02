@@ -875,7 +875,7 @@ impl Affine {
 pub(super) fn shepard_weights(p: [f64; 2], ring: &[[f64; 2]]) -> Vec<(usize, f64)> {
     let mut w: Vec<(usize, f64)> = Vec::with_capacity(ring.len());
     for (k, s) in ring.iter().enumerate() {
-        let d2 = (p[0] - s[0]).powi(2) + (p[1] - s[1]).powi(2);
+        let d2 = fieldcraft_model::powi(p[0] - s[0], 2) + fieldcraft_model::powi(p[1] - s[1], 2);
         if d2 == 0.0 {
             return vec![(k, 1.0)];
         }

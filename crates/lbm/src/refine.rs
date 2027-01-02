@@ -485,7 +485,7 @@ impl Refined {
         for (g, force) in self.forces.iter_mut().enumerate() {
             *force = [0.0; 3];
             for (l, sums) in self.sums.iter().enumerate() {
-                let scale = 0.125f64.powi(l as i32);
+                let scale = fieldcraft_model::powi(0.125f64, l as i32);
                 if let Some(s) = sums.get(g) {
                     for a in 0..3 {
                         force[a] += s[a] * scale;
@@ -498,7 +498,7 @@ impl Refined {
 
     /// The fluid's mass in level-0 cell volumes: each level's owned mass, scaled by `8^-L`.
     pub fn mass(&self) -> f64 {
-        self.levels.iter().enumerate().fold(0.0, |m, (l, f)| m + f.mass() * 0.125f64.powi(l as i32))
+        self.levels.iter().enumerate().fold(0.0, |m, (l, f)| m + f.mass() * fieldcraft_model::powi(0.125f64, l as i32))
     }
 
     /// The momentum the last step gave each force group (level 0's groups), in level-0 lattice units.

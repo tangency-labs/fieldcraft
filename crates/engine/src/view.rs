@@ -542,7 +542,7 @@ fn display_parts(s: &Session) -> (DisplayMesh, Vec<String>, Vec<String>) {
 fn weld_points(positions: &mut [[f64; 3]], distance: f64) {
     let mut order: Vec<usize> = (0..positions.len()).collect();
     order.sort_by(|&a, &b| positions.get(a).map_or(0.0, |p| p[0]).total_cmp(&positions.get(b).map_or(0.0, |p| p[0])));
-    let close = |p: [f64; 3], q: [f64; 3]| (0..3).map(|k| (p[k] - q[k]).powi(2)).sum::<f64>() <= distance * distance;
+    let close = |p: [f64; 3], q: [f64; 3]| (0..3).map(|k| fieldcraft_model::powi(p[k] - q[k], 2)).sum::<f64>() <= distance * distance;
     for (k, &i) in order.iter().enumerate() {
         let Some(p) = positions.get(i).copied() else { continue };
         // The earliest point within reach, among those not far behind in x.

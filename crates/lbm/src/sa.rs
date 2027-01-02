@@ -100,9 +100,9 @@ pub fn f_n(chi: f64) -> f64 {
 /// f_w(r) with `g = r + c_w2 (r⁶ − r)`.
 #[inline(always)]
 pub fn f_w(r: f64) -> f64 {
-    let g = r + C_W2 * (r.powi(6) - r);
-    let c6 = C_W3.powi(6);
-    g * libm::pow((1.0 + c6) / (g.powi(6) + c6), 1.0 / 6.0)
+    let g = r + C_W2 * (fieldcraft_model::powi(r, 6) - r);
+    let c6 = fieldcraft_model::powi(C_W3, 6);
+    g * libm::pow((1.0 + c6) / (fieldcraft_model::powi(g, 6) + c6), 1.0 / 6.0)
 }
 
 /// The eddy viscosity `ν̃ f_v1(ν̃/ν)`, 0 where ν̃ is not above 0 (SA-neg) or a number is not

@@ -251,7 +251,7 @@ impl Intervals {
             let g = self.goals.get(i).copied().unwrap_or(1.0).max(MIN_GOAL);
             // Squared relative deviation: strictly convex, so repeated increments spread over
             // the candidates instead of piling onto one.
-            ((c as f64 - g) / g).powi(2)
+            fieldcraft_model::powi((c as f64 - g) / g, 2)
         };
         let step_cost = |x: &[usize], i: usize| -> f64 {
             let c = x.get(i).copied().unwrap_or(0);

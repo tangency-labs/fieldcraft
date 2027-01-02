@@ -170,7 +170,7 @@ impl BeamProfile {
         match *self {
             BeamProfile::Rectangle { width, height } => width * height,
             BeamProfile::Circle { radius } => std::f64::consts::PI * radius * radius,
-            BeamProfile::Pipe { radius, thickness } => std::f64::consts::PI * (radius * radius - (radius - thickness).powi(2)),
+            BeamProfile::Pipe { radius, thickness } => std::f64::consts::PI * (radius * radius - crate::powi(radius - thickness, 2)),
             BeamProfile::I { height, width, web, flange } => 2.0 * width * flange + (height - 2.0 * flange) * web,
             BeamProfile::Box { width, height, thickness } => width * height - (width - 2.0 * thickness) * (height - 2.0 * thickness),
             BeamProfile::General { area, .. } => area,
@@ -196,32 +196,33 @@ impl BeamProfile {
                 let k = 10.0 * (1.0 + poisson) / (12.0 + 11.0 * poisson);
                 BeamProperties {
                     area,
-                    iy: width * height.powi(3) / 12.0,
-                    iz: height * width.powi(3) / 12.0,
+                    iy: width * crate::powi(height, 3) / 12.0,
+                    iz: height * crate::powi(width, 3) / 12.0,
                     torsion: rectangle_torsion(width, height),
                     shear_y: k * area,
                     shear_z: k * area,
                 }
             }
             BeamProfile::Circle { radius } => {
-                let i = pi * radius.powi(4) / 4.0;
+                let i = pi * crate::powi(radius, 4) / 4.0;
                 let k = 6.0 * (1.0 + poisson) / (7.0 + 6.0 * poisson);
                 BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area }
             }
             BeamProfile::Pipe { radius, thickness } => {
                 let inner = radius - thickness;
-                let i = pi * (radius.powi(4) - inner.powi(4)) / 4.0;
-                let m2 = (inner / radius).powi(2);
-                let k = 6.0 * (1.0 + poisson) * (1.0 + m2).powi(2) / ((7.0 + 6.0 * poisson) * (1.0 + m2).powi(2) + (20.0 + 12.0 * poisson) * m2);
+                let i = pi * (crate::powi(radius, 4) - crate::powi(inner, 4)) / 4.0;
+                let m2 = crate::powi(inner / radius, 2);
+                let k = 6.0 * (1.0 + poisson) * crate::powi(1.0 + m2, 2)
+                    / ((7.0 + 6.0 * poisson) * crate::powi(1.0 + m2, 2) + (20.0 + 12.0 * poisson) * m2);
                 BeamProperties { area, iy: i, iz: i, torsion: 2.0 * i, shear_y: k * area, shear_z: k * area }
             }
             BeamProfile::I { height, width, web, flange } => {
                 let inside = height - 2.0 * flange;
                 BeamProperties {
                     area,
-                    iy: (width * height.powi(3) - (width - web) * inside.powi(3)) / 12.0,
-                    iz: (2.0 * flange * width.powi(3) + inside * web.powi(3)) / 12.0,
-                    torsion: (2.0 * width * flange.powi(3) + (height - flange) * web.powi(3)) / 3.0,
+                    iy: (width * crate::powi(height, 3) - (width - web) * crate::powi(inside, 3)) / 12.0,
+                    iz: (2.0 * flange * crate::powi(width, 3) + inside * crate::powi(web, 3)) / 12.0,
+                    torsion: (2.0 * width * crate::powi(flange, 3) + (height - flange) * crate::powi(web, 3)) / 3.0,
                     shear_y: 5.0 / 6.0 * 2.0 * width * flange,
                     shear_z: (height - flange) * web,
                 }
@@ -231,9 +232,9 @@ impl BeamProfile {
                 let (wm, hm) = (width - t, height - t);
                 BeamProperties {
                     area,
-                    iy: (width * height.powi(3) - wi * hi.powi(3)) / 12.0,
-                    iz: (height * width.powi(3) - hi * wi.powi(3)) / 12.0,
-                    torsion: 4.0 * (wm * hm).powi(2) * t / (2.0 * (wm + hm)),
+                    iy: (width * crate::powi(height, 3) - wi * crate::powi(hi, 3)) / 12.0,
+                    iz: (height * crate::powi(width, 3) - hi * crate::powi(wi, 3)) / 12.0,
+                    torsion: 4.0 * crate::powi(wm * hm, 2) * t / (2.0 * (wm + hm)),
                     shear_y: 2.0 * wm * t,
                     shear_z: 2.0 * hm * t,
                 }
@@ -278,8 +279,8 @@ pub struct BeamProperties {
 fn rectangle_torsion(width: f64, height: f64) -> f64 {
     let (a, b) = (width.max(height), width.min(height));
     let pi = std::f64::consts::PI;
-    let series: f64 = (0..50).map(|k| f64::from(2 * k + 1)).map(|n| libm::tanh(n * pi * a / (2.0 * b)) / n.powi(5)).sum();
-    a * b * b * b / 3.0 * (1.0 - 192.0 * b / (pi.powi(5) * a) * series)
+    let series: f64 = (0..50).map(|k| f64::from(2 * k + 1)).map(|n| libm::tanh(n * pi * a / (2.0 * b)) / crate::powi(n, 5)).sum();
+    a * b * b * b / 3.0 * (1.0 - 192.0 * b / (crate::powi(pi, 5) * a) * series)
 }
 
 /// What a section describes.

@@ -112,7 +112,7 @@ fn rounded(mm2: f64) -> f64 {
     if !(mm2 > 0.0 && mm2.is_finite()) {
         return mm2;
     }
-    let scale = 10f64.powi(SIGNIFICANT - 1 - libm::log10(mm2).floor() as i32);
+    let scale = fieldcraft_model::powi(10f64, SIGNIFICANT - 1 - libm::log10(mm2).floor() as i32);
     (mm2 * scale).round() / scale
 }
 

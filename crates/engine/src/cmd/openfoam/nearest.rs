@@ -212,7 +212,7 @@ fn beats(d2: f64, id: u32, best: Option<(f64, u32)>) -> bool {
 fn distance_squared(a: [f64; 3], b: [f64; 3]) -> f64 {
     let [ax, ay, az] = a;
     let [bx, by, bz] = b;
-    (ax - bx).powi(2) + (ay - by).powi(2) + (az - bz).powi(2)
+    fieldcraft_model::powi(ax - bx, 2) + fieldcraft_model::powi(ay - by, 2) + fieldcraft_model::powi(az - bz, 2)
 }
 
 #[cfg(test)]

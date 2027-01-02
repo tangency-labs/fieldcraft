@@ -460,14 +460,14 @@ fn figures(v: f64) -> f64 {
     if v == 0.0 || !v.is_finite() {
         return v;
     }
-    let scale = 10f64.powi(FIGURES - 1 - libm::log10(v.abs()).floor() as i32);
+    let scale = fieldcraft_model::powi(10f64, FIGURES - 1 - libm::log10(v.abs()).floor() as i32);
     (v * scale).round() / scale
 }
 
 /// The levels below a root cell of edge `h` down to cells no larger than `edge` (`None` past
 /// [`grid::MAX_LEVEL`]).
 fn levels_below(h: f64, edge: f64) -> Option<u8> {
-    (0..=grid::MAX_LEVEL).find(|&d| h / 3f64.powi(i32::from(d)) <= edge * (1.0 + ROUND_OFF))
+    (0..=grid::MAX_LEVEL).find(|&d| h / fieldcraft_model::powi(3f64, i32::from(d)) <= edge * (1.0 + ROUND_OFF))
 }
 
 /// Choose the grid before building it. An octree's cell sizes are the root size divided by
@@ -512,8 +512,8 @@ fn plan<'a>(g: &'a Geometry<'a>, field: &'a dyn SizeField, options: &'a OctreeOp
     let deep = levels_below(h, needs.edge);
     let mut anchors: Vec<(f64, Option<u8>)> = vec![(h, deep)];
     // The shrunk root only when the requested one overshoots the wall size.
-    if let Some(d) = deep.filter(|&d| d >= 1 && h / 3f64.powi(i32::from(d)) < needs.edge * (1.0 - ROUND_OFF)) {
-        anchors.push((needs.edge * 3f64.powi(i32::from(d) - 1), Some(d - 1)));
+    if let Some(d) = deep.filter(|&d| d >= 1 && h / fieldcraft_model::powi(3f64, i32::from(d)) < needs.edge * (1.0 - ROUND_OFF)) {
+        anchors.push((needs.edge * fieldcraft_model::powi(3f64, i32::from(d) - 1), Some(d - 1)));
     }
     // The fewest elements so far, and its plan.
     let mut best: Option<(usize, Context<'a>)> = None;
@@ -795,7 +795,7 @@ impl<'a> Context<'a> {
 
 impl Context<'_> {
     fn edge(&self, level: u8) -> f64 {
-        self.h / 3f64.powi(i32::from(level))
+        self.h / fieldcraft_model::powi(3f64, i32::from(level))
     }
 
     /// The world box (inflated by `pad` cell edges) and the centre of a cell.

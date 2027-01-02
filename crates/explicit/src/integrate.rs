@@ -845,7 +845,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         let mut added = 0.0;
         for (node, m) in sys.added_mass.iter().enumerate() {
             let off = sys.trans_offset(node);
-            let v2: f64 = (0..3).map(|k| v.get(off + k).copied().unwrap_or(0.0).powi(2)).sum();
+            let v2: f64 = (0..3).map(|k| fieldcraft_model::powi(v.get(off + k).copied().unwrap_or(0.0), 2)).sum();
             added += m * v2;
         }
         for rn in &rot_inertias {

@@ -827,7 +827,7 @@ fn discrete_groups<'r>(model: &Model, r: &'r Resolved) -> Result<Vec<DiscreteGro
         // products (two roundings each) and so carries (axes + 2) epsilon of trace(g); det is six
         // products of three entries (two roundings each) summed by five additions.
         let trace = g[0][0] + g[1][1] + g[2][2];
-        let rounding = 6.0 * (3.0 * (axes as f64 + 2.0) + 7.0) * f64::EPSILON * trace.powi(3);
+        let rounding = 6.0 * (3.0 * (axes as f64 + 2.0) + 7.0) * f64::EPSILON * fieldcraft_model::powi(trace, 3);
         det > rounding
     };
     let mut grounded_bush_axes: BTreeMap<u32, Vec<[f64; 3]>> = BTreeMap::new();

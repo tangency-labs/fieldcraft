@@ -606,6 +606,27 @@ pub(crate) fn nonnegative(what: &str, v: f64) -> Result<f64> {
     if v >= 0.0 && v.is_finite() { Ok(v) } else { Err(Error::Invalid(format!("{what} must be a finite number ≥ 0, got {v}"))) }
 }
 
+/// Portable integer power by binary squaring matching `compiler-builtins`' `__powidf2`.
+///
+/// Avoids `f64::powi`, which routes through MSVC CRT `pow` on `x86_64-pc-windows-msvc` debug
+/// builds and can differ in the last bits from Linux and macOS (#115, #1874).
+#[inline]
+pub fn powi(mut base: f64, exp: i32) -> f64 {
+    let recip = exp < 0;
+    let mut n = exp.unsigned_abs();
+    let mut out = 1.0;
+    while n > 0 {
+        if n & 1 != 0 {
+            out *= base;
+        }
+        n >>= 1;
+        if n > 0 {
+            base *= base;
+        }
+    }
+    if recip { 1.0 / out } else { out }
+}
+
 /// Add a new definition under a fresh, valid name.
 fn insert_new<T>(map: &mut BTreeMap<String, T>, what: &str, name: &str, value: T) -> Result<()> {
     check_name(what, name)?;
@@ -828,5 +849,21 @@ mod name_tests {
         assert_eq!(suggest_name("1st load"), Some("N1st_load".into()));
         assert_eq!(suggest_name("  "), None);
         assert!(check_name("load", &suggest_name(&"x ".repeat(80)).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn powi_handles_zero_positive_negative_and_min_exponent() {
+        assert_eq!(powi(3.0, 0), 1.0);
+        assert_eq!(powi(f64::NAN, 0), 1.0);
+        assert_eq!(powi(2.0, 5), 32.0);
+        assert_eq!(powi(-2.0, 3), -8.0);
+        assert_eq!(powi(2.0, -3), 0.125);
+        assert_eq!(powi(-2.0, -3), -0.125);
+        assert_eq!(powi(0.0, -1), f64::INFINITY);
+        assert_eq!(powi(-0.0, -1), f64::NEG_INFINITY);
+        assert_eq!(powi(1.0, i32::MIN), 1.0);
+        assert_eq!(powi(2.0, i32::MIN), 0.0);
+        let sq: f64 = 0.0254 * 0.0254;
+        assert_eq!(powi(0.0254, 4).to_bits(), (sq * sq).to_bits());
     }
 }

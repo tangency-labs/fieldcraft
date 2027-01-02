@@ -1164,7 +1164,7 @@ fn layout_of(design: &Design, plan: &MeshPlan, show: Show) -> Result<Option<std:
     let shape = plan_shape(design, &plan.body).ok_or_else(|| EngineError::Params(format!("no body `{}` in the design", plan.body)))?;
     let surfaces = shape.face_surfaces()?;
     let m = shape.measure()?;
-    let diagonal = (0..3).map(|k| (m.bbox_max[k] - m.bbox_min[k]).powi(2)).sum::<f64>().sqrt();
+    let diagonal = (0..3).map(|k| fieldcraft_model::powi(m.bbox_max[k] - m.bbox_min[k], 2)).sum::<f64>().sqrt();
     let mesh = shape.tessellate(plan.tolerance.unwrap_or(DEFAULT_RELATIVE_TOLERANCE * diagonal).max(1e-5 * diagonal))?;
     let blend_faces = blends.iter().flat_map(|f| &f.faces).filter_map(|n| shape.face_index(n)).collect();
     let shell = if plan.features.iter().any(|f| f.kind == "shell") {
@@ -1367,7 +1367,7 @@ fn apply_one(s: &mut Session, name: &str, plan: &MeshPlan) -> Result<Value> {
         Some(t) => t,
         None => {
             let b = source.measure()?;
-            DEFAULT_RELATIVE_TOLERANCE * (0..3).map(|k| (b.bbox_max[k] - b.bbox_min[k]).powi(2)).sum::<f64>().sqrt()
+            DEFAULT_RELATIVE_TOLERANCE * (0..3).map(|k| fieldcraft_model::powi(b.bbox_max[k] - b.bbox_min[k], 2)).sum::<f64>().sqrt()
         }
     };
     if plan.mesher == PlanMesher::Project {
@@ -1477,7 +1477,7 @@ impl Mirror {
     /// `None` for a body with no extent.
     fn of(shape: &Shape) -> Result<Option<Mirror>> {
         let m = shape.measure()?;
-        let diagonal = (0..3).map(|k| (m.bbox_max[k] - m.bbox_min[k]).powi(2)).sum::<f64>().sqrt();
+        let diagonal = (0..3).map(|k| fieldcraft_model::powi(m.bbox_max[k] - m.bbox_min[k], 2)).sum::<f64>().sqrt();
         if !(diagonal.is_finite() && diagonal > 0.0) {
             return Ok(None);
         }
@@ -1534,7 +1534,7 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
         Some(t) => t,
         None => {
             let b = shape.measure()?;
-            DEFAULT_RELATIVE_TOLERANCE * (0..3).map(|k| (b.bbox_max[k] - b.bbox_min[k]).powi(2)).sum::<f64>().sqrt()
+            DEFAULT_RELATIVE_TOLERANCE * (0..3).map(|k| fieldcraft_model::powi(b.bbox_max[k] - b.bbox_min[k], 2)).sum::<f64>().sqrt()
         }
     };
     let cuts: Vec<PlanCut> = planes
@@ -1745,7 +1745,7 @@ fn copy_corner(
     };
     let m = shape.measure()?;
     let (lo, hi) = (m.bbox_min, m.bbox_max);
-    let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    let diagonal = (0..3).map(|k| fieldcraft_model::powi(hi[k] - lo[k], 2)).sum::<f64>().sqrt();
     let eps = CORNER_EPS * diagonal.max(1.0);
     let Some(mirror) = Mirror::of(shape)? else { return Ok(Err(None)) };
     let mut found = None;

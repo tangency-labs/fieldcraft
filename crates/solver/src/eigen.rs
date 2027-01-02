@@ -377,7 +377,10 @@ pub fn lanczos(op: &impl Operator, shift: f64, wanted: Wanted, block: usize, max
             bnext
                 .iter()
                 .map(|row: &Vec<f64>| {
-                    row.iter().enumerate().map(|(c, x)| x * s.get((m - bj + c) * m + i).copied().unwrap_or(0.0)).sum::<f64>().powi(2)
+                    fieldcraft_model::powi(
+                        row.iter().enumerate().map(|(c, x)| x * s.get((m - bj + c) * m + i).copied().unwrap_or(0.0)).sum::<f64>(),
+                        2,
+                    )
                 })
                 .sum::<f64>()
                 .sqrt()

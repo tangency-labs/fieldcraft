@@ -140,7 +140,12 @@ impl Solid<'_> {
         let corners = self.xyz.get(..self.ty.corners).unwrap_or_default();
         let n = corners.len().max(1) as f64;
         let c = corners.iter().fold([0.0; 3], |a, x| [a[0] + x[0] / n, a[1] + x[1] / n, a[2] + x[2] / n]);
-        let size = corners.iter().map(|x| ((x[0] - c[0]).powi(2) + (x[1] - c[1]).powi(2) + (x[2] - c[2]).powi(2)).sqrt()).fold(0.0, f64::max);
+        let size = corners
+            .iter()
+            .map(|x| {
+                (fieldcraft_model::powi(x[0] - c[0], 2) + fieldcraft_model::powi(x[1] - c[1], 2) + fieldcraft_model::powi(x[2] - c[2], 2)).sqrt()
+            })
+            .fold(0.0, f64::max);
         (c, size)
     }
 

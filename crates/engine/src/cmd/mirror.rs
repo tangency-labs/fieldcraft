@@ -66,7 +66,7 @@ fn plane(s: &Session, p: &Value) -> Result<([f64; 3], [f64; 3])> {
 
 /// The distance between two points.
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|k| fieldcraft_model::powi(a[k] - b[k], 2)).sum::<f64>().sqrt()
 }
 
 fn reflect(x: [f64; 3], point: [f64; 3], n: [f64; 3]) -> [f64; 3] {
@@ -83,7 +83,7 @@ fn image_body<'a>(bodies: &'a [Shape], source: &Shape, point: [f64; 3], n: [f64;
     let want = reflect(m.centroid, point, n);
     for b in bodies.iter().filter(|b| b.name != source.name) {
         let o = b.measure()?;
-        let d = (0..3).map(|k| (o.centroid[k] - want[k]).powi(2)).sum::<f64>().sqrt();
+        let d = (0..3).map(|k| fieldcraft_model::powi(o.centroid[k] - want[k], 2)).sum::<f64>().sqrt();
         if (o.volume - m.volume).abs() <= SAME_PLACE * m.volume.abs().max(crate::units::geometry_amount(Quantity::Volume, MIN_VOLUME))
             && d <= SAME_PLACE * size
         {
@@ -178,7 +178,7 @@ fn mirror_mesh(s: &mut Session, p: &Value) -> Result<Value> {
             hi[k] = hi[k].max(node.xyz[k]);
         }
     }
-    let diagonal = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt().max(crate::units::min_length());
+    let diagonal = (0..3).map(|k| fieldcraft_model::powi(hi[k] - lo[k], 2)).sum::<f64>().sqrt().max(crate::units::min_length());
     // An image body's earlier mesh is replaced (replace.rs).
     let model = &mut s.model;
     let cleared = super::replace::clear(model, image.values().map(|(name, _)| name.as_str()));

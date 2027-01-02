@@ -259,7 +259,8 @@ fn a_bad_cell_of_a_decomposed_case_is_named_by_its_processor_file_and_local_inde
     for (rank, name, value, what) in [(1, "T", "0", "temperature"), (0, "p", "-1", "pressure"), (1, "T", "1e-40", "density")] {
         let original = edit(rank, name, 1, value);
         let e = read(&mut c.s, &split).unwrap_err();
-        assert!(e.contains(&format!("processor{rank}")) && e.contains(&format!("0.5/{name}")), "the processor's file: {e}");
+        let expected_file = format!("0.5{}{name}", std::path::MAIN_SEPARATOR);
+        assert!(e.contains(&format!("processor{rank}")) && e.contains(&expected_file), "the processor's file: {e}");
         assert!(e.contains("cell 1") && e.contains(what), "the local index and the quantity: {e}");
         std::fs::write(file(rank, name), original).unwrap();
     }

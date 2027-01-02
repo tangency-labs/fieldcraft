@@ -192,7 +192,7 @@ impl Bounds {
     }
     /// Squared distance from `p` to the box (0 inside).
     fn dist2(&self, p: P) -> f64 {
-        (0..3).map(|i| (self.lo[i] - p[i]).max(0.0).max(p[i] - self.hi[i]).powi(2)).sum()
+        (0..3).map(|i| fieldcraft_model::powi((self.lo[i] - p[i]).max(0.0).max(p[i] - self.hi[i]), 2)).sum()
     }
 }
 

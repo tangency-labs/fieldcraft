@@ -368,8 +368,9 @@ impl Parser<'_> {
         let overflow = || UnitError::OutOfRange(self.text.to_string());
         let dimension = base.dimension.checked_pow(power).ok_or_else(overflow)?;
         let exp10 = base.exp10.checked_mul(i32::from(power)).ok_or_else(overflow)?;
-        // A powered unit is never a lone absolute temperature.
-        Ok(Parsed { dimension, mantissa: base.mantissa.powi(i32::from(power)), exp10, atoms: base.atoms + 1, offset: 0.0 })
+        // A powered unit is never a lone absolute temperature; use the shared portable binary
+        // squaring helper so unit factors match bit for bit across Linux, macOS and Windows.
+        Ok(Parsed { dimension, mantissa: crate::powi(base.mantissa, i32::from(power)), exp10, atoms: base.atoms + 1, offset: 0.0 })
     }
 
     fn atom(&mut self) -> Result<Parsed, UnitError> {

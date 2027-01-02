@@ -302,7 +302,7 @@ impl Cdt {
                 let pc = p.coords();
                 for &(a, _, _, _, _) in &edges {
                     let pa = self.xy(a)?;
-                    if (pa[0] - pc[0]).powi(2) + (pa[1] - pc[1]).powi(2) < min_distance * min_distance {
+                    if fieldcraft_model::powi(pa[0] - pc[0], 2) + fieldcraft_model::powi(pa[1] - pc[1], 2) < min_distance * min_distance {
                         return Ok(false);
                     }
                 }
@@ -784,7 +784,7 @@ impl Cdt {
                 let (b2, c2) = (bx * bx + by * by, cx * cx + cy * cy);
                 let (ux, uy) = ((cy * b2 - by * c2) / d, (bx * c2 - cx * b2) / d);
                 let r = (ux * ux + uy * uy).sqrt();
-                let shortest = b2.min(c2).min((cx - bx).powi(2) + (cy - by).powi(2)).sqrt();
+                let shortest = b2.min(c2).min(fieldcraft_model::powi(cx - bx, 2) + fieldcraft_model::powi(cy - by, 2)).sqrt();
                 if !r.is_finite() || !(d > 0.0) {
                     continue;
                 }

@@ -823,7 +823,7 @@ impl Session {
                         (Some(c), Some(r), Some(p)) => {
                             let c = units::geometry_point(c);
                             let r = units::geometry_length(r);
-                            (0..3).map(|k| (p.xyz[k] - c[k]).powi(2)).sum::<f64>() <= r * r
+                            (0..3).map(|k| fieldcraft_model::powi(p.xyz[k] - c[k], 2)).sum::<f64>() <= r * r
                         }
                         _ => false,
                     };

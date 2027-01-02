@@ -101,7 +101,7 @@ impl PointMass {
                     + j[0][2] * (j[1][0] * j[2][1] - j[1][1] * j[2][0]),
             ];
             let powers = [1, 1, 1, 2, 2, 2, 3];
-            if minors.iter().zip(powers).any(|(m, p)| *m < -tolerance * scale.powi(p - 1)) {
+            if minors.iter().zip(powers).any(|(m, p)| *m < -tolerance * crate::powi(scale, p - 1)) {
                 return Err(Error::Invalid(
                     "an inertia tensor must be positive semidefinite (non-negative moments, products no larger than the moments allow)".into(),
                 ));

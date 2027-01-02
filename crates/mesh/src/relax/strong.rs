@@ -126,15 +126,20 @@ fn phi(q: f64, shaped: f64, valid: bool, v: f64, v0: f64) -> Objective {
 /// invalid element's term that the descent kept elements inverted rather than pass through
 /// q → 0⁺ (#438: the distorted plate stayed tangled).
 fn shape(phase: Phase, q: f64) -> f64 {
-    // φ and its derivative at `x`.
-    let at = |x: f64| match phase {
-        Phase::Smooth => ((1.0 / x - 1.0).powi(2), -2.0 * (1.0 / x - 1.0) / (x * x)),
-        Phase::MinMax => (x.powi(-MIN_MAX_POWER) - 1.0, -f64::from(MIN_MAX_POWER) * x.powi(-MIN_MAX_POWER - 1)),
-    };
     if q >= KNEE {
-        at(q).0
+        match phase {
+            Phase::Smooth => fieldcraft_model::powi(1.0 / q - 1.0, 2),
+            Phase::MinMax => fieldcraft_model::powi(q, -MIN_MAX_POWER) - 1.0,
+        }
     } else {
-        let (v, d) = at(KNEE);
+        // The constant knee uses libm::pow so its values match the correctly rounded constant-folded
+        // powers across platforms and optimization levels (#612, #1874).
+        let (v, d) = match phase {
+            Phase::Smooth => (fieldcraft_model::powi(1.0 / KNEE - 1.0, 2), -2.0 * (1.0 / KNEE - 1.0) / (KNEE * KNEE)),
+            Phase::MinMax => {
+                (libm::pow(KNEE, -f64::from(MIN_MAX_POWER)) - 1.0, -f64::from(MIN_MAX_POWER) * libm::pow(KNEE, -f64::from(MIN_MAX_POWER + 1)))
+            }
+        };
         v + d * (q - KNEE)
     }
 }

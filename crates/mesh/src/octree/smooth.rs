@@ -453,7 +453,7 @@ impl<'a> Optimizer<'a> {
     fn update_eps(&mut self) -> (f64, f64) {
         let (min_d, energy) = self.measure();
         let old = self.eps;
-        self.eps = (MIN_EPS2 + 0.04 * min_d.min(0.0).powi(2)).sqrt();
+        self.eps = (MIN_EPS2 + 0.04 * fieldcraft_model::powi(min_d.min(0.0), 2)).sqrt();
         (min_d, if self.eps == old { energy } else { self.measure().1 })
     }
 

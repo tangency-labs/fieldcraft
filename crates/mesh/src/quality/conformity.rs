@@ -129,7 +129,7 @@ fn coincident(nodes: &[(u32, [f64; 3])], tol: f64) -> Result<Vec<[u32; 2]>> {
             let near = [c[0].saturating_add(d % 3 - 1), c[1].saturating_add((d / 3) % 3 - 1), c[2].saturating_add(d / 9 - 1)];
             let start = grid.partition_point(|g| g.0 < near);
             for (_, lb, pb) in grid.get(start..).unwrap_or(&[]).iter().take_while(|g| g.0 == near) {
-                let d2: f64 = (0..3).map(|k| (pa[k] - pb[k]).powi(2)).sum();
+                let d2: f64 = (0..3).map(|k| fieldcraft_model::powi(pa[k] - pb[k], 2)).sum();
                 if la < lb && d2 <= tol * tol {
                     out.push([*la, *lb]);
                 }

@@ -2010,7 +2010,7 @@ fn solve_on(model: &Model, step: &str, limits: &Limits, notes: Vec<String>, prev
     let (lo, hi) = mesh.xyz.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(lo, hi), p| {
         (std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k])))
     });
-    let length = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt().max(f64::MIN_POSITIVE);
+    let length = (0..3).map(|k| fieldcraft_model::powi(hi[k] - lo[k], 2)).sum::<f64>().sqrt().max(f64::MIN_POSITIVE);
     // The starting state first: an element that is bad before the step moves is an error in
     // the model, not a reason to cut increments back.
     let start_u = problem.start_displacement();

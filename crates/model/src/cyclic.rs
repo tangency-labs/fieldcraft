@@ -176,7 +176,7 @@ pub fn pair_sector_nodes(
                             )));
                         }
                         let r = high[j].1;
-                        let d = ((r[0] - q[0]).powi(2) + (r[1] - q[1]).powi(2) + (r[2] - q[2]).powi(2)).sqrt();
+                        let d = (crate::powi(r[0] - q[0], 2) + crate::powi(r[1] - q[1], 2) + crate::powi(r[2] - q[2], 2)).sqrt();
                         if d <= tolerance {
                             found.push((d, j));
                         }
@@ -280,7 +280,7 @@ fn cut_size<'a>(nodes: impl Iterator<Item = &'a (u32, [f64; 3])>) -> f64 {
     if lo[0] > hi[0] {
         return 0.0;
     }
-    (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()
+    (0..3).map(|k| crate::powi(hi[k] - lo[k], 2)).sum::<f64>().sqrt()
 }
 
 impl Model {

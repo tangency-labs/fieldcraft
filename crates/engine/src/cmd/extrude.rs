@@ -243,7 +243,9 @@ fn own_shells(model: &Model, refs: &[GeometryRef], own: &std::collections::BTree
 fn neighbour_quads(model: &Model, geometry: &Faces, source: &[u32], exclude: &std::collections::BTreeSet<u32>) -> Vec<[u32; 4]> {
     let tol = 10.0 * geometry.tolerance.max(crate::units::min_length());
     let on = |p: [f64; 3]| {
-        source.iter().any(|&f| geometry.project(f, p).is_some_and(|q| (0..3).map(|k| (q[k] - p[k]).powi(2)).sum::<f64>().sqrt() <= tol))
+        source
+            .iter()
+            .any(|&f| geometry.project(f, p).is_some_and(|q| (0..3).map(|k| fieldcraft_model::powi(q[k] - p[k], 2)).sum::<f64>().sqrt() <= tol))
     };
     let xyz = |l: u32| model.nodes().get(&l).map(|n| n.xyz);
     let mut out = Vec::new();
@@ -606,7 +608,7 @@ fn place_seeds(s: &Session, faces: &Faces, body: &str, source: &[u32], target: &
     let seeds: Vec<EdgeSeed> =
         super::seeds::edge_seeds(s)?.into_iter().filter(|e| e.constraint == SeedConstraint::Exact && e.name.starts_with(&prefix)).collect();
     let mut out = Placed { layers: None, section: Vec::new(), carried: Vec::new(), tol };
-    let dist = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+    let dist = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| fieldcraft_model::powi(a[k] - b[k], 2)).sum::<f64>().sqrt();
     for seed in seeds {
         let near = seed.tolerance + tol;
         let on = |ids: &[u32], p: [f64; 3]| ids.iter().any(|&f| faces.project(f, p).is_some_and(|q| dist(p, q) <= near));

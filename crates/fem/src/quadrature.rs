@@ -83,7 +83,7 @@ pub fn legendre(n: usize) -> Result<Vec<(f64, f64)>> {
     for i in 1..=n.div_ceil(2) {
         if 2 * i == n + 1 {
             let (_, p) = legendre_pair(0.0);
-            half.push((0.0, 2.0 / (f * p).powi(2)));
+            half.push((0.0, 2.0 / fieldcraft_model::powi(f * p, 2)));
             continue;
         }
         let mut x = libm::cos(std::f64::consts::PI * (i as f64 - 0.25) / (f + 0.5));

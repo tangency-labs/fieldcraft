@@ -317,7 +317,7 @@ impl SolidHeat {
             let s = solids.get(k);
             // Its cells in the whole model: those in the box over its share of the whole body.
             let count = by_solid.get(k).map_or(1, |l| l.len().max(1)) as f64 / s.map_or(1.0, |s| s.share);
-            let (emit, ambient4) = s.and_then(|s| s.radiation).map_or((0.0, 0.0), |r| (r.emit, r.ambient.powi(4)));
+            let (emit, ambient4) = s.and_then(|s| s.radiation).map_or((0.0, 0.0), |r| (r.emit, fieldcraft_model::powi(r.ambient, 4)));
             let cell = Cell {
                 capacity: s.map_or(1.0, |s| s.capacity),
                 source: s.map_or(0.0, |s| s.power / count),

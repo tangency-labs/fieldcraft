@@ -773,7 +773,7 @@ fn region_diagonal(loops: &[Vec<fieldcraft_mesh::planar::Curve>]) -> Result<f64>
             hi[k] = hi[k].max(p[k]);
         }
     }
-    let diagonal = (0..2).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    let diagonal = (0..2).map(|k| fieldcraft_model::powi(hi[k] - lo[k], 2)).sum::<f64>().sqrt();
     if diagonal > 0.0 && diagonal.is_finite() { Ok(diagonal) } else { Err(EngineError::Params("the region has no extent".into())) }
 }
 

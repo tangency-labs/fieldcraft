@@ -332,7 +332,7 @@ pub fn write_case(model: &Model, step: Option<&str>, obstacles: &[ObstacleSurfac
         notes.push("the steady-state stop rule is not mapped: the run goes to the end time".into());
     }
     let (_, finest) = cell_sizes(domain, &options.mesh)?;
-    let diagonal = (0..3).map(|a| (domain.max[a] - domain.min[a]).powi(2)).sum::<f64>().sqrt();
+    let diagonal = (0..3).map(|a| fieldcraft_model::powi(domain.max[a] - domain.min[a], 2)).sum::<f64>().sqrt();
     if finest <= dicts::MERGE_TOLERANCE * diagonal {
         return Err(unsupported(format!("a finest cell below the mesher's merge tolerance ({} of the domain's diagonal)", dicts::MERGE_TOLERANCE)));
     }

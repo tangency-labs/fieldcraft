@@ -128,7 +128,7 @@ impl Falloff {
     pub fn weight(self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         match self {
-            Falloff::Smooth => (1.0 - t * t).powi(2),
+            Falloff::Smooth => fieldcraft_model::powi(1.0 - t * t, 2),
             Falloff::Linear => 1.0 - t,
             Falloff::None => 1.0,
         }

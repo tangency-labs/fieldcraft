@@ -198,14 +198,13 @@ impl Seed {
 /// `n + 1` node positions in [0, 1] for `n` divisions graded by `bias` (uniform without one).
 pub fn spacing(n: u32, bias: Option<Bias>) -> Vec<f64> {
     let n = n.clamp(1, MAX_SEED_COUNT) as usize;
-    // Element lengths, in order from the start. The growth factor is the portable `pow`, the
-    // same on every platform (the system library's `powf` differs in the last bits between macOS
-    // and Linux, #115); `powi` is repeated multiplication.
+    // Element lengths, in order from the start. Both the root (`libm::pow`) and integer powers
+    // (`crate::powi`) are platform-independent IEEE sequences so node positions match bit for bit (#115).
     let lengths: Vec<f64> = match bias {
         Some(b) if b.ratio > 1.0 && n > 1 => match b.toward {
             BiasToward::Start | BiasToward::End => {
                 let q = libm::pow(b.ratio, 1.0 / (n - 1) as f64);
-                let grow: Vec<f64> = (0..n).map(|i| q.powi(i as i32)).collect();
+                let grow: Vec<f64> = (0..n).map(|i| crate::powi(q, i as i32)).collect();
                 if b.toward == BiasToward::Start { grow } else { grow.into_iter().rev().collect() }
             }
             BiasToward::Both => {
@@ -213,7 +212,7 @@ pub fn spacing(n: u32, bias: Option<Bias>) -> Vec<f64> {
                 // elements on each side.
                 let half = n.div_ceil(2);
                 let q = if half > 1 { libm::pow(b.ratio, 1.0 / (half - 1) as f64) } else { 1.0 };
-                (0..n).map(|i| q.powi(i.min(n - 1 - i) as i32)).collect()
+                (0..n).map(|i| crate::powi(q, i.min(n - 1 - i) as i32)).collect()
             }
         },
         _ => vec![1.0; n],
