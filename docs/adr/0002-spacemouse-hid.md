@@ -36,7 +36,7 @@ vendor driver when it is running. Everything it links must be permissively licen
   total (tested on every prefix, all ids and lengths, and a pseudo-random sweep).
 - **Match by usage, not product id.** Usage page 0x01 / usage 0x08 (Multi-axis Controller), any
   vendor; a device with that usage needs no listed product id. Product ids name the device:
-  unknown 3Dconnexion ids work as "3Dconnexion device", another vendor's device shows its own
+  a device whose id the table does not list shows its own
   product string. One exception: an interface whose usage the platform could not read (page and
   usage both 0) is opened only when it is a 3Dconnexion-class product the id table lists as a 3D
   mouse, or a receiver named for one 3D mouse (such as `256F:C62F`, the SpaceMouse Wireless
