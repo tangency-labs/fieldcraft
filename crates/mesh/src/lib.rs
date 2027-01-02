@@ -17,6 +17,7 @@ pub mod message;
 pub mod mirror;
 pub mod nodes;
 pub mod octree;
+pub mod order;
 pub mod planar;
 pub mod project;
 pub mod quad;

@@ -532,7 +532,7 @@ pub static CATALOGUE: &[Capability] = &[
     soon("mesh.hex.polycube", "Polycube", Mesh, "Volume", "M6", "Polycube hex mesh of blocky parts").row_only(),
     soon("mesh.quad.faces", "Quad Faces", Mesh, "Volume", "M5", "All-quad meshes of faces on shared edge nodes, for the structured hex meshers").row_only(),
     ready("mesh.delaunay.points", "Delaunay Points", Mesh, "Volume", "Delaunay tetrahedralization of a point list (debugging aid)").row_only(),
-    soon("mesh.order.quadratic", "Quadratic", Mesh, "Volume", "M2", "Second-order elements with mid-side nodes on the geometry").row_only(),
+    ready("mesh.order.quadratic", "Quadratic", Mesh, "Volume", "Second-order elements with mid-side nodes on the geometry").row_only(),
     covering(
         "mesh.shell",
         "Tri Surface Mesh",

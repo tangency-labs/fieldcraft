@@ -60,6 +60,7 @@ pub(crate) mod node_move;
 pub(crate) mod nodes;
 pub(crate) mod octree;
 pub(crate) mod openfoam;
+mod order;
 mod orphan;
 mod path;
 pub(crate) mod plan;
@@ -196,6 +197,7 @@ pub static ALL: &[CommandSpec] = &[
     sizes::SIZE_CLEAR,
     sizes::SIZE_LIST,
     mirror::MIRROR,
+    order::QUADRATIC,
     nodes::MERGE,
     nodes::DUPLICATES,
     nodes::RENUMBER,

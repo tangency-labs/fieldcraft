@@ -25,6 +25,7 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             let merged = n("on_plane")?;
             Some(format!("Mirrored: {}, {} merged on the plane", count(n("elements")?, "element"), count(merged, "node")))
         }
+        "mesh.order.quadratic" => Some(format!("Second-order: {}, {} added", count(n("elements")?, "element"), count(n("nodes")?, "mid-side node"))),
         "mesh.clear" => Some(format!("Cleared {} and {}", count(n("elements")?, "element"), count(n("nodes")?, "node"))),
         "mesh.check.duplicates" => {
             let counts = v.get("counts")?;
@@ -271,16 +272,18 @@ fn line_mesh(v: &Value) -> Option<String> {
 /// A model change whose reply needs the user's attention, so the desktop shows it whole: Line
 /// Mesh's crossings, unjoined ends, skipped curves and searches cut short, with every listed place
 /// and reason, and a beam frame's members left without a section, each with why (a rod frame's
-/// members take none by design).
+/// members take none by design); a second-order change's warnings.
 pub(crate) fn keeps_report(command: &str, v: &Value) -> bool {
     let some = |x: &Value| x.as_u64().is_some_and(|n| n > 0);
     let beams = v["kind"].as_str().is_some_and(|k| k.starts_with("beam"));
-    command == "mesh.line.generate"
-        && (some(&v["crossings"]["count"])
-            || some(&v["unjoined"]["count"])
-            || v["checked"] == Value::Bool(false)
-            || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
-            || (beams && v["frame"].is_string() && some(&v["unsectioned"])))
+    // A second-order change's warnings (line elements left straight, missing bodies) are long.
+    (command == "mesh.order.quadratic" && v["warnings"].as_array().is_some_and(|a| !a.is_empty()))
+        || command == "mesh.line.generate"
+            && (some(&v["crossings"]["count"])
+                || some(&v["unjoined"]["count"])
+                || v["checked"] == Value::Bool(false)
+                || v["skipped"].as_array().is_some_and(|a| !a.is_empty())
+                || (beams && v["frame"].is_string() && some(&v["unsectioned"])))
 }
 
 /// Engine text as a sentence for a person: each name in backticks in the words `word` gives it

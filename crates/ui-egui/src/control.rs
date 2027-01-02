@@ -1646,7 +1646,7 @@ mod tests {
         assert_eq!(r["result"]["tab"], "mesh", "{r}");
         let entries = r["result"]["entries"].as_array().unwrap();
         assert_eq!(entries.len(), fieldcraft_engine::catalogue::CATALOGUE.len());
-        let soon = entries.iter().find(|e| e["id"] == "mesh.order.quadratic").unwrap();
+        let soon = entries.iter().find(|e| e["id"] == "mesh.size.adapt").unwrap();
         assert_eq!((soon["coming_soon"].as_str(), soon["command"].is_null()), (Some("M2"), true));
         assert_eq!(call(&mut app, "ui.set", json!({"tab": "nope"}))["ok"], false);
         // A workspace brings its first tab; a tab brings its workspace.
@@ -1654,8 +1654,8 @@ mod tests {
         assert_eq!((r["result"]["workspace"].as_str(), r["result"]["tab"].as_str()), (Some("model"), Some("materials")));
         let r = call(&mut app, "ui.set", json!({"tab": "view"}));
         assert_eq!(r["result"]["workspace"], "results");
-        let r = call(&mut app, "ui.start", json!({"command": "mesh.order.quadratic"}));
-        assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("Quadratic is coming soon (M2)")));
+        let r = call(&mut app, "ui.start", json!({"command": "mesh.size.adapt"}));
+        assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some("Curvature is coming soon (M2)")));
     }
 
     #[test]

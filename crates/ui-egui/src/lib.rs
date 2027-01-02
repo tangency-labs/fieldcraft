@@ -6395,8 +6395,8 @@ mod tests {
         assert_eq!(app.dialog.as_ref().map(|d| d.command), Some("model.material.create"));
         app.dialog = None;
         let journal = app.session.journal.len();
-        let err = app.start("mesh.order.quadratic").unwrap_err();
-        assert_eq!(err, "Quadratic is coming soon (M2)");
+        let err = app.start("mesh.size.adapt").unwrap_err();
+        assert_eq!(err, "Curvature is coming soon (M2)");
         assert!(app.dialog.is_none());
         assert_eq!(app.session.journal.len(), journal);
         assert_eq!(app.status.as_ref().map(|s| s.error), Some(false));
@@ -6428,7 +6428,7 @@ mod tests {
         assert_eq!(plasticity["unavailable"]["reason"], "Needs a material — Materials › Material");
         assert_eq!(plasticity["unavailable"]["missing"][0]["provider"], "model.material.create");
         assert_eq!(entry(&app, "model.material.create")["enabled"], true);
-        assert_eq!(entry(&app, "mesh.order.quadratic")["enabled"], false, "coming soon");
+        assert_eq!(entry(&app, "mesh.size.adapt")["enabled"], false, "coming soon");
         let solve = app.unavailable("solve.run").unwrap();
         assert_eq!(solve.lines(), "Needs a mesh — Mesh › Tet Mesh\nNeeds a step — Steps › Step");
 
