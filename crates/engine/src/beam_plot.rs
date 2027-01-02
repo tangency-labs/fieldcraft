@@ -15,7 +15,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use fieldcraft_fem::beam_stress::{Fibre, Fibres};
+use fieldcraft_fem::beam_stress::Fibre;
+use fieldcraft_fem::profile_stress::ProfileStress;
 use fieldcraft_model::units::Quantity;
 use fieldcraft_model::{DisplaySystem, Model};
 use fieldcraft_render::contour::{Bands, banded, clip};
@@ -216,7 +217,7 @@ struct Curve {
 /// The stress on an element's section, whose value differs round it.
 #[derive(Clone, Debug, PartialEq)]
 struct Surface {
-    fibres: Fibres,
+    fibres: ProfileStress,
     cuts: Cuts,
     /// Von Mises' stress, not the normal one.
     equivalent: bool,
@@ -240,7 +241,7 @@ impl Surface {
     fn solved(&self, t: f64, from: Vec3) -> f64 {
         let [_, y, z] = self.cuts.axes(t).map(Vec3::from);
         let forces = self.cuts.along(t);
-        let at = if self.equivalent { Fibres::von_mises } else { Fibres::at };
+        let at = if self.equivalent { ProfileStress::von_mises } else { ProfileStress::at };
         self.unit * at(&self.fibres, forces, from.dot(y), from.dot(z))
     }
 }
@@ -348,8 +349,11 @@ impl BeamPlot {
         }
         let stress = view.quantity.is_stress();
         let sections = if stress { assessed(model)? } else { Default::default() };
-        let mut notes =
-            if stress { notes(&beams, &sections, view.quantity.is_equivalent(), view.quantity == BeamQuantity::Utilisation) } else { Vec::new() };
+        let mut notes = if stress {
+            notes(&beams, &sections, view.quantity.is_equivalent(), view.quantity == BeamQuantity::Utilisation, units)
+        } else {
+            Vec::new()
+        };
         let (mut curves, mut peaks) = (Vec::new(), Vec::new());
         let (mut min, mut max): (Option<Peak>, Option<Peak>) = (None, None);
         for member in members(model, &beams)? {
@@ -850,7 +854,7 @@ fn stress_curve(
     units: &DisplaySystem,
 ) -> Result<Option<Curve>> {
     let label = part.beam.label;
-    let Some((own, fibres)) = sections.get(&label).and_then(|a| Some((a, a.fibres.clone()?))) else { return Ok(None) };
+    let Some((own, fibres)) = sections.get(&label).and_then(|a| Some((a, a.fibres.as_ref()?.read(part.reversed)))) else { return Ok(None) };
     let samples = own.along(model, part, STATIONS)?;
     let [a, b] = part.ends;
     let nodes = match model.element(label).and_then(|e| e.nodes.get(2)) {

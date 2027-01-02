@@ -1,17 +1,24 @@
 //! `results.beam.stress`: the stress in beam sections from all six section forces
-//! ([`fieldcraft_fem::beam_stress`]) along the members they make, normal and von Mises, and the factor of
+//! ([`fieldcraft_fem::profile_stress`]) along the members they make, normal and von Mises, and the factor of
 //! safety of the material's yield strength against von Mises' stress.
 //!
 //! What no beam theory gives without a model of the joint is left out, and every reply and picture says so
 //! ([`BEYOND`]); a picture of the normal stress alone says that shear is ([`LEFT_OUT`]).
+//!
+//! A section of any shape is solved once on a mesh of its outline ([`fieldcraft_solver::section`]) and kept for the
+//! next command or picture. The zones at its sharp inner corners whose shear is not read are named with their size
+//! ([`corner_notes`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use fieldcraft_fem::beam_stress::{Fibre, Fibres};
-use fieldcraft_model::units::Quantity as Q;
-use fieldcraft_model::{Elastic, Model, SectionKind};
+use fieldcraft_fem::beam_stress::Fibre;
+use fieldcraft_fem::profile_stress::ProfileStress;
+use fieldcraft_fem::section_field::SectionField;
+use fieldcraft_model::units::{Quantity as Q, format_number};
+use fieldcraft_model::{BeamProfile, DisplaySystem, Elastic, Model, SectionKind, SectionOutline};
 use fieldcraft_render::Vec3;
-use fieldcraft_solver::BeamResult;
+use fieldcraft_solver::{BeamResult, section};
 use serde_json::{Value, json};
 
 use super::beam_diagram::{Part, chosen, members, static_step};
@@ -28,11 +35,24 @@ pub(crate) const LEFT_OUT: &str = "Shear and torsion are not included";
 pub(crate) const STATIONS: usize = 17;
 /// Most elements a reply covers: with its stations and peaks, about as many points as a table of forces.
 const MAX_BEAMS: usize = 20_000;
+/// About the most elements an outline is solved on for its stress: every station of every beam looks at all their nodes.
+/// An outline kept with a finer mesh, for its properties, takes larger elements here.
+const ELEMENTS: f64 = 20_000.0;
+/// The most its mesher may make of it.
+const MAX_ELEMENTS: usize = 400_000;
+/// Solved outlines kept, or as many as the model has up to [`MOST_KEPT`], so that looking at every section solves none
+/// of them again.
+const KEPT: usize = 16;
+/// The most kept, at some 1 MB each: a model with more outlines solves those over it each time.
+const MOST_KEPT: usize = 256;
+/// The share of a section's area from which the zones at its corners are said to hide stress: a choice of when it is
+/// worth a line.
+const HIDDEN: f64 = 0.1;
 
 pub const STRESS: CommandSpec = CommandSpec {
     id: "results.beam.stress",
     label: "Beam Stress",
-    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "path": "stress.csv"} — the stress in the beams' sections from all six section forces, along the members results.beam.diagram gives (static steps): the normal stress σ = N/A + M_y z/I_y − M_z y/I_z, and von Mises' √(σ² + 3τ²) with τ the shear stress of V_y, V_z and T over the section. `von_mises` is the largest of it, `max` and `min` the most tensile and the most compressive normal stress: value, element, `s` along the member, `y` and `z` in the section's axes and the point `xyz`; on two-node elements the peaks of the normal stress between nodes are included. `safety_factor` is the least yield strength (model.material.strength) over the von Mises stress, with where; "infinity" without stress. Each member gives the same and, per point, `s`, `element`, `stress_max`, `stress_min` and `von_mises_max` (null where it is not assessed). Not included, as `left_out` repeats: the normal stress of restrained warping and what a joint, a hole or a load raises near itself. Rectangle, circle, pipe, I and box profiles have it; `warnings` counts the beams left out of it (a `general` profile has no outline), those without von Mises and safety factor (a pipe under pressure, whose hoop stress is not in it, and an I with a web wider than half its flanges, whose shear is not supported yet) and those without a yield strength. `path` also writes a CSV file: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor"#,
+    params: r#"{"step": "Load", "elements": [1, 2, 3] | "set": "girder" (default every beam), "path": "stress.csv"} — the stress in the beams' sections from all six section forces, along the members results.beam.diagram gives (static steps): the normal stress σ = N/A + M_y z/I_y − M_z y/I_z, and von Mises' √(σ² + 3τ²) with τ the shear stress of V_y, V_z and T over the section. `von_mises` is the largest of it, `max` and `min` the most tensile and the most compressive normal stress: value, element, `s` along the member, `y` and `z` in the section's axes and the point `xyz`; on two-node elements the peaks of the normal stress between nodes are included. `safety_factor` is the least yield strength (model.material.strength) over the von Mises stress, with where; "infinity" without stress. Each member gives the same and, per point, `s`, `element`, `stress_max`, `stress_min` and `von_mises_max` (null where it is not assessed). Not included, as `left_out` repeats: the normal stress of restrained warping and what a joint, a hole or a load raises near itself. Rectangle, circle, pipe, I and box profiles have it by formulas, an `outline` profile (model.section.outline.create) from a solution on a mesh of it, whose shear is not read right at sharp inner corners: `warnings` gives how near, and counts the beams left out of the stress (a `general` profile has no outline), those without von Mises and safety factor (a pipe under pressure, whose hoop stress is not in it, and an I with a web wider than half its flanges, whose shear is not supported yet) and those without a yield strength. `path` also writes a CSV file: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor"#,
     form: Some(super::forms::RESULTS_BEAM_STRESS),
     kind: CommandKind::Session,
     requires: &[crate::requirement::Requirement::Result],
@@ -42,24 +62,73 @@ pub const STRESS: CommandSpec = CommandSpec {
 /// What a beam's section and material say about its stress.
 #[derive(Clone, Debug)]
 pub(crate) struct Assessed {
-    /// `None` without an outline (a `general` profile).
-    pub(crate) fibres: Option<Fibres>,
+    /// `None` without an outline (a `general` profile), and where solving one failed.
+    pub(crate) fibres: Option<ProfileStress>,
+    /// The section's name.
+    section: String,
+    /// Why an outline could not be solved.
+    unsolved: Option<String>,
     material: String,
     yield_strength: Option<f64>,
+}
+
+/// An outline's stress field, or why it has none.
+type Field = std::result::Result<Arc<SectionField>, String>;
+
+/// The field of `outline`, whose area is `area`: solved the first time, then kept among the `most` last asked for. `Err` only
+/// when cancelled.
+fn field(outline: &SectionOutline, area: f64, most: usize) -> Result<Field> {
+    /// The last asked for last. What is solved depends on the outline alone, so a model that changes needs no clearing.
+    static SOLVED: Mutex<Vec<(SectionOutline, Field)>> = Mutex::new(Vec::new());
+    let kept = || SOLVED.lock().unwrap_or_else(PoisonError::into_inner);
+    {
+        let mut kept = kept();
+        if let Some(at) = kept.iter().position(|(o, _)| o == outline) {
+            let own = kept.remove(at);
+            let found = own.1.clone();
+            kept.push(own);
+            return Ok(found);
+        }
+    }
+    // Equilateral triangles of side h cover √3 h²/4 each.
+    let size = outline.size.max(libm::sqrt(4.0 * area / (3f64.sqrt() * ELEMENTS)));
+    let opts = section::Options { size, max_elements: MAX_ELEMENTS, max_factor_entries: fieldcraft_solver::Limits::default().max_factor_entries };
+    let found = match section::solve(&outline.loops, &opts).map_err(super::define::section_error) {
+        Ok(solved) => Ok(solved.field),
+        Err(e) if e.is_cancelled() => return Err(e),
+        Err(e) => Err(e.to_string()),
+    };
+    let mut kept = kept();
+    let over = (kept.len() + 1).saturating_sub(most);
+    drop(kept.drain(..over));
+    kept.push((outline.clone(), found.clone()));
+    Ok(found)
 }
 
 /// The sections of the model's beams, by element. Refuses an element of two beam sections, whose
 /// stress would depend on which is meant.
 pub(crate) fn assessed(model: &Model) -> Result<BTreeMap<u32, Assessed>> {
     let mut out = BTreeMap::new();
-    for section in model.sections().values() {
+    let outlines = model.sections().keys().filter(|name| model.section_outline(name).is_some()).count();
+    for (name, section) in model.sections() {
         let SectionKind::Beam { profile, .. } = &section.kind else { continue };
-        let own = Assessed {
-            // The solver takes beams of isotropic material only.
-            fibres: match model.material(&section.material).and_then(|m| m.elastic) {
-                Some(Elastic::Isotropic { poisson, .. }) => Fibres::new(profile, poisson),
-                _ => None,
+        // The solver takes beams of isotropic material only.
+        let poisson = match model.material(&section.material).and_then(|m| m.elastic) {
+            Some(Elastic::Isotropic { poisson, .. }) => Some(poisson),
+            _ => None,
+        };
+        let (fibres, unsolved) = match (profile, model.section_outline(name), poisson) {
+            (_, _, None) => (None, None),
+            (BeamProfile::Outline { area, .. }, Some(outline), Some(poisson)) => match field(outline, *area, outlines.clamp(KEPT, MOST_KEPT))? {
+                Ok(field) => (Some(ProfileStress::solved(field.with_poisson(poisson))), None),
+                Err(why) => (None, Some(why)),
             },
+            (_, _, Some(poisson)) => (ProfileStress::formulas(profile, poisson), None),
+        };
+        let own = Assessed {
+            fibres,
+            section: name.clone(),
+            unsolved,
             material: section.material.clone(),
             yield_strength: model.material(&section.material).and_then(|m| m.strength).map(|s| s.yield_strength),
         };
@@ -88,7 +157,7 @@ impl Assessed {
     /// Whether `beam` has a von Mises stress: not a pipe under pressure, whose hoop and radial stresses are not in
     /// its section forces, nor an I with a web too thick for its shear stresses to be known.
     pub(crate) fn equivalent(&self, beam: &BeamResult) -> bool {
-        beam.pipe.is_none() && self.fibres.as_ref().is_some_and(Fibres::has_shear)
+        beam.pipe.is_none() && self.fibres.as_ref().is_some_and(ProfileStress::has_shear)
     }
 
     /// The yield strength `beam` is held against: none without a von Mises stress.
@@ -98,7 +167,7 @@ impl Assessed {
 
     /// The stress along `part`, at `stations` points and the peaks between them.
     pub(crate) fn along(&self, model: &Model, part: &Part<'_>, stations: usize) -> Result<Vec<Sample>> {
-        let Some(fibres) = &self.fibres else { return Ok(Vec::new()) };
+        let Some(fibres) = self.fibres.as_ref().map(|f| f.read(part.reversed)) else { return Ok(Vec::new()) };
         let (cuts, strength, equivalent) = (part.cuts(model)?, self.strength(part.beam), self.equivalent(part.beam));
         let sample = |t: f64| {
             let forces = cuts.along(t);
@@ -110,14 +179,38 @@ impl Assessed {
     }
 }
 
+fn count(n: usize) -> String {
+    if n == 1 { "1 beam".to_string() } else { format!("{n} beams") }
+}
+
+/// The beams without a stress because their section's outline could not be solved, and why.
+fn unsolved(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>) -> Vec<String> {
+    let mut out = BTreeMap::new();
+    for own in beams.iter().filter_map(|b| sections.get(&b.label)) {
+        if let Some(why) = &own.unsolved {
+            out.entry(own.section.as_str()).or_insert((0usize, why)).0 += 1;
+        }
+    }
+    out.into_iter().map(|(name, (n, why))| format!("{} left out: section `{name}` could not be solved: {why}", count(n))).collect()
+}
+
 /// The beams without a stress, with `equivalent` those without von Mises' and with `factor` those without a safety
-/// factor, in words.
-pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, equivalent: bool, factor: bool) -> Vec<String> {
+/// factor, in words, and with `equivalent` where an outline's shear is not read, in `units`.
+pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, equivalent: bool, factor: bool, units: &DisplaySystem) -> Vec<String> {
     let (mut shapeless, mut pressed, mut thick) = (0usize, 0usize, 0usize);
     let (mut weak, mut materials) = (0usize, BTreeSet::new());
+    let mut outlines = BTreeMap::new();
     for b in beams {
-        match sections.get(&b.label) {
+        let own = sections.get(&b.label);
+        if let Some(a) = own
+            && let Some(solved) = a.fibres.as_ref().and_then(ProfileStress::section)
+        {
+            outlines.insert(a.section.as_str(), solved.field());
+        }
+        match own {
             None => shapeless += 1,
+            // Said below, by section.
+            Some(a) if a.unsolved.is_some() => {}
             Some(a) if a.fibres.is_none() => shapeless += 1,
             Some(_) if b.pipe.is_some() => pressed += 1,
             Some(a) if !a.equivalent(b) => thick += 1,
@@ -128,10 +221,13 @@ pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, e
             Some(_) => {}
         }
     }
-    let count = |n: usize| if n == 1 { "1 beam".to_string() } else { format!("{n} beams") };
     let mut out = Vec::new();
     if shapeless > 0 {
         out.push(format!("{} left out: a general profile has no outline to find a stress on", count(shapeless)));
+    }
+    out.extend(unsolved(beams, sections));
+    if equivalent {
+        out.extend(outlines.into_iter().flat_map(|(name, field)| corner_notes(name, field, units)));
     }
     if equivalent && pressed > 0 {
         out.push(format!("{} without a von Mises stress: a pipe under pressure also has a hoop stress", count(pressed)));
@@ -149,6 +245,22 @@ pub(crate) fn notes(beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>, e
     out
 }
 
+/// Where the shear of section `name` is not read: at its sharp inner corners, and whether that is much of it.
+fn corner_notes(name: &str, field: &SectionField, units: &DisplaySystem) -> Vec<String> {
+    let zones = field.zones();
+    if zones.is_empty() {
+        return Vec::new();
+    }
+    let radius = zones.iter().map(|z| z.radius).fold(0.0, f64::max);
+    let within = Q::Length.format(radius, units).unwrap_or_else(|_| format!("{} m", format_number(radius)));
+    let corners = if zones.len() == 1 { "its sharp inner corner".to_string() } else { format!("its {} sharp inner corners", zones.len()) };
+    let mut out = vec![format!("Section `{name}`: shear is not read within {within} of {corners}")];
+    if field.left_out() > HIDDEN {
+        out.push(format!("Section `{name}`: that is {:.0} % of its area; its von Mises stress may be too low", 100.0 * field.left_out()));
+    }
+    out
+}
+
 /// Said when the shear and torsion that are left out could change a von Mises stress by more than 5 %: from a third
 /// of the largest normal stress on, √(1 + 1/9) = 1.05. A shaft that only twists has no normal stress at all.
 pub(crate) fn shear_note(model: &Model, beams: &[&BeamResult], sections: &BTreeMap<u32, Assessed>) -> Result<Option<String>> {
@@ -159,6 +271,7 @@ pub(crate) fn shear_note(model: &Model, beams: &[&BeamResult], sections: &BTreeM
         normal = own.along(model, part, 2)?.iter().fold(normal, |m, q| m.max(q.max.stress.abs()).max(q.min.stress.abs()));
         // Along an element shear and torque are lines: largest at an end.
         let cuts = part.cuts(model)?;
+        let fibres = fibres.read(part.reversed);
         for forces in [0.0, 1.0].map(|t| cuts.along(t)) {
             let v = fibres.shear_measure(forces);
             if shear.is_none_or(|(s, _)| v > s) {
@@ -169,8 +282,9 @@ pub(crate) fn shear_note(model: &Model, beams: &[&BeamResult], sections: &BTreeM
     Ok(shear.filter(|(v, _)| *v > normal / 3.0).map(|(_, beam)| format!("Shear or torsion is large here, most in beam {beam}")))
 }
 
-/// The largest von Mises stress in the sections of `beams` and its element.
-pub(crate) fn largest(model: &Model, beams: &[&BeamResult]) -> Result<Option<(f64, u32)>> {
+/// The largest von Mises stress in the sections of `beams` and its element, and which beams it leaves out because their
+/// section could not be solved.
+pub(crate) fn largest(model: &Model, beams: &[&BeamResult]) -> Result<(Option<(f64, u32)>, Vec<String>)> {
     let sections = assessed(model)?;
     let mut out: Option<(f64, u32)> = None;
     for part in members(model, beams)?.iter().flatten() {
@@ -181,7 +295,7 @@ pub(crate) fn largest(model: &Model, beams: &[&BeamResult]) -> Result<Option<(f6
             }
         }
     }
-    Ok(out)
+    Ok((out, unsolved(beams, &sections)))
 }
 
 /// A place along a member, and the best of several by value.
@@ -253,7 +367,7 @@ fn stress(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::invalid("set", format!("{} beams are more than {MAX_BEAMS} at once: name a set", beams.len())));
     }
     let sections = assessed(&s.model)?;
-    let warnings = notes(&beams, &sections, true, true);
+    let warnings = notes(&beams, &sections, true, true, s.units());
     let path = p.get("path").filter(|v| !v.is_null()).map(|_| super::file_param(s, p, "path", fieldcraft_io::roots::Access::Write)).transpose()?;
     let shown = |q, v: f64| s.units().express(q, v).map(Cell::Number).map_err(|e| EngineError::Params(e.to_string()));
     let (mut overall, mut list, mut rows) = (Worst::default(), Vec::new(), Vec::new());
@@ -459,6 +573,113 @@ mod tests {
         // Eccentric by enough to bend it as well: 2000 long, 700 thick.
         let mut stub = cantilever(json!({"type": "rectangle", "width": 700, "height": 2500}), [0.0, 0.0, -800.0]);
         assert!(said(&mut stub));
+    }
+
+    /// The same bar given by its outline has the stress of its formulas: solved, not exact, for von Mises.
+    #[test]
+    fn an_outline_has_the_stress_of_the_profile_it_draws() {
+        let mut s = cantilever(json!({"type": "rectangle", "width": 60, "height": 90}), [5000.0, 300.0, -800.0]);
+        let by_formula = s.execute("results.beam.stress", &json!({})).unwrap();
+        s.execute(
+            "model.section.outline.edit",
+            &json!({"name": "beam", "set": "beam", "material": "Steel", "orientation": [0, 1, 0], "outline": [[0, 0], [60, 0], [60, 90], [0, 90]]}),
+        )
+        .unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let r = s.execute("results.beam.stress", &json!({})).unwrap();
+        for end in ["max", "min"] {
+            close(&r[end]["value"], by_formula[end]["value"].as_f64().unwrap());
+            for k in 0..3 {
+                close(&r[end]["xyz"][k], by_formula[end]["xyz"][k].as_f64().unwrap());
+            }
+        }
+        let (got, want) = (r["von_mises"]["value"].as_f64().unwrap(), by_formula["von_mises"]["value"].as_f64().unwrap());
+        assert!((got / want - 1.0).abs() < 2e-3, "{got}, not {want}");
+        assert_eq!(r["warnings"], json!([]), "a bar has no inner corner");
+    }
+
+    /// A plate of 126 square holes has more sharp inner corners than a stress is solved for: the solve itself says which
+    /// section its largest stress leaves out.
+    #[test]
+    fn a_solve_names_the_section_it_has_no_stress_for() {
+        let hole = |i: i32, j: i32| [[0, 0], [1, 0], [1, 1], [0, 1]].map(|[y, z]| [3 * i + 1 + y, 3 * j + 1 + z]);
+        let holes: Vec<_> = (0..14).flat_map(|i| (0..9).map(move |j| hole(i, j))).collect();
+        let mut s = cantilever(json!({"type": "rectangle", "width": 42, "height": 27}), [0.0, 0.0, -8.0]);
+        s.execute(
+            "model.section.outline.edit",
+            &json!({"name": "beam", "set": "beam", "material": "Steel", "orientation": [0, 1, 0], "size": 2, "outline": [[0, 0], [42, 0], [42, 27], [0, 27]], "holes": holes}),
+        )
+        .unwrap();
+        let solved = s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let table = s.execute("results.beam.stress", &json!({})).unwrap();
+        for warnings in [&solved["warnings"], &table["warnings"]] {
+            let said = warnings.as_array().unwrap().iter().filter_map(Value::as_str);
+            assert_eq!(
+                said.filter(|w| w.contains("2 beams left out: section `beam` could not be solved: ") && w.contains("more than 500")).count(),
+                1,
+                "{warnings}"
+            );
+        }
+        assert!(solved["max_beam_von_mises"].is_null() && table["von_mises"].is_null(), "{solved}");
+    }
+
+    /// An unequal angle, which has no symmetry, in a cantilever whose clamped element is numbered towards the tip or back, where its
+    /// own z is down and the same angle is drawn upside down. Both are one beam, with one stress in one place.
+    #[test]
+    fn an_angles_stress_does_not_depend_on_which_way_its_element_runs() {
+        let angle = [[0, 0], [60, 0], [60, 8], [8, 8], [8, 100], [0, 100]];
+        let solved = |back: bool| {
+            let mut s = Session::default();
+            let (nodes, outline) = if back { ([3, 2], angle.map(|[y, z]| [y, -z])) } else { ([2, 3], angle) };
+            s.run_script(&json!([
+                {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+                {"command": "mesh.node.add", "params": {"label": 2, "xyz": [700, 0, 0]}},
+                {"command": "mesh.node.add", "params": {"label": 3, "xyz": [2000, 0, 0]}},
+                {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+                {"command": "mesh.element.add", "params": {"label": 2, "kind": "beam2", "nodes": nodes}},
+                {"command": "model.set.create", "params": {"name": "near", "elements": [1]}},
+                {"command": "model.set.create", "params": {"name": "far", "elements": [2]}},
+                {"command": "model.set.create", "params": {"name": "tip", "nodes": [1]}},
+                {"command": "model.set.create", "params": {"name": "root", "nodes": [3]}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+                {"command": "model.section.outline.create", "params": {"name": "near", "set": "near", "material": "Steel", "orientation": [0, 1, 0], "outline": angle}},
+                {"command": "model.section.outline.create", "params": {"name": "far", "set": "far", "material": "Steel", "orientation": [0, 1, 0], "outline": outline}},
+                {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+                {"command": "model.load.create", "params": {"name": "P", "type": "force", "target": {"set": "tip"}, "vector": [900, 200, -400]}},
+                {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["P"]}}
+            ]))
+            .unwrap();
+            s.execute("solve.static", &json!({})).unwrap();
+            let r = s.execute("results.beam.stress", &json!({})).unwrap();
+            let shown = s.execute("results.beam.show", &json!({"quantity": "von_mises"})).unwrap();
+            let cut = s.execute("results.beam.section", &json!({"element": 2})).unwrap();
+            // Its picture has the whole section's stress: at its places, the largest of them the table's.
+            let drawn = cut["mesh"]["von_mises"].as_array().unwrap().iter().filter_map(Value::as_f64).fold(0.0, f64::max);
+            close(&cut["largest"]["von_mises"]["value"], r["von_mises"]["value"].as_f64().unwrap());
+            close(&cut["largest"]["von_mises"]["value"], drawn);
+            (r, shown, cut)
+        };
+        let ((ahead, _, cut), (back, shown, other)) = (solved(false), solved(true));
+        for end in ["tension", "compression"] {
+            for k in ["value", "y", "z"] {
+                close(&other["largest"][end][k], cut["largest"][end][k].as_f64().unwrap());
+            }
+        }
+        for end in ["max", "min"] {
+            assert_eq!(back[end]["element"], 2);
+            close(&back[end]["value"], ahead[end]["value"].as_f64().unwrap());
+            for k in 0..3 {
+                close(&back[end]["xyz"][k], ahead[end]["xyz"][k].as_f64().unwrap());
+            }
+        }
+        // Each outline has a mesh of its own.
+        let worst = |r: &Value| r["von_mises"]["value"].as_f64().unwrap();
+        assert!((worst(&back) / worst(&ahead) - 1.0).abs() < 0.01, "{back} {ahead}");
+        // 0.4 of the 8 thick walls at the angle's one inner corner, said where the stress is.
+        let said = "Section `far`: shear is not read within 3.2 mm of its sharp inner corner";
+        for notes in [&back["warnings"], &shown["beams"]["notes"]] {
+            assert!(notes.as_array().unwrap().iter().any(|n| n == said), "{notes}");
+        }
     }
 
     /// The largest stress of a beam under a line load lies between its nodes, where the table

@@ -374,6 +374,7 @@ The stress comes from all six section forces:
 | Circle, pipe | exact for the material's Poisson's ratio (Love) | T r/J |
 | I | shear flow V Q/(I t) through flanges and web | T t/J at the walls' faces, with the joint's thickness where web and flange meet |
 | Box | shear flow V Q/(I t) round the closed wall | Bredt's T/(2 A_m t) and the walls' own twist, largest at the outer face |
+| Outline of any shape | Saint-Venant's flexure for the material's Poisson's ratio, solved on a mesh of the outline | Saint-Venant's torsion on the same mesh, about the shear centre |
 
 - **Von Mises** √(σ² + 3 τ²) at each point.
 
@@ -386,6 +387,12 @@ load raises near itself. Replies and the legend say so.
 - **An I with a thick web**, wider than half its flanges, has a normal stress and no von Mises stress or safety
   factor: it behaves as a solid bar, and the shear flow of thin walls would read too low. Not supported yet;
   counted in `warnings`.
+- **An outline** (`model.section.outline.create`) is solved the first time its stress is asked for, on triangles of the
+  size it was made with, or larger ones where that would take more than about 20 000. Its normal stress counts the product of
+  inertia, so an angle's is largest where its own bending axis puts it. At a sharp inner corner the elastic shear
+  stress has no limit, and a number read there would only tell the mesh's size: within 0.4 of the thinner wall
+  (or of the corner's shorter side, or of the way to a nearer hole) the shear at the zone's edge is taken instead. `warnings` and the legend give that distance for each section, and say
+  when the zones cover more than a tenth of its area. Draw the fillet as it is made to have its stress (`crate::section_field`).
 - **Along the member** the normal stress' peaks between the nodes of two-node beams are found exactly,
   and von Mises is looked at there, at the ends and between. Over the section it is looked for at
   points along the walls' faces and all over a solid section, which can miss a peak between them by about 0.5 %.
@@ -422,7 +429,10 @@ largest von Mises stress of all six together at most 3 % in ordinary sections an
 its flanges' width (36 such sections, 100 high, 30 to 300 wide, flanges of 3 to 35, ν = 0.3). The
 normal stress is checked against each section's hand formula and a solid model of the same bar (tests in
 `crates/fem/src/beam_stress.rs` and `crates/engine/src/cmd/beam_stress.rs`), and the cuts against the tables of the
-other two commands (`crates/engine/src/cmd/beam_section.rs`).
+other two commands (`crates/engine/src/cmd/beam_section.rs`). Outlines are checked against a separate numerical solution:
+with all six forces together on an angle, a channel and a C with unequal flanges, the largest von Mises
+stress is at most 2 % below it. Outlines of a rectangle, an I and a box are checked against their
+formulas (`crates/solver/src/section/tests.rs`).
 
 ## Worked example
 

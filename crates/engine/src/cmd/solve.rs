@@ -408,12 +408,19 @@ fn largest_stress(model: &fieldcraft_model::Model, r: &StaticResult) -> Value {
     largest(r.nodes.iter().zip(&r.von_mises).enumerate().filter(|(i, _)| !without.contains(i)).map(|(_, (l, v))| (*l, *v)))
 }
 
-/// The largest von Mises stress in the beams' sections and its element; null without beams or their outlines. A
-/// failure to find it is not the solve's: `results.beam.stress` says what is wrong.
-fn largest_in_beams(model: &fieldcraft_model::Model, r: &StaticResult) -> Value {
+/// The largest von Mises stress in the beams' sections and its element, null without beams or their outlines, and the beams
+/// whose section could not be solved. Any other failure to find it is not the solve's: `results.beam.stress` says what is
+/// wrong. `Err` only when cancelled.
+fn largest_in_beams(model: &fieldcraft_model::Model, r: &StaticResult) -> Result<(Value, Vec<String>)> {
     let beams: Vec<_> = r.beams.iter().collect();
-    let found = if beams.is_empty() { None } else { super::beam_stress::largest(model, &beams).ok().flatten() };
-    found.map_or(Value::Null, |(value, element)| json!({"element": element, "value": value}))
+    if beams.is_empty() {
+        return Ok((Value::Null, Vec::new()));
+    }
+    match super::beam_stress::largest(model, &beams) {
+        Ok((found, unsolved)) => Ok((found.map_or(Value::Null, |(value, element)| json!({"element": element, "value": value})), unsolved)),
+        Err(e) if e.is_cancelled() => Err(e),
+        Err(_) => Ok((Value::Null, Vec::new())),
+    }
 }
 
 /// The largest von Mises stress of a shell or solid that a node shared with another section hides. The
@@ -492,6 +499,8 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
 
     let hidden = hidden_where_sections_meet(s, &r);
     r.warnings.extend(hidden);
+    let (in_beams, unsolved) = largest_in_beams(&s.model, &r)?;
+    r.warnings.extend(unsolved);
     let summary = json!({
         "step": r.step,
         "dofs": r.stats.dofs,
@@ -499,7 +508,7 @@ fn run_static(s: &mut Session, p: &Value) -> Result<Value> {
         "factor_entries": r.stats.factor_entries,
         "max_displacement": largest(r.nodes.iter().zip(&r.displacement).map(|(l, u)| (*l, crate::results::magnitude(*u)))),
         "max_von_mises": largest_stress(&s.model, &r),
-        "max_beam_von_mises": largest_in_beams(&s.model, &r),
+        "max_beam_von_mises": in_beams,
         "applied_total": settled(r.applied_total, &r.reaction),
         "reaction_total": settled(r.reaction_total, &r.reaction),
         "reference_points": r.reference_points.iter().map(|p| json!({

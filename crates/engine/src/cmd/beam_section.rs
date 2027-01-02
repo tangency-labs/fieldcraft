@@ -1,5 +1,5 @@
 //! `results.beam.section`: one cut through a beam member of a static step, with the section forces on it and the stress
-//! over the whole of the section ([`fieldcraft_fem::beam_stress`]): inside a box, through a web, in the middle of a bar.
+//! over the whole of the section ([`fieldcraft_fem::profile_stress`]): inside a box, through a web, in the middle of a bar.
 //!
 //! The numbers are those of `results.beam.diagram` and `results.beam.stress`: the same members and signs, and the worst
 //! cut is the one where the table has the member's largest von Mises stress.
@@ -123,14 +123,14 @@ fn section(s: &mut Session, p: &Value) -> Result<Value> {
         "length": total, "joints": pieces.iter().skip(1).map(|q| q.start).collect::<Vec<_>>(),
         "elements": pieces.iter().map(|q| q.part.beam.label).collect::<Vec<_>>(),
         "nodes": piece.part.ends, "fraction": t, "xyz": xyz, "axes": cuts.axes(t),
-        "forces": named, "quantity": quantity, "left_out": BEYOND, "warnings": notes(&[beam], &sections, true, true),
+        "forces": named, "quantity": quantity, "left_out": BEYOND, "warnings": notes(&[beam], &sections, true, true, s.units()),
         "mesh": null, "largest": null, "safety_factor": null, "yield_strength": own.and_then(|o| o.strength(beam)),
         "worst": worst.and_then(|(value, i, t)| {
             let q = pieces.get(i)?;
             Some(json!({"s": q.start + t * q.long, "side": side(i, t), "element": q.part.beam.label, "value": value}))
         }),
     });
-    if let Some((own, fibres)) = own.and_then(|o| Some((o, o.fibres.as_ref()?))) {
+    if let Some((own, fibres)) = own.and_then(|o| Some((o, o.fibres.as_ref()?.read(piece.part.reversed)))) {
         let mesh = fibres.mesh();
         let equivalent = own.equivalent(beam);
         let shear = fibres.has_shear().then(|| mesh.inside.iter().map(|[y, z]| fibres.shear(forces, *y, *z)).collect::<Vec<_>>());
