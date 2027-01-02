@@ -188,7 +188,7 @@ definition_commands!(
     Material,
     "material",
     "Material",
-    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
+    r#"{"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3} | {"type": "engineering_constants", "young": [E1, E2, E3], "poisson": [ν12, ν13, ν23], "shear": [G12, G13, G23]}, "density": 7.85e-9, "fluid": {"type": "newtonian", "viscosity": 1.0e-9} (dynamic viscosity) | {"type": "power_law", "consistency": K, "index": n, "reference_shear_rate"?: 1 (default 1/s)} (η = K (γ̇/γ̇_ref)^(n−1): K is the viscosity at the reference rate) | {"type": "carreau_yasuda", "zero_shear_viscosity": η₀, "infinite_shear_viscosity"?: η∞ (default 0, at most η₀), "time_constant": λ, "a"?: 2, "index": n} (η = η∞ + (η₀ − η∞) (1 + (λγ̇)^a)^((n−1)/a)) | {"type": "cross", "zero_shear_viscosity": η₀, "time_constant": λ, "index": n (0 < n < 1)} (η = η₀ / (1 + (λγ̇)^(1−n))) | {"type": "cross_wlf", "d1", "d2" (temperature), "a1", "a2" (temperature difference), "critical_stress": τ*, "index": n (0 < n < 1)} (η = η₀ / (1 + (η₀ γ̇/τ*)^(1−n)), η₀ = D1 exp(−A1 (T − D2) / (A2 + T − D2)); needs heat in the fluid domain) (γ̇ the local shear rate; n from 0 to 5; a fluid needs a density), "plastic": {…} (see model.material.plasticity), "damage": {…}, "erosion": {…} (see model.material.damage), "hyperelastic": {"type": "neo_hookean"} | {"type": "mooney_rivlin", "c01": 0.1} (C10 = μ/2 − C01) | {"type": "yeoh", "c20": -0.01, "c30": 0.001} (C10 = μ/2) (large strain in nonlinear steps, from the isotropic constants: μ = E/(2(1 + ν)), κ = E/(3(1 − 2ν)); without it an elastic material is St Venant–Kirchhoff there), "thermal": {"conductivity": 0.05 | [kx, ky, kz], "specific_heat": 4.6e8, "expansion": 1.2e-5 | [αx, αy, αz], "reference_temperature": 20 (zero thermal strain; default 0 °C)} (heat transfer and thermal strain; each key optional), "electromagnetic": {"permittivity": 1, "permeability": 1} (relative εᵣ and μᵣ, for cavity steps; each defaults to 1), "eos": {…} (see model.material.eos), "pvt": {…} (see model.material.pvt), "phase_change": {…} (see model.material.phase_change), "fatigue": {…} (stress-life data, see model.material.fatigue), "temperature_dependent": {"conductivity": [[20, 0.05], [200, 0.045]], "specific_heat": [[T, c], …], "density": [[T, ρ], …], "viscosity": [[T, μ], …]} (each optional, 2 to 256 rows of rising temperature, linear between them; each needs its constant, which the solvers that do not follow the table use)} — numbers in the display units (model.units), or with their unit ("210 GPa")"#,
     super::forms::MATERIAL,
     super::forms::MATERIAL_DELETE,
     add_material,
@@ -261,6 +261,21 @@ pub const MATERIAL_PLASTICITY: CommandSpec = CommandSpec {
     run: |s: &mut Session, p: &Value| {
         change_material(s, p, |m, p| {
             m.plastic = req(p, "plastic")?;
+            Ok(())
+        })
+    },
+};
+
+pub const MATERIAL_EOS: CommandSpec = CommandSpec {
+    id: "model.material.eos",
+    label: "Equation of State",
+    params: r#"{"name": "Copper", "eos": {"type": "mie_gruneisen", "sound_speed": 3940000, "slope": 1.489, "gruneisen": 1.99, "tension_limit"?: 1200} (p = p_H (1 − Γ₀η/2) + Γ₀E on the Hugoniot U_s = c₀ + s u_p, p_H = ρ₀c₀²η/(1 − sη)², η = 1 − ρ₀/ρ) | {"type": "polynomial", "c0"?: 0, "c1": 2200, "c2"?: 0, "c3"?: 0, "c4"?: 0, "c5"?: 0, "c6"?: 0, "initial_energy"?: 0, "tension_limit"?: 0} (p = C₀ + C₁μ + C₂μ² + C₃μ³ + (C₄ + C₅μ + C₆μ²)E, μ = ρ/ρ₀ − 1) | {"type": "ideal_gas", "gamma": 1.4, "initial_pressure": 0.1} (p = (γ − 1)E ρ/ρ₀) | {"type": "jwl", "a": 371200, "b": 3231, "r1": 4.15, "r2": 0.95, "omega": 0.3, "initial_energy": 7000} (detonation products, fully burnt from the start) | {"type": "table", "points": [{"volume": 0.8, "pressure": 40000, "energy_factor"?: 0}, …], "initial_energy"?: 0, "tension_limit"?: 1200} (p = f(V) + g(V)E with V = ρ₀/ρ `volume`, f `pressure` and g `energy_factor`, linear between the points: 2 to 1000 of them, the volumes rising from below 1 to above it, the pressures not rising; no pressure outside them) | null} — the pressure of the material in explicit dynamics from its volume and its internal energy E per reference volume (null removes it), in place of the elastic bulk modulus; the elastic constants keep the shear response, and a material without them is a fluid. Needs a density (ρ₀). `tension_limit` is the largest tensile pressure it carries (none when left out). Solid, plane strain and axisymmetric elements with nonlinear geometry; other procedures use the elastic constants alone"#,
+    form: Some(super::forms::MATERIAL_EOS),
+    kind: CommandKind::Model,
+    requires: &[Requirement::Material],
+    run: |s: &mut Session, p: &Value| {
+        change_material(s, p, |m, p| {
+            m.eos = req(p, "eos")?;
             Ok(())
         })
     },
@@ -1685,6 +1700,56 @@ pub(crate) mod tests {
         s.execute("mesh.tag.clear", &json!({})).unwrap();
         let e = s.execute("model.set.resolve", &json!({"name": "root"})).unwrap_err().to_string();
         assert!(e.contains("face left of body Bar is not on the mesh (the mesh carries no geometry tags)"), "{e}");
+    }
+
+    #[test]
+    fn an_equation_of_state_edits_a_material() {
+        let mut s = Session::default();
+        s.execute("model.material.create", &json!({"name": "Water", "density": "1000 kg/m^3"})).unwrap();
+        let eos = json!({"type": "mie_gruneisen", "sound_speed": "1480 m/s", "slope": 1.92, "gruneisen": 0.1, "tension_limit": 0});
+        s.execute("model.material.eos", &json!({"name": "Water", "eos": eos})).unwrap();
+        let Some(fieldcraft_model::Eos::MieGruneisen { sound_speed, tension_limit, .. }) = s.model.material("Water").unwrap().eos else {
+            panic!("no Mie–Grüneisen equation of state")
+        };
+        assert!((sound_speed - 1480.0).abs() < 1e-9, "stored in SI: {sound_speed}");
+        assert_eq!(tension_limit, Some(0.0));
+        // Refused, the model unchanged.
+        let before = s.model.material("Water").unwrap().clone();
+        for bad in [
+            json!({"name": "Water"}),
+            json!({"name": "Nope", "eos": null}),
+            json!({"name": "Water", "eos": {"type": "ideal_gas", "gamma": 1, "initial_pressure": 0.1}}),
+            json!({"name": "Water", "eos": {"type": "polynomial", "c1": -5}}),
+            json!({"name": "Water", "eos": {"type": "jwl", "a": 1}}),
+            json!({"name": "Water", "eos": {"type": "table", "points": [{"volume": 1, "pressure": 0}]}}),
+        ] {
+            assert!(s.execute("model.material.eos", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(s.model.material("Water").unwrap(), &before);
+        let points = json!([{"volume": 0.8, "pressure": "1 GPa", "energy_factor": 0.1}, {"volume": 1.2, "pressure": -100}]);
+        s.execute("model.material.eos", &json!({"name": "Water", "eos": {"type": "table", "points": points}})).unwrap();
+        let Some(fieldcraft_model::Eos::Table { points, .. }) = &s.model.material("Water").unwrap().eos else { panic!("no table") };
+        assert!(points.len() == 2 && (points[0].pressure / 1e9 - 1.0).abs() < 1e-12 && points[1].energy_factor == 0.0, "{points:?}");
+        s.execute("model.material.eos", &json!({"name": "Water", "eos": null})).unwrap();
+        assert!(s.model.material("Water").unwrap().eos.is_none());
+    }
+
+    /// A material's optional laws are set by an object or removed by `null`, and the schema says both;
+    /// leaving the law out is neither.
+    #[test]
+    fn a_law_that_null_removes_says_so_in_its_schema() {
+        for (command, key, first) in [
+            ("model.material.eos", "eos", "mie_gruneisen"),
+            ("model.material.plasticity", "plastic", "bilinear"),
+            ("model.material.pvt", "pvt", "tait"),
+        ] {
+            let schema = crate::schema::json_schema(crate::find_command(command).unwrap().form.unwrap());
+            assert_eq!(schema["required"], json!(["name", key]), "{command}");
+            let law = &schema["properties"][key];
+            assert_eq!(law["oneOf"][1], json!({"type": "null"}), "{law}");
+            assert_eq!(law["oneOf"][0]["oneOf"][0]["properties"]["type"]["const"], first, "{law}");
+            assert!(law["oneOf"][0]["title"].is_string(), "{law}");
+        }
     }
 
     #[test]

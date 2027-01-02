@@ -17,6 +17,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::curves::TemperatureDependent;
+use crate::eos::Eos;
 use crate::pvt::Pvt;
 use crate::{Error, Model, Result, context, finite, insert_new, nonnegative, not_in_use, positive, remove_existing, replace_existing};
 
@@ -806,6 +807,10 @@ pub struct Material {
     /// Large-strain behaviour in nonlinear steps, built on the isotropic elastic constants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hyperelastic: Option<Hyperelastic>,
+    /// The pressure from the volume and the internal energy in explicit dynamics ([`Eos`]); the
+    /// elastic constants keep the shear response, and without them the material is a fluid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eos: Option<Eos>,
     /// Mass per volume, needed by frequency steps, gravity and transient heat transfer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub density: Option<f64>,
@@ -882,6 +887,19 @@ impl Material {
         }
         if let Some(d) = self.density {
             positive("density", d)?;
+        }
+        if let Some(eos) = &self.eos {
+            let name = eos.name();
+            let Some(density) = self.density else {
+                return Err(Error::Invalid(format!("the {name} equation of state needs a density (the reference density ρ₀)")));
+            };
+            if matches!(self.elastic, Some(Elastic::EngineeringConstants { .. })) {
+                return Err(Error::Invalid(format!("the {name} equation of state needs isotropic elastic constants, or none for a fluid")));
+            }
+            if let Some(h) = &self.hyperelastic {
+                return Err(Error::Invalid(format!("a {} hyperelastic material has its own pressure: it takes no equation of state", h.name())));
+            }
+            eos.validate(density)?;
         }
         if let Some(p) = &self.plastic {
             if !matches!(self.elastic, Some(Elastic::Isotropic { .. })) {

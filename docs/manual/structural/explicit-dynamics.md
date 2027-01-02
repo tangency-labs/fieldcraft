@@ -70,7 +70,9 @@ Material options (`model.material.create`): a `density` is required; `plastic` (
 isotropic or kinematic, `table`, `johnson_cook` with `a`, `b`, `n`, `c`, `m`,
 `reference_strain_rate`, `room_temperature`, `melt_temperature`, `specific_heat`,
 `taylor_quinney` (default 0.9)); `damage: {"type": "johnson_cook", "d1", "d2", "d3", "d4", "d5"}`;
-`erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md).
+`erosion: {"plastic_strain"}`; `hyperelastic` as in [nonlinear static](nonlinear-static.md); `eos`,
+an [equation of state](materials.md#equation-of-state-eos-set-by-modelmaterialeos-null-removes-it)
+for the pressure (without `elastic` the material is a fluid).
 
 ## Theory
 
@@ -196,6 +198,31 @@ q = ρ L (C_q L ε̇ᵥ² − C_l c ε̇ᵥ)
 ```
 
 spreads shocks over a few elements and damps ringing behind wave fronts.
+
+### Equation of state
+
+A material with an equation of state (`eos`) takes its pressure from its volume ratio V = ρ₀/ρ and
+its internal energy E per reference volume, p = f(V) + g(V) E, and its deviatoric stress from the
+hypoelastic(–plastic) law. V is the element's own volume over its volume at rest (the mean of its
+nodes' for a tet4). Over an increment
+
+```text
+E₁ = E₀ + w_dev − ½ (p₀ + p₁) ΔV
+p₁ = (f + g (E₀ + w_dev − ½ p₀ ΔV)) / (1 + ½ g ΔV)
+```
+
+with w_dev the work of the deviatoric stress, solved in closed form because p is linear in E
+(Wilkins 1999). The work of the bulk viscosity is then added to E: this is the heating of a shock,
+without which the state behind it would miss the Rankine–Hugoniot conditions. Its share of the
+pressure acts from the next increment on. A `tension_limit` stops the pressure from falling
+further. The element starts under the pressure of its reference density and starting energy, so a
+gas pushes on what holds it from t = 0.
+
+The isentropic bulk modulus ρc² = V (p g − f′ − g′E) sets the wave speed and the stable increment
+where it is above the one at the start; where it falls below, the starting one is kept, which only
+shortens the increment. An element brought to where the equation has no pressure (η = 1/s of a
+Mie–Grüneisen material, or a volume outside a table) stops the run naming it. A fluid has no shear stiffness, so its mesh
+tangles under strong shearing flow: this is a Lagrangian method.
 
 ### Stable time increment
 
@@ -471,6 +498,12 @@ Tests in `crates/explicit/tests/`:
 | `large_deformation.rs::johnson_cook_impact_erodes_elements` | erosion reported, heating, balance, bit-identical runs | balance 2 % |
 | `large_deformation.rs::damage_fails_an_element_at_its_fracture_strain` | failure at ε_p = D1, no stress after | 10⁻¹² |
 | `hyperelastic.rs::hyperelastic_uniaxial_strain_matches_the_material_point` | three laws, hex8 and tet4, λ = 1.5 | 1 % |
+| `equation_of_state.rs::a_shock_in_copper_is_on_its_hugoniot` | piston at 500 m/s: p = ρ₀U_s u_p, V = 1 − u_p/U_s (hex8, tet4, plane strain quad4) | 2 % |
+| `equation_of_state.rs::a_tabulated_copper_shocks_like_its_equation` | the same shock from the equation's points 0.01 V₀ apart, hex8 | 2 % |
+| `equation_of_state.rs::a_shock_in_a_gas_meets_the_jump_conditions` | ideal gas piston at 1000 m/s from 1 bar | 3 % |
+| `equation_of_state.rs::sods_shock_tube_has_the_exact_star_state` | Sod 1978: p*, the densities either side of the contact and its travel, 200 hex8 | 2 % |
+| `equation_of_state.rs::a_slow_compression_of_a_gas_is_isentropic` | p Vᵞ constant to half the volume | 1 % |
+| `equation_of_state.rs::small_strain_takes_the_shear_modulus_and_the_bulk_modulus_of_the_equation` | σ_xx = (ρ₀c₀² + 4G/3) ε | 2 % |
 | `thermal.rs` | free bar expands without stress; clamped bar carries −EαΔT up to yield | 2 % |
 | `inclined_symmetry.rs` | turned symmetry planes move as the axis-aligned ones and the whole | 10⁻¹² |
 | `plane_continuum.rs` | `quad4` & `tri3` (`plane_stress`, `plane_strain`): rigid motion, patch test, 90° objectivity, Dienes simple shear, J2 plasticity, Neo-Hookean, 1D plane wave & convergence, thickness, loads/BCs, mixed elements, energy/momentum balance, determinism & refusals | 2–4 % (wave); exact determinism |

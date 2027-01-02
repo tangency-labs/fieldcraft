@@ -683,13 +683,12 @@ pub static CATALOGUE: &[Capability] = &[
         "model.material.create",
         r#"{"thermal": {}}"#,
     ),
-    soon(
+    ready(
         "model.material.eos",
         "Equation of State",
         Materials,
         "Materials",
-        "M11",
-        "Polynomial, ideal gas, Mie–Grüneisen, JWL and tabulated equations of state",
+        "Mie–Grüneisen, polynomial, ideal gas, JWL and tabulated equations of state: shocks, gases and detonation products in explicit dynamics",
     ).short("EOS"),
     variant(
         "model.material.electromagnetic",

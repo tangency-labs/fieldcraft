@@ -119,6 +119,26 @@ Damage and erosion need plasticity.
 μ = E/(2(1 + ν)) and κ = E/(3(1 − 2ν)) come from the isotropic elastic constants, which a
 hyperelastic material needs.
 
+### Equation of state (`eos`, set by `model.material.eos`; `null` removes it)
+
+The pressure in explicit dynamics from the volume ratio V = ρ₀/ρ and the internal energy E per
+reference volume, in place of the elastic bulk modulus
+([Theory](explicit-dynamics.md#equation-of-state)). It needs a `density` (ρ₀).
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `type` | `mie_gruneisen` | — | p = p_H (1 − Γ₀η/2) + Γ₀E with η = 1 − V and the Hugoniot p_H = ρ₀c₀²η/(1 − sη)²; in tension p = ρ₀c₀²η + Γ₀E. `sound_speed` c₀ > 0, `slope` s ≥ 0, `gruneisen` Γ₀ ≥ 0 |
+| `type` | `polynomial` | — | p = C₀ + C₁μ + C₂μ² + C₃μ³ + (C₄ + C₅μ + C₆μ²)E with μ = 1/V − 1. `c1` is required, the others default to 0; `initial_energy` ≥ 0, default 0 |
+| `type` | `ideal_gas` | — | p = (γ − 1)E/V. `gamma` > 1, `initial_pressure` > 0 at the reference density |
+| `type` | `jwl` | — | p = A(1 − ω/(R₁V))e^(−R₁V) + B(1 − ω/(R₂V))e^(−R₂V) + ωE/V. `a`, `b`, `r1`, `r2`, `omega`, `initial_energy` |
+| `type` | `table` | — | p = f(V) + g(V)E, linear between `points` of `volume` V, `pressure` f and `energy_factor` g (≥ 0, default 0; Γρ/ρ₀): 2 to 1000 points, V rising from below 1 to above it, f not rising. `initial_energy` ≥ 0, default 0. A volume outside the points stops the run |
+| `tension_limit` | ≥ 0 | none | `mie_gruneisen`, `polynomial`, `table`: the largest tensile pressure carried |
+
+The shear modulus is the elastic constants' and plasticity, damage and erosion act as without the
+equation; a material without elastic constants is a fluid with no shear stiffness. An energy per
+volume is a pressure, and is typed as one. An equation whose bulk modulus is not positive at the
+reference density is refused, as are orthotropic constants and a hyperelastic option beside it.
+
 ### PVT behaviour (`pvt`, set by `model.material.pvt`; `null` removes it)
 
 The specific volume v of a polymer, and so its density ρ = 1/v, as a function of temperature
@@ -276,6 +296,7 @@ temperature at or below 0 K.
 | Johnson–Cook adiabatic heating | — | — | warning, not applied | yes |
 | Damage, erosion | warning, not applied | — | warning, not applied | yes |
 | Hyperelastic | the small-strain linear material | — | yes | yes, with nonlinear geometry and no thermal strain |
+| Equation of state | elastic constants only | — | elastic constants only | yes: solids, plane strain, axisymmetric, with nonlinear geometry; no thermal expansion |
 
 The linear solvers' warning reads: "material `name`: the linear solver uses its elastic
 constants only (its plasticity acts in nonlinear static steps and explicit dynamics, its damage
@@ -420,6 +441,8 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 - The Johnson–Cook rate term is refused in nonlinear
   static steps; damage, erosion and adiabatic heating act in explicit dynamics only.
 - No hyperelastic plasticity; no hyperelastic thermal strain in explicit dynamics.
+- Equations of state: a table is linear in the energy, p = f(V) + g(V)E, not a full p(V, E) grid,
+  and JWL products are fully burnt from the start (no programmed burn). They act in explicit dynamics only, which no deck writer writes yet.
 - Thermal properties are constant in temperature.
 - Shells and beams take isotropic, linear elastic, homogeneous sections only.
 - Orthotropic thermal expansion is refused in explicit dynamics.

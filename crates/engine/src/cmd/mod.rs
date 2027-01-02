@@ -225,6 +225,7 @@ pub static ALL: &[CommandSpec] = &[
     define::MATERIAL_PVT,
     define::MATERIAL_SPECIFIC_VOLUME,
     define::MATERIAL_PHASE_CHANGE,
+    define::MATERIAL_EOS,
     define::MATERIAL_FATIGUE,
     define::SECTION_CREATE,
     define::SECTION_EDIT,
