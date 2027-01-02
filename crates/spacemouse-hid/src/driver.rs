@@ -31,9 +31,8 @@ pub(crate) struct Hub(Mutex<Waiting>);
 
 struct Waiting {
     connected: bool,
-    /// The driver said its device went away, and has not named one since.
-    #[cfg(any(target_os = "macos", test))]
-    removed: bool,
+    /// Counts the removals: a port opened before one is lost, also when a device is back already.
+    removals: u32,
     reports: VecDeque<Vec<u8>>,
     /// The reader thread, waiting for a report or for the driver to take over.
     waker: Option<Waker>,
@@ -44,13 +43,7 @@ pub(crate) static HUB: Hub = Hub::new();
 
 impl Hub {
     const fn new() -> Hub {
-        Hub(Mutex::new(Waiting {
-            connected: false,
-            #[cfg(any(target_os = "macos", test))]
-            removed: false,
-            reports: VecDeque::new(),
-            waker: None,
-        }))
+        Hub(Mutex::new(Waiting { connected: false, removals: 0, reports: VecDeque::new(), waker: None }))
     }
 
     fn lock(&self) -> MutexGuard<'_, Waiting> {
@@ -62,7 +55,7 @@ impl Hub {
     pub(crate) fn open(&'static self) -> Option<DriverPort> {
         let mut waiting = self.lock();
         waiting.reports.clear();
-        waiting.connected.then_some(DriverPort { hub: self })
+        waiting.connected.then_some(DriverPort { hub: self, removals: waiting.removals })
     }
 
     /// Completes when the driver has a device.
@@ -78,10 +71,10 @@ impl Hub {
         .await;
     }
 
-    /// The next report, or `None` once the driver has no device.
-    fn poll_next(&self, cx: &Context<'_>) -> Poll<Option<Vec<u8>>> {
+    /// The next report for a port opened after `removals` removals, or `None` once its device is gone.
+    fn poll_next(&self, removals: u32, cx: &Context<'_>) -> Poll<Option<Vec<u8>>> {
         let mut waiting = self.lock();
-        if !waiting.connected {
+        if !waiting.connected || waiting.removals != removals {
             return Poll::Ready(None);
         }
         if let Some(report) = waiting.reports.pop_front() {
@@ -107,25 +100,22 @@ impl Hub {
     }
 
     fn added(&self) {
-        self.update(|w| {
-            w.connected = true;
-            w.removed = false;
-        });
+        self.update(|w| w.connected = true);
     }
 
     fn removed(&self) {
         self.update(|w| {
             w.connected = false;
-            w.removed = true;
+            w.removals = w.removals.wrapping_add(1);
             w.reports.clear();
         });
     }
 
-    /// The driver sends only what a device did, so a report also says that there is one, unless it
-    /// comes after that device was removed.
+    /// A cap that moves or a button that is down says that there is a device, also after another
+    /// one was removed. A report at rest does not: it can be the last of a device that is gone.
     fn report(&self, report: Vec<u8>) {
         self.update(|w| {
-            if w.removed {
+            if !w.connected && report.iter().skip(1).all(|byte| *byte == 0) {
                 return;
             }
             w.connected = true;
@@ -157,6 +147,7 @@ impl Hub {
 /// The driver's device, read as any other.
 pub(crate) struct DriverPort {
     hub: &'static Hub,
+    removals: u32,
 }
 
 impl Port for DriverPort {
@@ -167,7 +158,7 @@ impl Port for DriverPort {
                 Read::Stopped
             },
             async {
-                let Some(report) = poll_fn(|cx| self.hub.poll_next(cx)).await else { return Read::Lost };
+                let Some(report) = poll_fn(|cx| self.hub.poll_next(self.removals, cx)).await else { return Read::Lost };
                 let n = report.len().min(buf.len());
                 if let (Some(to), Some(from)) = (buf.get_mut(..n), report.get(..n)) {
                     to.copy_from_slice(from);
@@ -273,6 +264,30 @@ mod tests {
         assert!(hub.open().is_none(), "a last message does not bring a removed device back");
         hub.added();
         assert!(hub.open().is_some(), "plugged in again");
+    }
+
+    #[test]
+    fn a_second_device_goes_on_after_the_first_is_removed() {
+        let (hub, shared) = (hub(), Shared::default());
+        hub.added();
+        hub.added();
+        hub.removed();
+        hub.axes([0, 7, 0], [0; 3]);
+        let mut port = hub.open().expect("the other device moves");
+        hub.axes([0, 8, 0], [0; 3]);
+        assert_eq!(crate::parse_report(&read(&mut port, &shared).unwrap()), Ok(crate::Report::Motion([0, 8, 0, 0, 0, 0])));
+    }
+
+    #[test]
+    fn a_removal_the_reader_missed_still_ends_its_session() {
+        let (hub, shared) = (hub(), Shared::default());
+        hub.added();
+        let mut port = hub.open().unwrap();
+        hub.removed();
+        hub.added();
+        hub.buttons(1);
+        assert!(matches!(port.read(&mut [0; 32], &shared), Read::Lost), "so a held button is released");
+        assert!(hub.open().is_some());
     }
 
     #[test]
