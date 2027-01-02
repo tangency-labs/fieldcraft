@@ -1131,6 +1131,10 @@ pub struct Transient {
     /// The uniform temperature at the start (kelvin; 0 °C when left out).
     #[serde(default = "default_initial_temperature")]
     pub initial_temperature: f64,
+    /// The command that defined the step left the initial temperature out, so the 0 °C it has is nobody's word: the
+    /// check says so, and not of a 0 °C that was given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initial_left_out: bool,
 }
 
 fn default_theta() -> f64 {
@@ -1144,7 +1148,7 @@ fn default_initial_temperature() -> f64 {
 impl Transient {
     /// Backward Euler from 0.
     pub fn new(end_time: f64, increment: f64) -> Transient {
-        Transient { end_time, increment, theta: default_theta(), initial_temperature: default_initial_temperature() }
+        Transient { end_time, increment, theta: default_theta(), initial_temperature: default_initial_temperature(), initial_left_out: false }
     }
 
     /// The number of increments (the last one may be shorter).

@@ -414,6 +414,24 @@ impl Model {
             .collect()
     }
 
+    /// The transient heat steps that start at 0 °C because no initial temperature was given.
+    fn starts_left_out(&self, shown: &crate::units::DisplaySystem) -> Option<String> {
+        let steps: Vec<&str> = self
+            .steps
+            .iter()
+            .filter(|s| matches!(&s.procedure, Procedure::HeatTransfer { transient: Some(t) } if t.initial_left_out))
+            .map(|s| s.name.as_str())
+            .collect();
+        let zero = crate::units::CELSIUS_ZERO;
+        let zero = crate::units::Quantity::Temperature.format(zero, shown).unwrap_or_else(|_| format!("{} K", crate::units::format_number(zero)));
+        (!steps.is_empty()).then(|| {
+            format!(
+                "{}: no initial temperature was given, so the whole part starts at {zero}. Give the temperature it starts from, or {zero} if that is meant",
+                crate::listed(steps.into_iter())
+            )
+        })
+    }
+
     /// The static steps (static, nonlinear static, buckling) that activate none of the model's
     /// boundary conditions and loads although it has some: such a step holds and loads nothing,
     /// so it cannot be solved. A frequency step may be free-free; a dynamic one may fly free.
@@ -783,6 +801,7 @@ impl Model {
             }
         }
         d.warning_if("materials", self.reference_temperatures(&resolved, &shown));
+        d.warning_if("steps", self.starts_left_out(&shown));
         for (what, said) in self.scaled_temperatures(&shown) {
             d.warning(what, said);
         }

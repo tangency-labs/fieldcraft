@@ -143,7 +143,7 @@ fn constant_tables_reproduce_the_constant_material_exactly() {
         }),
         ..base.clone()
     };
-    let transient = Transient { end_time: 50.0, increment: 5.0, theta: 1.0, initial_temperature: 300.0 };
+    let transient = Transient { end_time: 50.0, increment: 5.0, theta: 1.0, initial_temperature: 300.0, initial_left_out: false };
     for procedure in [Procedure::HeatTransfer { transient: None }, Procedure::HeatTransfer { transient: Some(transient) }] {
         let solve = |m: &Material| {
             solve_heat(&slab(ElementKind::Hex8, 0.1, m.clone(), 300.0, 400.0, procedure.clone()).model, None, &Limits::default()).unwrap()
@@ -167,7 +167,7 @@ fn a_heat_capacity_rising_with_the_temperature_slows_the_heating() {
         temperature_dependent: c.map(|c| TemperatureDependent { specific_heat: Some(c), ..TemperatureDependent::default() }),
         ..Material::default()
     };
-    let transient = Transient { end_time: 200.0, increment: 2.0, theta: 1.0, initial_temperature: 300.0 };
+    let transient = Transient { end_time: 200.0, increment: 2.0, theta: 1.0, initial_temperature: 300.0, initial_left_out: false };
     let middle = |m: Material| {
         let g = slab(ElementKind::Hex8, 0.1, m, 300.0, 600.0, Procedure::HeatTransfer { transient: Some(transient) });
         let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
@@ -185,7 +185,7 @@ fn earlier_transient_frames_report_the_flux_of_their_own_conductivity() {
     // last, so recovered by `flux_at`) the node at x = L belongs to one element, whose profile
     // is linear in x, so its flux is −k(T̄) (T_L − T_{L−h}) / h exactly, k at the element's mean.
     let (cold, hot, length) = (CELSIUS_ZERO + 20.0, CELSIUS_ZERO + 700.0, 0.2);
-    let transient = Transient { end_time: 200.0, increment: 100.0, theta: 1.0, initial_temperature: cold };
+    let transient = Transient { end_time: 200.0, increment: 100.0, theta: 1.0, initial_temperature: cold, initial_left_out: false };
     let g = slab(ElementKind::Hex8, length, steel(), cold, hot, Procedure::HeatTransfer { transient: Some(transient) });
     let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
     assert_eq!(r.frames.len(), 3);
@@ -232,7 +232,7 @@ fn density_and_heat_capacity_tables_keep_an_orthotropic_conductivity() {
     };
     let flat = |v: f64| Some(TemperatureTable(vec![[200.0, v], [900.0, v]]));
     let tables = TemperatureDependent { specific_heat: flat(460.0), density: flat(7850.0), ..TemperatureDependent::default() };
-    let transient = Transient { end_time: 50.0, increment: 5.0, theta: 1.0, initial_temperature: 300.0 };
+    let transient = Transient { end_time: 50.0, increment: 5.0, theta: 1.0, initial_temperature: 300.0, initial_left_out: false };
     for procedure in [Procedure::HeatTransfer { transient: None }, Procedure::HeatTransfer { transient: Some(transient) }] {
         let solve = |m: Material| {
             let mut g = grid([1, 4, 1], ElementKind::Hex8, |p| [0.01 * p[0], 0.1 * p[1], 0.01 * p[2]]);
@@ -259,7 +259,7 @@ fn a_transient_that_starts_below_a_table_is_reported_even_if_it_ends_inside() {
         temperature_dependent: Some(TemperatureDependent { specific_heat: Some(c), ..TemperatureDependent::default() }),
         ..Material::default()
     };
-    let transient = Transient { end_time: 2000.0, increment: 20.0, theta: 1.0, initial_temperature: 250.0 };
+    let transient = Transient { end_time: 2000.0, increment: 20.0, theta: 1.0, initial_temperature: 250.0, initial_left_out: false };
     let g = slab(ElementKind::Hex8, 0.05, m, 300.0, 320.0, Procedure::HeatTransfer { transient: Some(transient) });
     let r = solve_heat(&g.model, None, &Limits::default()).unwrap();
     assert!(r.temperature().iter().all(|t| *t > 280.0), "the step ends inside the table");

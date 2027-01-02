@@ -1167,7 +1167,7 @@ fn a_temperature_that_follows_an_amplitude_is_said_to_scale_in_kelvin() {
         m.add_amplitude("curve", amplitude).unwrap();
         m.add_boundary_condition("hot", BoundaryCondition::Temperature { target: Target::Set("all".into()), value: 373.15 }).unwrap();
         m.set_boundary_condition_amplitude("hot", Some("curve")).unwrap();
-        let transient = Transient { end_time: end, increment: 0.5, theta: 1.0, initial_temperature: 273.15 };
+        let transient = Transient { end_time: end, increment: 0.5, theta: 1.0, initial_temperature: 273.15, initial_left_out: false };
         let mut s = Step::new("Heat", Procedure::HeatTransfer { transient: Some(transient) });
         s.boundary_conditions.insert("hot".into());
         m.add_step(s, None).unwrap();

@@ -671,7 +671,7 @@ impl Quantities for Step {
                 }
             }
             Procedure::HeatTransfer { transient } => {
-                if let Some(Transient { end_time, increment, theta: _, initial_temperature }) = transient {
+                if let Some(Transient { end_time, increment, theta: _, initial_temperature, initial_left_out: _ }) = transient {
                     f(Q::Time, end_time);
                     f(Q::Time, increment);
                     f(Q::Temperature, initial_temperature);

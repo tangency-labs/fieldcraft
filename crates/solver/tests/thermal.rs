@@ -170,7 +170,7 @@ fn transient_conduction_into_a_semi_infinite_solid() {
     let end = (length / 8.0).powi(2) / kappa;
     for (theta, increments) in [(0.5, 200usize), (1.0, 800)] {
         let mut g = grid([100, 1, 1], ElementKind::Hex8, |p| [length * p[0], 0.1 * p[1], 0.1 * p[2]]);
-        let tr = Transient { end_time: end, increment: end / increments as f64, theta, initial_temperature: 0.0 };
+        let tr = Transient { end_time: end, increment: end / increments as f64, theta, initial_temperature: 0.0, initial_left_out: false };
         g.define(iso(2e5, 0.3), Some(rho), full(), Procedure::HeatTransfer { transient: Some(tr) });
         thermal(&mut g, iso(2e5, 0.3), Some(rho), Thermal { specific_heat: Some(c), ..conductor(K) });
         hold(&mut g, "end", 1.0, |p| near(p[0], 0.0));
@@ -475,7 +475,7 @@ fn heat_factor_cap_reports_value_bytes_before_allocation() {
 fn heat_source_follows_a_ramp_amplitude() {
     let (rho, c, q, end, t0) = (7.8, 0.46, 3.0, 2.0, 10.0);
     let mut g = grid([2, 2, 2], ElementKind::Hex8, |p| p);
-    let tr = Transient { end_time: end, increment: 0.2, theta: 0.5, initial_temperature: t0 };
+    let tr = Transient { end_time: end, increment: 0.2, theta: 0.5, initial_temperature: t0, initial_left_out: false };
     g.define(iso(2e5, 0.3), Some(rho), full(), Procedure::HeatTransfer { transient: Some(tr) });
     thermal(&mut g, iso(2e5, 0.3), Some(rho), Thermal { specific_heat: Some(c), ..conductor(K) });
     g.load("q", Load::HeatSource { set: "all".into(), power: q });
@@ -502,7 +502,7 @@ fn heat_source_follows_a_ramp_amplitude() {
 fn prescribed_temperature_follows_its_amplitude() {
     let (rho, c) = (7.8, 0.46);
     let mut g = grid([4, 1, 1], ElementKind::Hex8, |p| [4.0 * p[0], p[1], p[2]]);
-    let tr = Transient { end_time: 1.0, increment: 0.1, theta: 1.0, initial_temperature: 0.0 };
+    let tr = Transient { end_time: 1.0, increment: 0.1, theta: 1.0, initial_temperature: 0.0, initial_left_out: false };
     g.define(iso(2e5, 0.3), Some(rho), full(), Procedure::HeatTransfer { transient: Some(tr) });
     thermal(&mut g, iso(2e5, 0.3), Some(rho), Thermal { specific_heat: Some(c), ..conductor(K) });
     hold(&mut g, "end", 300.0, |p| near(p[0], 0.0));
@@ -542,7 +542,7 @@ fn steady_heat_refuses_amplitudes() {
 /// 120 °C, the other held at 20 °C, by backward Euler (#1647).
 fn stepped_slab(cells: usize, increment: f64) -> Grid {
     let mut g = grid([cells, 1, 1], ElementKind::Hex8, |p| [0.1 * p[0], 0.01 * p[1], 0.01 * p[2]]);
-    let tr = Transient { end_time: 100.0, increment, theta: 1.0, initial_temperature: 293.15 };
+    let tr = Transient { end_time: 100.0, increment, theta: 1.0, initial_temperature: 293.15, initial_left_out: false };
     g.define(iso(2e5, 0.3), Some(1000.0), full(), Procedure::HeatTransfer { transient: Some(tr) });
     thermal(&mut g, iso(2e5, 0.3), Some(1000.0), Thermal { specific_heat: Some(1000.0), ..conductor(10.0) });
     hold(&mut g, "hot", 393.15, |p| near(p[0], 0.0));

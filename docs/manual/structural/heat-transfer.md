@@ -52,7 +52,7 @@ step lists the thermal and the mechanical conditions together and is solved by `
 | `end_time` | > 0 | — | the step's duration |
 | `increment` | > 0, at most 100 000 increments over the step | — | Δt; the step takes n = ⌈end_time / increment⌉ equal increments of end_time / n |
 | `theta` | 0.5 to 1 | 1 | θ: 1 backward Euler, ½ Crank–Nicolson; unconditionally stable over the range |
-| `initial_temperature` | finite | 0 °C | the uniform temperature at the start |
+| `initial_temperature` | finite | 0 °C | the uniform temperature at the start; the check says so when it was left out |
 
 ### Thermal conditions
 
