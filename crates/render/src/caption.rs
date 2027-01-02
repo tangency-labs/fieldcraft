@@ -1,5 +1,5 @@
 //! A caption bar under a picture: a line of text on the left, and on the right the contour
-//! legend (its lowest value, a swatch per band, its highest value) and a detail such as the
+//! legend (its lowest value, a swatch per band or the colours of a smooth scale, its highest value) and a detail such as the
 //! frame's time. Drawn into RGBA pixels in the bitmap font ([`crate::font::cased`]), so a picture
 //! drawn on the GPU or the CPU gets the same bar (the clips of `results.export.animation`).
 
@@ -16,12 +16,15 @@ pub struct Colors {
     pub dim: Rgb,
 }
 
-/// The legend: its ends as shown (with their unit) and one colour per band, low to high.
+/// The legend: its ends as shown (with their unit) and its colours between them, low to high.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Legend {
     pub low: String,
     pub high: String,
-    pub bands: Vec<Rgb>,
+    /// One colour per band, or as many as a smooth scale is drawn with: they share the swatches' width evenly.
+    pub colors: Vec<Rgb>,
+    /// How many swatches wide it is drawn: the number of bands.
+    pub swatches: usize,
 }
 
 /// What a bar shows; nothing to show draws no bar.
@@ -61,7 +64,7 @@ fn right_width(bar: &Bar, px: usize) -> usize {
     let legend = bar
         .legend
         .as_ref()
-        .map_or(0, |l| text_width(&l.low, px) + text_width(&l.high, px) + 2 * gap + swatch(px) * l.bands.len().min(MAX_BANDS) + 2 * gap);
+        .map_or(0, |l| text_width(&l.low, px) + text_width(&l.high, px) + 2 * gap + swatch(px) * l.swatches.min(MAX_BANDS) + 2 * gap);
     detail + legend
 }
 
@@ -132,13 +135,14 @@ pub fn under(rgba: Vec<u8>, w: usize, h: usize, bar: &Bar, colors: &Colors) -> (
         right = right.saturating_sub(margin);
     }
     if let Some(l) = &bar.legend {
-        let bands = l.bands.get(..l.bands.len().min(MAX_BANDS)).unwrap_or_default();
-        let (sw, sh) = (swatch(px), font::H * px);
+        let (width, sh) = (swatch(px) * l.swatches.min(MAX_BANDS), font::H * px);
         right = right.saturating_sub(text_width(&l.high, px));
         p.text((right, y), px, &l.high, colors.dim);
-        right = right.saturating_sub(px * font::ADVANCE + sw * bands.len());
-        for (k, c) in bands.iter().enumerate() {
-            p.fill((right + k * sw, y), (sw, sh), *c);
+        right = right.saturating_sub(px * font::ADVANCE + width);
+        for x in 0..width {
+            if let Some(c) = l.colors.get(x * l.colors.len() / width) {
+                p.fill((right + x, y), (1, sh), *c);
+            }
         }
         right = right.saturating_sub(px * font::ADVANCE + text_width(&l.low, px));
         p.text((right, y), px, &l.low, colors.dim);
@@ -169,7 +173,7 @@ mod tests {
         let picture = vec![255u8; w * h * 4];
         let bar = Bar {
             caption: Some("AIO radiator · fan air".into()),
-            legend: Some(Legend { low: "25 °C".into(), high: "45 °C".into(), bands: vec![Rgb(1, 2, 200), Rgb(200, 2, 1)] }),
+            legend: Some(Legend { low: "25 °C".into(), high: "45 °C".into(), colors: vec![Rgb(1, 2, 200), Rgb(200, 2, 1)], swatches: 2 }),
             detail: Some("t = 0.25 s".into()),
         };
         let (out, total) = under(picture.clone(), w, h, &bar, &COLORS);

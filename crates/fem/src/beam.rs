@@ -39,11 +39,17 @@
 //! torsion constant and the shear areas; the polar moment I_y + I_z is the rotary inertia of
 //! torsion.
 //!
+//! **Asymmetric sections** (channels, angles, tees: [`fieldcraft_model::Asymmetry`]) couple the two bending planes, and bending with torsion:
+//! [`asymmetric`]. Their nodes are at the centroid like every section's; N, M_y and M_z are about the centroid, and T is
+//! the torque about the shear centre, the one that twists the beam and causes its shear stress.
+//!
 //! **2D models.** A beam in the XY plane of a 2D model keeps the in-plane block of these
 //! matrices, Ux, Uy and Rz at each node: the plane frame element (Przemieniecki 1968, §5.6, with
 //! the shear of the interdependent interpolation). The section's orientation is then along Z, so
 //! Z is a principal axis of the profile and the block is uncoupled from Uz, Rx and Ry. The
 //! solver takes the block (`fieldcraft_solver::system::structural_kinds`).
+
+mod asymmetric;
 
 use fieldcraft_model::{BeamProfile, BeamProperties, BeamTheory, Elastic};
 
@@ -80,7 +86,11 @@ impl BeamSection {
     pub fn new(profile: &BeamProfile, elastic: &Elastic, theory: BeamTheory) -> Result<BeamSection> {
         profile.validate().map_err(|e| Error::Invalid(e.to_string()))?;
         let (young, shear_modulus, poisson) = moduli(elastic, "beam")?;
-        Ok(BeamSection { properties: profile.properties(poisson), young, shear_modulus, theory, poisson, wall: PipeWall::of(profile) })
+        let section = BeamSection { properties: profile.properties(poisson), young, shear_modulus, theory, poisson, wall: PipeWall::of(profile) };
+        if section.properties.asymmetry.is_some_and(|a| !asymmetric::is_stiff(&section, &a)) {
+            return Err(Error::Invalid("the beam section's bending or shear stiffness is not positive in every direction".into()));
+        }
+        Ok(section)
     }
 }
 
@@ -100,11 +110,80 @@ pub struct BeamForces {
     pub ends: [[f64; 6]; 2],
 }
 
+impl BeamForces {
+    /// The section forces at the fraction `t` (0 at node 1, 1 at node 2) of a straight element
+    /// of length `length` that carries nothing between its nodes but a uniform load. The load per
+    /// length is the difference of the end forces, so it need not be known: with
+    /// F′ + q = 0 and M′ + e₁ × F = 0 along the axis (S. P. Timoshenko, *Strength of Materials,
+    /// Part I*, 3rd ed., Van Nostrand 1955, ch. III), M_y′ = V_z and M_z′ = −V_y, the forces are
+    /// linear and the bending moments are the line between their end values plus
+    /// ±½ q L² t (1 − t).
+    pub fn along(&self, length: f64, t: f64) -> [f64; 6] {
+        let [a, b] = &self.ends;
+        let mut out = [0.0; 6];
+        for ((v, a), b) in out.iter_mut().zip(a).zip(b) {
+            *v = a * (1.0 - t) + b * t;
+        }
+        let bulge = 0.5 * length * t * (1.0 - t);
+        out[4] += (a[2] - b[2]) * bulge;
+        out[5] -= (a[1] - b[1]) * bulge;
+        out
+    }
+
+    /// Where a bending moment peaks between the nodes of that element: the fractions at which
+    /// V_z (for M_y) and V_y (for M_z) pass through zero. A shear that is round-off beside its own
+    /// plane's shear and moment, or in the last digits of the axial force, passes through none.
+    pub fn moment_peaks(&self, length: f64) -> [Option<f64>; 2] {
+        let largest = |c: usize| self.ends.iter().filter_map(|e| e.get(c)).fold(0.0f64, |m, v| m.max(v.abs()));
+        // Each shear with the moment it bends.
+        [(2, 4), (1, 5)].map(|(c, moment)| {
+            // Half the digits: what is left of a shear that cancels in its own plane; and what a large axial
+            // force leaves of itself on turned axes.
+            let noise = f64::EPSILON.sqrt() * largest(c).max(largest(moment) / length) + 1e3 * f64::EPSILON * largest(0); // unit-factors: a multiple of round-off
+            let [a, b] = self.ends.map(|e| e.get(c).copied().unwrap_or(0.0));
+            (a * b < 0.0 && a.abs() > noise && b.abs() > noise).then(|| a / (a - b))
+        })
+    }
+
+    /// The uniform force per length, in the local axes, on a straight element of length `length`
+    /// whose end forces these are: F′ + q = 0.
+    pub fn line_load(&self, length: f64) -> [f64; 3] {
+        let [a, b] = &self.ends;
+        [0, 1, 2].map(|c| (a[c] - b[c]) / length)
+    }
+
+    /// The same forces read from node 2 to node 1: the axes with x and z turned about, and with
+    /// them the signs of V_y and M_y.
+    pub fn reversed(&self) -> BeamForces {
+        let [a, b] = self.ends;
+        let turn = |[n, vy, vz, t, my, mz]: [f64; 6]| [n, -vy, vz, t, -my, mz];
+        let axes = |[x, y, z]: Axes| [x.map(|v| -v), y, z.map(|v| -v)];
+        BeamForces { axes: [axes(self.axes[1]), axes(self.axes[0])], ends: [turn(b), turn(a)] }
+    }
+}
+
 /// The section stiffnesses: E A, G A_sy, G A_sz (axial strain, shear strains along y and z),
 /// then G J, E I_y, E I_z (twist, curvatures about y and z).
 pub(crate) fn section_stiffness(section: &BeamSection) -> ([f64; 3], [f64; 3]) {
     let (p, e, g) = (section.properties, section.young, section.shear_modulus);
     ([e * p.area, g * p.shear_y, g * p.shear_z], [g * p.torsion, e * p.iy, e * p.iz])
+}
+
+/// The interdependent shape functions of one bending plane at ξ = x/L: the deflection w and the
+/// rotation θ per unit (w₁, θ₁, w₂, θ₂), with φ = 12 EI/(G A_s L²).
+fn plane_shapes(phi: f64, l: f64, xi: f64) -> ([f64; 4], [f64; 4]) {
+    let mu = 1.0 / (1.0 + phi);
+    let x2 = xi * xi;
+    let x3 = x2 * xi;
+    let nw = [
+        mu * (2.0 * x3 - 3.0 * x2 - phi * xi + 1.0 + phi),
+        mu * l * (x3 - (2.0 + phi / 2.0) * x2 + (1.0 + phi / 2.0) * xi),
+        -mu * (2.0 * x3 - 3.0 * x2 - phi * xi),
+        mu * l * (x3 - (1.0 - phi / 2.0) * x2 - phi / 2.0 * xi),
+    ];
+    let nt =
+        [mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (4.0 + phi) * xi + 1.0 + phi), -mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (2.0 - phi) * xi)];
+    (nw, nt)
 }
 
 /// One bending plane's stiffness and mass (deflection, rotation at node 1, then node 2), with
@@ -120,15 +199,7 @@ fn bending_plane(ei: f64, shear: Option<f64>, rho_a: f64, rho_i: f64, l: f64) ->
         let xi = 0.5 * (x + 1.0);
         let w = 0.5 * w * l;
         let x2 = xi * xi;
-        let x3 = x2 * xi;
-        let nw = [
-            mu * (2.0 * x3 - 3.0 * x2 - phi * xi + 1.0 + phi),
-            mu * l * (x3 - (2.0 + phi / 2.0) * x2 + (1.0 + phi / 2.0) * xi),
-            -mu * (2.0 * x3 - 3.0 * x2 - phi * xi),
-            mu * l * (x3 - (1.0 - phi / 2.0) * x2 - phi / 2.0 * xi),
-        ];
-        let nt =
-            [mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (4.0 + phi) * xi + 1.0 + phi), -mu * 6.0 / l * (x2 - xi), mu * (3.0 * x2 - (2.0 - phi) * xi)];
+        let (nw, nt) = plane_shapes(phi, l, xi);
         // θ' and γ = w' − θ.
         let dt = [
             mu * 6.0 / (l * l) * (2.0 * xi - 1.0),
@@ -259,6 +330,9 @@ impl Beam {
     /// Local stiffness and consistent mass, 12 × 12.
     fn local(&self, density: f64) -> (Matrix, Matrix) {
         let (p, e, g, l) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
+        if let Some(a) = &p.asymmetry {
+            return asymmetric::matrices(&self.section, a, l, density);
+        }
         let (mut k, mut m) = (Matrix::zeros(12), Matrix::zeros(12));
         let pair = |k: &mut Matrix, m: &mut Matrix, dofs: [usize; 2], stiff: f64, mass: f64| {
             for (a, &i) in dofs.iter().enumerate() {
@@ -303,10 +377,18 @@ impl Beam {
         let half = density * p.area * l / 2.0;
         let mut d = Matrix::zeros(12);
         // Bending rotations scaled like their plane's translations (equal in both planes).
-        for (rotation, deflection) in [(5, 1), (4, 2)] {
+        let scales = [(5, 1), (4, 2)].map(|(rotation, deflection)| {
             let scale = 2.0 * half / (m.get(deflection, deflection) + m.get(deflection + 6, deflection + 6));
             d.add(rotation, rotation, scale * m.get(rotation, rotation));
             d.add(rotation + 6, rotation + 6, scale * m.get(rotation + 6, rotation + 6));
+            scale
+        });
+        if p.asymmetry.is_some() {
+            // The product of inertia between them: scaled by both, the block stays positive.
+            let scale = (scales[0] * scales[1]).sqrt();
+            for (i, j) in [(4, 5), (5, 4), (10, 11), (11, 10)] {
+                d.add(i, j, scale * m.get(i, j));
+            }
         }
         for node in [0, 6] {
             for c in 0..3 {
@@ -372,7 +454,48 @@ impl Beam {
         let ku = self.local(0.0).0.mul_vec(&rotate_to_local(u, &self.axes));
         let end: Vec<f64> = ku.iter().zip(self.local_body_force(body)).zip(initial).map(|((a, b), c)| a - b - c).collect();
         let at = |i: usize| end.get(i).copied().unwrap_or(0.0);
-        Ok(BeamForces { axes: [self.axes; 2], ends: [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))] })
+        let mut ends = [std::array::from_fn(|c| -at(c)), std::array::from_fn(|c| at(6 + c))];
+        if let Some(a) = &self.section.properties.asymmetry {
+            ends = ends.map(|f| asymmetric::about_shear_centre(f, a));
+        }
+        Ok(BeamForces { axes: [self.axes; 2], ends })
+    }
+
+    /// The displacement and the rotation of the axis at the fraction `t` of the length (global
+    /// vectors), for the nodal displacements and rotations `u` (global, 12) and a uniform force
+    /// `q` per length in the local axes ([`BeamForces::line_load`]).
+    ///
+    /// The element's own interpolation, which is the exact deflection between loaded nodes, plus
+    /// that of the clamped element under q, which has no motion at its nodes: with x = tL and
+    /// x' = L − x, w = q x² x'²/(24 EI) + q x x'/(2 G A_s) and θ = q x x' (x' − x)/(12 EI)
+    /// across the axis, u = q x x'/(2 EA) along it (S. P. Timoshenko, *Strength of Materials,
+    /// Part I*, 3rd ed., Van Nostrand 1955, ch. V and VI; the shear term is the area of the shear
+    /// diagram over G A_s). The sum is Timoshenko's (or Euler–Bernoulli's) solution itself, on any
+    /// number of elements. In an asymmetric section both planes and the twist are coupled
+    /// (`asymmetric::deflection`).
+    pub fn deflection(&self, u: &[f64; 12], q: [f64; 3], t: f64) -> [Vec3; 2] {
+        let (p, e, g, l) = (self.section.properties, self.section.young, self.section.shear_modulus, self.length);
+        let u = rotate_to_local(u, &self.axes);
+        let at = |i: usize| u.get(i).copied().unwrap_or(0.0);
+        let (x, rest) = (t * l, (1.0 - t) * l);
+        let along = |i: usize| (1.0 - t) * at(i) + t * at(6 + i);
+        let (mut shift, mut turn) = ([along(0) + q[0] * x * rest / (2.0 * e * p.area), 0.0, 0.0], [along(3), 0.0, 0.0]);
+        if let Some(a) = &p.asymmetry {
+            let (across, turn) = asymmetric::deflection(&self.section, a, l, &std::array::from_fn(at), [q[1], q[2]], t);
+            return [to_global(&self.axes, [shift[0], across[0], across[1]]), to_global(&self.axes, turn)];
+        }
+        // As in [`Beam::local`]: v with θ_z = dv/dx, w with θ_y = −dw/dx.
+        for (dofs, sign, c, i, area) in [([1, 5, 7, 11], 1.0, 1, p.iz, p.shear_y), ([2, 4, 8, 10], -1.0, 2, p.iy, p.shear_z)] {
+            let ei = e * i;
+            let shear = (self.section.theory == BeamTheory::Timoshenko).then_some(g * area);
+            let (nw, nt) = plane_shapes(shear.map_or(0.0, |gas| 12.0 * ei / (gas * l * l)), l, t);
+            let nodal = [at(dofs[0]), sign * at(dofs[1]), at(dofs[2]), sign * at(dofs[3])];
+            let sum = |n: [f64; 4]| n.iter().zip(nodal).map(|(n, u)| n * u).sum::<f64>();
+            let load = q[c];
+            shift[c] = sum(nw) + load * x * x * rest * rest / (24.0 * ei) + shear.map_or(0.0, |gas| load * x * rest / (2.0 * gas));
+            turn[3 - c] = sign * (sum(nt) + load * x * rest * (rest - x) / (12.0 * ei));
+        }
+        [to_global(&self.axes, shift), to_global(&self.axes, turn)]
     }
 
     /// Lumped translational mass `m_t = ½ ρ A L` and local-axis rotary inertias `[i_x, i_y, i_z]`
@@ -460,7 +583,8 @@ impl Beam {
     /// nodal displacements and rotations `u` (`[u_A, θ_A, u_B, θ_B]`).
     ///
     /// Evaluates `K_local u_local` directly from the closed-form axial, torsional, and
-    /// interdependent Timoshenko / Euler–Bernoulli bending stiffnesses without allocating.
+    /// interdependent Timoshenko / Euler–Bernoulli bending stiffnesses without allocating: those of a symmetric
+    /// section, so the explicit solver, which calls this, refuses an asymmetric one by name before it starts.
     pub fn small_forces(&self, u: &[f64; 12]) -> CorotationalResponse {
         let mut u_local = [0.0; 12];
         for blk in 0..4 {
@@ -535,6 +659,9 @@ impl Beam {
     /// energy of a closed cycle of finite local rotations is exact to second order in the local
     /// rotation only.
     pub fn corotational_forces(&self, x: [[f64; 3]; 2], triads: [Mat3; 2]) -> Result<CorotationalResponse> {
+        if self.section.properties.asymmetry.is_some() {
+            return Err(Error::NotSupported(format!("{} in large rotations", fieldcraft_model::ASYMMETRIC)));
+        }
         let d = sub(x[1], x[0]);
         let l = norm(d);
         let e1 = unit(d).ok_or_else(|| Error::Degenerate("corotational beam element has collapsed to zero length".into()))?;
@@ -640,6 +767,67 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    /// A small moment peaks between the nodes also beside a large axial force; a shear that is only what is left of
+    /// one gives no peak.
+    #[test]
+    fn a_large_axial_force_hides_no_moment_peak() {
+        let axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for n in [0.0, 1e9] {
+            let forces = BeamForces { axes: [axes; 2], ends: [[n, 0.0, -1.0, 0.0, 0.0, 0.0], [n, 0.0, 1.0, 0.0, 0.0, 0.0]] };
+            assert_eq!(forces.moment_peaks(10.0), [Some(0.5), None], "{n}");
+            assert_eq!(forces.along(10.0, 0.5)[4], -2.5);
+        }
+        let left = BeamForces { axes: [axes; 2], ends: [[1e9, 1e-9, -1e-9, 0.0, 50.0, 0.0], [1e9, -1e-9, 1e-9, 0.0, 50.0, 0.0]] };
+        assert_eq!(left.moment_peaks(10.0), [None, None]);
+    }
+
+    /// The drawn deflection is the beam equations' solution: for any motion of the nodes under a
+    /// uniform load, its curvatures times E I and its twist are the moments of
+    /// [`BeamForces::along`], its slope less its rotation the shears over G A_s, its stretch the
+    /// axial force; and at the nodes it is their motion.
+    #[test]
+    fn the_deflection_solves_the_beam_equations() {
+        let profile = BeamProfile::Rectangle { width: 30.0, height: 50.0 };
+        let xyz = [[10.0, 20.0, 30.0], [310.0, 420.0, 30.0]];
+        for theory in [BeamTheory::Timoshenko, BeamTheory::EulerBernoulli] {
+            let section = BeamSection::new(&profile, &STEEL, theory).unwrap();
+            let beam = Beam::new(&xyz, [0.2, 0.1, 1.0], section).unwrap();
+            let (l, axes, p) = (beam.length(), beam.axes(), section.properties);
+            let u = [0.3, -0.2, 0.5, 1e-3, -2e-3, 3e-3, -0.1, 0.4, 0.2, -1.5e-3, 2.5e-3, 0.7e-3];
+            let body = [0.01, -0.02, 0.03];
+            let forces = beam.forces(&u, body, None).unwrap();
+            let q = forces.line_load(l);
+            for (a, b) in q.iter().zip(to_local(&axes, body.map(|b| b * p.area))) {
+                assert!((a - b).abs() < 1e-6 * b.abs(), "{q:?}");
+            }
+            let at = |t: f64| beam.deflection(&u, q, t).map(|v| to_local(&axes, v));
+            for (t, node) in [(0.0, 0), (1.0, 6)] {
+                let [shift, turn] = beam.deflection(&u, q, t);
+                assert!((0..3).all(|c| (shift[c] - u[node + c]).abs() < 1e-12 && (turn[c] - u[node + 3 + c]).abs() < 1e-12));
+            }
+            let h = 1e-4;
+            for k in 1..10 {
+                let t = f64::from(k) / 10.0;
+                let [_, turn] = at(t);
+                let ([s0, r0], [s1, r1]) = (at(t - h), at(t + h));
+                let rate = |a: Vec3, b: Vec3, c: usize| (b[c] - a[c]) / (2.0 * h * l);
+                let [n, vy, vz, torque, my, mz] = forces.along(l, t);
+                let (e, g) = (section.young, section.shear_modulus);
+                let shear = |v: f64, area: f64| if theory == BeamTheory::Timoshenko { v / (g * area) } else { 0.0 };
+                for (what, got, want, size) in [
+                    ("N", e * p.area * rate(s0, s1, 0), n, n.abs()),
+                    ("T", g * p.torsion * rate(r0, r1, 0), torque, torque.abs()),
+                    ("M_y", e * p.iy * rate(r0, r1, 1), my, forces.ends[0][4].abs()),
+                    ("M_z", e * p.iz * rate(r0, r1, 2), mz, forces.ends[0][5].abs()),
+                    ("V_y", rate(s0, s1, 1) - turn[2], shear(vy, p.shear_y), 1e-2),
+                    ("V_z", rate(s0, s1, 2) + turn[1], shear(vz, p.shear_z), 1e-2),
+                ] {
+                    assert!((got - want).abs() < 1e-5 * size.max(1e-9), "{theory:?} {what} at {t}: {got}, not {want}");
+                }
+            }
+        }
     }
 
     #[test]

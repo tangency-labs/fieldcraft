@@ -998,3 +998,35 @@ fn a_rotation_s_speed_does_not_depend_on_the_axis_length() {
         assert!(along, "{axis:?}: {r:?}");
     }
 }
+
+/// A 20 × 60 bar as an outline section in place of the girder's.
+fn with_outline_girder(mut m: Model) -> (Model, BeamProfile) {
+    let p = BeamProfile::Rectangle { width: 20.0, height: 60.0 }.properties(0.0);
+    let profile = BeamProfile::Outline {
+        area: p.area,
+        iy: p.iy,
+        iz: p.iz,
+        torsion: p.torsion,
+        shear_y: [1.2, 0.0, 4.0],
+        shear_z: [1.2, 0.0, 0.1],
+        asymmetry: None,
+    };
+    let outline = fieldcraft_model::SectionOutline {
+        loops: vec![vec![[-10.0, -30.0], [10.0, -30.0], [10.0, 30.0], [-10.0, 30.0]]],
+        size: 4.0,
+        shear_centre: [0.0; 2],
+    };
+    let mut girder = m.section("girder").unwrap().clone();
+    let SectionKind::Beam { orientation, .. } = girder.kind else { panic!("a beam") };
+    girder.kind = SectionKind::Beam { profile, orientation };
+    m.replace_outline_section("girder", girder, outline).unwrap();
+    (m, general_of(profile))
+}
+
+/// An outline is carried by its section properties at the material's Poisson's ratio: the deck is
+/// the one of the general profile that has them.
+#[test]
+fn an_outline_is_written_by_its_properties() {
+    let (m, general) = with_outline_girder(general_frame(frame_i()));
+    assert_eq!(nastran::write(&m).unwrap(), nastran::write(&general_frame(general)).unwrap());
+}

@@ -243,6 +243,8 @@ enum Property {
     Beam {
         mid: u32,
         profile: BeamProfile,
+        /// Its material's Poisson's ratio, which an outline's shear areas depend on.
+        poisson: f64,
         orientation: [f64; 3],
         /// An Euler–Bernoulli section's properties: written as a `PBAR` of `CBAR` elements.
         shear_rigid: Option<BeamProperties>,
@@ -521,21 +523,31 @@ impl<'m> Deck<'m> {
                     self.add_property(sname, Property::Shell { mid, thickness, offset, mcid }, elements.iter().copied())?;
                 }
                 SectionKind::Beam { profile, orientation } => {
+                    if profile.is_asymmetric() {
+                        self.problems.insert(format!("section `{sname}`: {}", fieldcraft_model::ASYMMETRIC));
+                    }
                     if elements.iter().any(|e| kind_of(*e) == Some(ElementKind::Beam3)) {
                         self.problems.insert(format!("section `{sname}`: three-node beams (beam3; the CBEAM written here has two grids)"));
                     }
                     let Some(mid) = ids.isotropic else { continue };
-                    let shear_rigid = match sec.formulation.beam_theory {
-                        BeamTheory::Timoshenko => None,
-                        BeamTheory::EulerBernoulli => match model.material(&sec.material).and_then(|m| m.elastic) {
-                            Some(Elastic::Isotropic { poisson, .. }) => Some(profile.properties(poisson)),
-                            _ => {
-                                self.problems.insert(format!("section `{sname}`: an Euler–Bernoulli beam needs an isotropic elastic material"));
-                                continue;
-                            }
-                        },
+                    let poisson = match model.material(&sec.material).and_then(|m| m.elastic) {
+                        Some(Elastic::Isotropic { poisson, .. }) => Some(poisson),
+                        _ => None,
                     };
-                    self.add_property(sname, Property::Beam { mid, profile, orientation, shear_rigid }, elements.iter().copied())?;
+                    let shear_rigid = match (sec.formulation.beam_theory, poisson) {
+                        (BeamTheory::Timoshenko, _) => None,
+                        (BeamTheory::EulerBernoulli, Some(poisson)) => Some(profile.properties(poisson)),
+                        (BeamTheory::EulerBernoulli, None) => {
+                            self.problems.insert(format!("section `{sname}`: an Euler–Bernoulli beam needs an isotropic elastic material"));
+                            continue;
+                        }
+                    };
+                    if poisson.is_none() && matches!(profile, BeamProfile::Outline { .. }) {
+                        self.problems.insert(format!("section `{sname}`: an outline beam profile needs an isotropic elastic material (its shear areas depend on Poisson's ratio)"));
+                        continue;
+                    }
+                    let poisson = poisson.unwrap_or(0.0);
+                    self.add_property(sname, Property::Beam { mid, profile, poisson, orientation, shear_rigid }, elements.iter().copied())?;
                 }
                 SectionKind::Rod { area } => {
                     if elements.iter().any(|e| kind_of(*e) == Some(ElementKind::Rod3)) {
@@ -1064,7 +1076,7 @@ impl<'m> Deck<'m> {
                 // has no transverse shear flexibility (MSC Nastran Linear Static Analysis User's
                 // Guide, the CBAR element); I12 is zero for every profile.
                 Property::Beam { mid, shear_rigid: Some(p), .. } => Card::new("PBAR").int(pid).int(*mid).reals([p.area, p.iy, p.iz, p.torsion]),
-                Property::Beam { mid, profile, .. } => beam_property(pid, *mid, *profile),
+                Property::Beam { mid, profile, poisson, .. } => beam_property(pid, *mid, *profile, *poisson),
                 Property::Rod { mid, area } => Card::new("PROD").int(pid).int(*mid).real(*area),
                 Property::Membrane { mid, thickness, .. } => Card::new("PSHELL").int(pid).int(*mid).real(*thickness),
                 Property::Bush { stiffness, damping } => {
@@ -1306,7 +1318,7 @@ impl<'m> Deck<'m> {
 }
 
 /// A beam section's property entry: `PBEAML` with a shape's dimensions, or `PBEAM` with a general
-/// profile's section properties.
+/// profile's or an outline's section properties (the outline's shape is not written).
 ///
 /// Nastran's sections have their height along the element y axis and their width (flanges)
 /// along z, which [`Deck::beam_vector`] makes the profile's local 1 direction. So plane 1 (the
@@ -1315,7 +1327,7 @@ impl<'m> Deck<'m> {
 /// written out in full: end A's properties, its stress recovery points (at the centroid), end B
 /// (`SO` YESA, `X/XB` 1.0) with the same properties, then K1 and K2, whose default differs
 /// between Nastran dialects.
-fn beam_property(pid: u32, mid: u32, p: BeamProfile) -> Card {
+fn beam_property(pid: u32, mid: u32, p: BeamProfile, poisson: f64) -> Card {
     let pbeaml = |shape: &'static str, dims: Vec<f64>| Card::new("PBEAML").int(pid).int(mid).blank().text(shape).end_line().reals(dims);
     match p {
         BeamProfile::Rectangle { width, height } => pbeaml("BAR", vec![width, height]),
@@ -1324,7 +1336,8 @@ fn beam_property(pid: u32, mid: u32, p: BeamProfile) -> Card {
         BeamProfile::Pipe { radius, .. } => pbeaml("ROD", vec![radius]),
         BeamProfile::I { height, width, web, flange } => pbeaml("I", vec![height, width, width, web, flange, flange]),
         BeamProfile::Box { width, height, thickness } => pbeaml("BOX", vec![width, height, thickness, thickness]),
-        BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => {
+        BeamProfile::General { .. } | BeamProfile::Outline { .. } => {
+            let BeamProperties { area, iy, iz, torsion, shear_y, shear_z, asymmetry: _ } = p.properties(poisson);
             let section = [area, iy, iz, 0.0, torsion];
             Card::new("PBEAM")
                 .int(pid)

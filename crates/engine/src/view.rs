@@ -16,7 +16,7 @@ use fieldcraft_model::ElementKind;
 use fieldcraft_render::contour::{Bands, banded, bands_color};
 use fieldcraft_render::glyphs::{self, GlyphColors, GlyphShow, GlyphView, Glyphs};
 use fieldcraft_render::section::{Plane, clip_scene, mesh_caps, surface_caps};
-use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
+use fieldcraft_render::{Aabb3, Camera, DisplayMesh, Lighting, Orientation, Rgb, Scene, SceneLine, ScenePoint, SceneTri, SurfaceTri, Vec3};
 use serde_json::Value;
 
 use crate::results::{Kind, deformation_unit, displacements, shown_scale};
@@ -199,6 +199,16 @@ pub(crate) fn mesh_outlines<'a>(display: &'a DisplayMesh, style: Style, p: &Pale
     })
 }
 
+/// The edges of the beams' sections drawn in `style`: as for the other elements none when shaded, and a round
+/// section's facets, which are no edges of it, in the wireframe alone.
+fn beam_outlines(display: &DisplayMesh, style: Style) -> impl Iterator<Item = &fieldcraft_render::BeamEdge> {
+    display.beam_edges.iter().filter(move |e| match style {
+        Style::Shaded => false,
+        Style::ShadedEdges => !e.facet,
+        Style::Wireframe => true,
+    })
+}
+
 /// The scene for `display` drawn in `style` with `p`'s colours: the one builder of the window's
 /// viewport and the headless pictures, so both draw the same model.
 ///
@@ -222,7 +232,7 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     }
     if show.mesh {
         s.lines = mesh_outlines(display, style, p).collect();
-        s.lines.extend(display.beam_edges.iter().map(|e| SceneLine { a: e.p[0], b: e.p[1], color: p.mesh_edge, width: EDGE_WIDTH }));
+        s.lines.extend(beam_outlines(display, style).map(|e| SceneLine { a: e.p[0], b: e.p[1], color: p.mesh_edge, width: EDGE_WIDTH }));
     }
     // Face boundaries in every style: they are the geometry's outline. Over the mesh they are
     // the element edges on geometry edges, so they lie exactly on the element faces; the
@@ -253,6 +263,23 @@ pub fn build(display: &DisplayMesh, style: Style, show: Show, p: &Palette) -> Sc
     s
 }
 
+/// Take the beams' extruded sections out of `scene`, just [`build`]t of `display` in `style`: their
+/// triangles come after the element faces', their edges after the mesh outlines. The beams stay as
+/// the lines they are drawn along.
+pub(crate) fn drop_beam_sections(scene: &mut Scene, display: &DisplayMesh, style: Style) {
+    let drop = |start: usize, count: usize, len: usize| (start + count <= len).then_some(start..start + count);
+    if style != Style::Wireframe {
+        let faces = display.tris.iter().filter(|t| !t.wire).count();
+        if let Some(range) = drop(faces, display.beam_tris.len(), scene.tris.len()) {
+            scene.tris.drain(range);
+        }
+    }
+    let outlines = display.edges.iter().filter(|e| style != Style::Shaded || e.wire).count();
+    if let Some(range) = drop(outlines, beam_outlines(display, style).count(), scene.lines.len()) {
+        scene.lines.drain(range);
+    }
+}
+
 /// Whether surface `body` of `display` draws as faces: every body while no element faces are
 /// drawn (`mesh_faces` false), then only the bodies without elements ([`DisplayMesh::is_context`]).
 fn draws_faces(display: &DisplayMesh, body: u32, mesh_faces: bool) -> bool {
@@ -275,7 +302,51 @@ fn surface_scene_tris<'a>(display: &'a DisplayMesh, mesh_faces: bool, p: &'a Pal
         normal: d.normal,
         color: surface_color(display, d.body, mesh_faces, p),
         normals: d.normals,
+        plain: false,
+        colors: None,
     })
+}
+
+/// Draw the trusses and beams of a contoured mesh in `field`'s bands, as its faces are: `scene` as
+/// [`build`] made it of `display`, the line elements the last of its first `drawn` lines and its triangles
+/// replaced by the bands. The beams' sections, which went with the triangles, come back in the
+/// bands too. A beam without the field ([`Field::on_beams`]) takes the colour of a missing value,
+/// not its own, which could be read as one of the legend's, unless `stress` has it on the beam's section.
+pub fn contour_line_elements(
+    (scene, drawn): (&mut Scene, usize),
+    display: &DisplayMesh,
+    field: crate::results::Field,
+    at: &dyn Fn(u32) -> f64,
+    bands: &Bands,
+    color: &(impl Fn(Option<u32>) -> Rgb + Sync),
+    stress: Option<&crate::beam_plot::BeamPlot>,
+) {
+    let value = |kind: ElementKind, node: u32| if kind.is_beam() && !field.on_beams() { f64::NAN } else { at(node) };
+    match stress {
+        Some(plot) => scene.tris.extend(plot.sections(display, bands, color)),
+        None => {
+            for tri in &display.beam_tris {
+                banded(tri.p, tri.nodes.map(|n| value(tri.kind, n)), tri.normal, bands, color, &mut scene.tris);
+            }
+        }
+    }
+    let drawn = drawn.min(scene.lines.len());
+    let Some(first) = drawn.checked_sub(display.lines.len()) else { return };
+    // What was drawn since, such as streamlines, stays.
+    let since = scene.lines.split_off(drawn);
+    scene.lines.truncate(first);
+    if let Some(plot) = stress {
+        let own = |i: usize| display.lines.get(i).filter(|l| l.kind.is_beam());
+        let own = |i: usize| own(i).map(|l| SceneLine { a: l.a, b: l.b, color: color(None), width: LINE_ELEMENT_WIDTH });
+        plot.axes(display, own, true, bands, color, &mut scene.lines);
+    }
+    for line in display.lines.iter().filter(|l| stress.is_none() || !l.kind.is_beam()) {
+        let ends = line.nodes.map(|n| Some(value(line.kind, n)).filter(|v| !v.is_nan()));
+        crate::external_view::split_line(line, ends, bands, |a, b, band| {
+            scene.lines.push(SceneLine { a, b, color: color(band), width: LINE_ELEMENT_WIDTH });
+        });
+    }
+    scene.lines.extend(since);
 }
 
 /// The bodies drawn beside a contoured mesh, as [`build`] draws them: a contour plot replaces the
@@ -286,6 +357,8 @@ pub fn context_tris<'a>(display: &'a DisplayMesh, p: &'a Palette) -> impl Iterat
         normal: d.normal,
         color: display.context_color(d.body, p.geometry),
         normals: d.normals,
+        plain: true,
+        colors: None,
     })
 }
 
@@ -331,7 +404,9 @@ pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show
             None => scene.tris.extend(caps.iter().map(|c| SceneTri::flat(c.positions(), plane.normal, p.element(c.kind)))),
         }
         let sampled = drawn.tris.iter().filter(|t| t.element >= crate::results::GRID_LABELS).map(|t| t.p);
-        scene.tris.extend(surface_caps(sampled, plane).into_iter().map(|t| SceneTri::flat(t, plane.normal, shade_cap(p.no_result))));
+        scene.tris.extend(
+            surface_caps(sampled, plane).into_iter().map(|t| SceneTri { plain: true, ..SceneTri::flat(t, plane.normal, shade_cap(p.no_result)) }),
+        );
     }
     if show.geometry {
         for body in 0..drawn.bodies {
@@ -340,7 +415,9 @@ pub fn cut_scene(scene: &mut Scene, s: &Session, drawn: &DisplayMesh, show: Show
             }
             let color = surface_color(drawn, body, mesh_faces, p);
             let tris = drawn.surface_tris.iter().filter(|t| t.body == body).map(|t| t.p);
-            scene.tris.extend(surface_caps(tris, plane).into_iter().map(|t| SceneTri::flat(t, plane.normal, shade_cap(color))));
+            scene
+                .tris
+                .extend(surface_caps(tris, plane).into_iter().map(|t| SceneTri { plain: true, ..SceneTri::flat(t, plane.normal, shade_cap(color)) }));
         }
     }
 }
@@ -449,6 +526,11 @@ pub struct Shown {
     /// The contour field drawn, with its smallest and largest value and their nodes (a fluid
     /// step's: their cells).
     pub contour: Option<(String, (u32, f64), (u32, f64))>,
+    /// The beam quantity drawn, its smallest and largest value and their unit (display units).
+    pub beams: Option<(String, f64, f64, String)>,
+    /// Its smallest and largest value as the display system shows them, and their unit (`contour`
+    /// is in SI; a result read from a file has no units and leaves this out).
+    pub contour_shown: Option<([f64; 2], Option<String>)>,
     /// Bodies that could not be tessellated for display.
     pub failed: Vec<String>,
     /// Definitions whose symbols are a sample (`Clamp: 400 of 12000 nodes`).
@@ -711,6 +793,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             if let Some(c) = &fp.contour {
                 let cell = |(k, v): (usize, f64)| (u32::try_from(k).unwrap_or(u32::MAX), v);
                 shown.contour = Some((c.field.id().to_string(), cell(c.min), cell(c.max)));
+                shown.contour_shown = Some(([c.min.1, c.max.1].map(|v| c.field.shown(result, v, s.units())), c.field.unit(result, s.units())));
             }
             crate::flow::draw(&fp, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
             bounds.union(fp.bounds());
@@ -725,13 +808,26 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
     let pick = view.pick();
     let nodes = result.nodes();
     let u = displacements(result, pick).unwrap_or(&[]);
-    let scale = if !view.deformed { 0.0 } else { shown_scale(view, result, pick, Show::DEFAULT.extent(base).diagonal(), s.units()) };
+    // Beams are bent by the sections they were solved with: those of a model changed since would bend them otherwise.
+    let bends = s.latest_result(&view.step).is_some_and(|(_, current)| current);
+    let scale = if !view.deformed {
+        0.0
+    } else {
+        shown_scale(view, bends.then_some(&s.model), result, pick, Show::DEFAULT.extent(base).diagonal(), s.units())
+    };
     shown.scale = scale;
     let factor = scale * deformation_unit(result, s.units());
     let mut drawn = base.displaced(|label| {
         let i = nodes.binary_search(&label).ok()?;
         u.get(i).map(|d| Vec3::from(*d) * factor)
     });
+    if let Some(turns) = crate::beam_shape::rotations(result, pick).filter(|_| bends && factor != 0.0) {
+        let motion = |label: u32| {
+            let i = nodes.binary_search(&label).ok()?;
+            Some([Vec3::from(*u.get(i)?) * factor, Vec3::from(*turns.get(i)?) * factor])
+        };
+        crate::beam_shape::bend(&mut drawn, base, &s.model, result, &motion, factor);
+    }
     // The sampled surfaces are their bodies' too, for a camera target that names a body: as
     // the faces of a mesh, they are not drawn again as geometry (their bodies are no context
     // bodies).
@@ -755,7 +851,24 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         drawn = drawn.without_elements(&f.cells);
     }
     let mut scene = model_scene(s, &drawn, p);
-    scene.unlit = fv.is_some_and(|f| f.normal.is_some());
+    // A flat flow model is shown in its own colours.
+    let flat = fv.is_some_and(|f| f.normal.is_some());
+    if flat {
+        scene.lighting = Lighting::Unlit;
+    }
+    let mut diagrams = Aabb3::EMPTY;
+    if let (Some(beams), Kind::Static(solved)) = (&view.beams, result.kind())
+        && let Ok(plot) = crate::beam_plot::BeamPlot::new(s, solved, beams, view.bands, s.units())
+    {
+        let plot = plot.in_view(view, s.units());
+        let size = Show::DEFAULT.extent(base).diagonal();
+        let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &plot.bands, k));
+        scene.lighting = Lighting::Contour;
+        diagrams = plot.draw(&mut scene, &drawn, s.style, size, &color, p.mesh_edge);
+        let labels = plot.labels(&drawn, size, p.glyphs.label, crate::beam_plot::short);
+        scene.labels.extend(labels.into_iter().filter(|l| plane.is_none_or(|cut| cut.distance(l.p) <= 0.0)));
+        shown.beams = Some((beams.quantity.id().to_string(), plot.min.value, plot.max.value, plot.unit));
+    }
     let contour = view.contour.and_then(|field| {
         if field.needs_current_solve() && !s.latest_result(&view.step).is_some_and(|(_, current)| current) {
             return None;
@@ -771,6 +884,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         let (min, max) = crate::results::plot_range(field, nodes, &values)?;
         Some((field, min, max, values))
     });
+    let elements = scene.lines.len();
     // Before the section, which cuts the streamlines too.
     if let Some(f) = &flow {
         crate::flow::draw(f, &mut scene, &crate::flow::FlowColors { stops: &p.contour, over: p.contour_over, plain: p.streamline });
@@ -785,6 +899,27 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         };
         shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
         // The automatic range of a finite-volume step leaves out its wall layer, whose shear dwarfs the flow off it.
+        // The beams' von Mises stress, on their sections and in the same bands.
+        let stress = match (field, result.kind()) {
+            (crate::results::Field::VonMises, Kind::Static(solved)) => crate::beam_plot::BeamPlot::beside(
+                s,
+                solved,
+                view.bands,
+                &fieldcraft_model::DisplaySystem::new(fieldcraft_model::units::Preset::MKgS),
+            ),
+            _ => None,
+        };
+        // The beams' ends of the range are the picture's where they are further out.
+        let (mut min, mut max, mut extrema) = (min, max, extrema);
+        if let Some(b) = &stress {
+            if b.min.value < min.1 {
+                (min, extrema.0) = ((b.min.node, b.min.value), (b.min.node, b.min.value));
+            }
+            if b.max.value > max.1 {
+                (max, extrema.1) = ((b.max.node, b.max.value), (b.max.node, b.max.value));
+            }
+            shown.contour = Some((field.id().to_string(), extrema.0, extrema.1));
+        }
         let mut bands = match fv.map(|f| crate::fv::fields::wall_nodes(&s.model, f)).filter(|w| !w.is_empty()) {
             Some(wall) => {
                 let (lo, hi) = fieldcraft_render::contour::layer_range(nodes, &values, &wall, field.is_signed()).range;
@@ -792,6 +927,7 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
             }
             None => view.bands(min.1, max.1),
         };
+        shown.contour_shown = Some(([extrema.0.1, extrema.1.1].map(|v| field.shown(result, v, s.units())), field.unit(result, s.units())));
         if field == crate::results::Field::SafetyFactor {
             crate::results::safety_factor_plot_values(&mut values, &mut bands);
         } else if field.is_fatigue() {
@@ -800,10 +936,12 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         }
         let at = |label: u32| nodes.binary_search(&label).ok().and_then(|i| values.get(i).copied()).unwrap_or(f64::NAN);
         let color = |band: Option<u32>| band.map_or(p.no_result, |k| bands_color(&p.contour, p.contour_over, &bands, k));
+        scene.lighting = if flat { Lighting::Unlit } else { Lighting::Contour };
         scene.tris.clear();
         for tri in &drawn.tris {
             banded(tri.p, tri.nodes.map(at), tri.normal, &bands, &color, &mut scene.tris);
         }
+        contour_line_elements((&mut scene, elements), &drawn, field, &at, &bands, &color, stress.as_ref());
         scene.tris.extend(context_tris(&drawn, p));
         if let Some(cut) = cut {
             crate::flow::draw_cut(cut, &at, &bands, &color, &mut scene);
@@ -823,6 +961,8 @@ fn picture(s: &Session, p: &Palette, section: Option<Section>, toward: Vec3) -> 
         bounds.union(f.bounds());
         framing_bounds.union(f.bounds());
     }
+    bounds.union(diagrams);
+    framing_bounds.union(diagrams);
     Picture { scene, drawn, bounds, extent, framing_bounds, shown, glyphs, colors, datums: Aabb3::EMPTY, bodies }
 }
 
@@ -1416,6 +1556,84 @@ pub fn render_png(s: &Session, at: &Orientation, w: usize, h: usize, p: &Palette
 #[cfg(test)]
 mod tests {
     use fieldcraft_render::StandardView;
+
+    /// A shaded beam has no section edges, and with edges a pipe has its ends' rims but not its facets.
+    #[test]
+    fn a_beams_section_edges_follow_the_style() {
+        for (profile, sides, round) in [
+            (json!({"type": "pipe", "radius": 50, "thickness": 5}), None, true),
+            (json!({"type": "rectangle", "width": 60, "height": 90}), Some(4), false),
+        ] {
+            let mut s = Session::default();
+            s.run_script(&json!([
+                {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+                {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1000, 0, 0]}},
+                {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+                {"command": "model.set.create", "params": {"name": "beam", "elements": [1]}},
+                {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+                {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": profile, "orientation": [0, 1, 0]}}}
+            ]))
+            .unwrap();
+            let d = DisplayMesh::from_model(&s.model);
+            let all = d.beam_edges.len();
+            assert!(all > 0 && all.is_multiple_of(3) && sides.is_none_or(|n| all == 3 * n));
+            let count = |style| beam_outlines(&d, style).count();
+            assert_eq!([Style::Shaded, Style::ShadedEdges, Style::Wireframe].map(count), [0, if round { all * 2 / 3 } else { all }, all]);
+            let p = Palette::LIGHT;
+            for style in Style::ALL {
+                let mut scene = build(&d, style, Show::DEFAULT, &p);
+                let lines = scene.lines.len();
+                drop_beam_sections(&mut scene, &d, style);
+                assert_eq!(lines - scene.lines.len(), count(style), "{style:?}");
+                assert_eq!(scene.lines.len(), d.lines.len(), "the line elements stay");
+            }
+        }
+    }
+
+    /// However a contour's face is turned, its colour is still closer to its own swatch in the
+    /// legend than to any other, up to the most bands a legend has, in either colour map (distance
+    /// in CIELAB, D65).
+    #[test]
+    fn a_shaded_contour_keeps_its_legends_colours() {
+        let lab = |c: [f64; 3]| -> [f64; 3] {
+            let [r, g, b] = c.map(|u| if u <= 0.04045 { u / 12.92 } else { ((u + 0.055) / 1.055).powf(2.4) });
+            let f = |t: f64| if t > (6.0f64 / 29.0).powi(3) { t.cbrt() } else { t * (29.0f64 / 6.0).powi(2) / 3.0 + 4.0 / 29.0 };
+            let x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+            let y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+            let z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+            [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+        };
+        let apart = |a: [f64; 3], b: [f64; 3]| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt();
+        let eye = Vec3::new(0.0, 0.0, 1.0);
+        let p = Palette::LIGHT;
+        let counts = crate::results::MIN_BANDS..=crate::results::MAX_BANDS;
+        // A signed field gets one band more than asked for when its range is symmetric.
+        let lows = [(0.0, false), (-1.0, true), (-0.5, true)];
+        for (asked, (low, diverging)) in counts.flat_map(|n| lows.map(|low| (n, low))) {
+            let mut bands = Bands::new(low, 1.0, asked);
+            (bands.over, bands.clipped_below) = (true, diverging);
+            if diverging {
+                bands = bands.centred();
+            }
+            let count = bands.count;
+            let part = |c: Rgb| [c.0, c.1, c.2].map(|v| f64::from(v) / 255.0);
+            let swatches: Vec<[f64; 3]> =
+                (0..=bands.under_band().unwrap_or(count)).map(|k| part(bands_color(&p.contour, p.contour_over, &bands, k))).collect();
+            for (k, own) in swatches.iter().enumerate() {
+                // From facing the eye to edge-on, as a pixel's whole levels hold it.
+                for step in 0..=200 {
+                    let facing = 1.0 - f64::from(step) / 200.0;
+                    let n = Vec3::new((1.0 - facing * facing).sqrt(), 0.0, facing);
+                    let drawn = lab(Lighting::Contour.color(n, eye, *own).map(|c| (c * 255.0).round() / 255.0));
+                    let nearest =
+                        (0..swatches.len()).min_by(|a, b| apart(drawn, lab(swatches[*a])).total_cmp(&apart(drawn, lab(swatches[*b])))).unwrap();
+                    assert_eq!(nearest, k, "band {k} of {count} from {low}, facing {facing}");
+                }
+                // Facing the eye it is the swatch itself.
+                assert_eq!(Lighting::Contour.color(eye, eye, *own), *own);
+            }
+        }
+    }
     use serde_json::json;
 
     use super::*;
@@ -1996,6 +2214,70 @@ mod tests {
         assert!((capped - 1.0).abs() < 1e-12, "{capped}");
         let mesh_cap: f64 = on_plane(&cut, &plane, 5.0).filter(|t| t.color == Palette::LIGHT.hex).map(area).sum();
         assert!((mesh_cap - 1.0).abs() < 1e-12, "{mesh_cap}");
+    }
+
+    /// Beams and trusses take the colours of a contour, as the faces do: a displacement along
+    /// both, von Mises on the beam's section, another stress on the truss alone, where the beam is grey. Neither keeps its own colour,
+    /// which is also one of the legend's.
+    #[test]
+    fn a_contour_colours_the_line_elements() {
+        let mut s = Session::default();
+        s.run_script(&json!([
+            {"command": "mesh.node.add", "params": {"label": 1, "xyz": [0, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 2, "xyz": [1000, 0, 0]}},
+            {"command": "mesh.node.add", "params": {"label": 3, "xyz": [1000, 0, 800]}},
+            {"command": "mesh.element.add", "params": {"label": 1, "kind": "beam2", "nodes": [1, 2]}},
+            {"command": "mesh.element.add", "params": {"label": 2, "kind": "rod2", "nodes": [2, 3]}},
+            {"command": "model.set.create", "params": {"name": "beam", "elements": [1]}},
+            {"command": "model.set.create", "params": {"name": "rod", "elements": [2]}},
+            {"command": "model.set.create", "params": {"name": "root", "nodes": [1]}},
+            {"command": "model.set.create", "params": {"name": "joint", "nodes": [2]}},
+            {"command": "model.set.create", "params": {"name": "hook", "nodes": [3]}},
+            {"command": "model.material.create", "params": {"name": "Steel", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}}},
+            {"command": "model.section.create", "params": {"name": "beam", "set": "beam", "material": "Steel", "kind": {"type": "beam", "profile": {"type": "rectangle", "width": 20, "height": 40}, "orientation": [0, 1, 0]}}},
+            {"command": "model.section.create", "params": {"name": "rod", "set": "rod", "material": "Steel", "kind": {"type": "rod", "area": 10}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+            {"command": "model.boundary_condition.create", "params": {"name": "hang", "type": "displacement", "target": {"set": "hook"}, "values": [0, 0, 0, null, null, null]}},
+            {"command": "model.load.create", "params": {"name": "push", "type": "force", "target": {"set": "joint"}, "vector": [0, 500, -500]}},
+            {"command": "model.step.create", "params": {"name": "Load", "procedure": {"type": "static"}, "boundary_conditions": ["clamp", "hang"], "loads": ["push"]}}
+        ]))
+        .unwrap();
+        s.execute("solve.static", &json!({})).unwrap();
+        let p = Palette::LIGHT;
+        let bands = Bands::new(0.0, 1.0, 12);
+        let band = |k: u32| bands_color(&p.contour, p.contour_over, &bands, k);
+        let own = [ElementKind::Beam2, ElementKind::Rod2].map(|k| p.element(k));
+        for (field, on_beam) in [("displacement", true), ("displacement_z", true), ("stress_zz", false)] {
+            s.execute("results.contour", &json!({"field": field})).unwrap();
+            let scene = super::scene(&s, &p).0;
+            let lines: Vec<_> = scene.lines.iter().filter(|l| l.width == LINE_ELEMENT_WIDTH).collect();
+            assert!(!lines.is_empty() && lines.iter().all(|l| !own.contains(&l.color)), "{field}");
+            let (rod, beam): (Vec<SceneLine>, Vec<SceneLine>) = lines.iter().map(|l| **l).partition(|l| l.a.x == l.b.x);
+            // The joint's displacement falls to 0 at both far ends: every band once along each.
+            if on_beam {
+                for (part, at) in [(&beam, (|q| q.x) as fn(Vec3) -> f64), (&rod, |q| 1.0 - q.z / 0.8)] {
+                    assert_eq!(part.len(), 12, "{field}");
+                    for l in part {
+                        let share = at((l.a + l.b) * 0.5);
+                        // A downward displacement_z has its smallest value at the joint.
+                        let k = if field == "displacement" { share } else { 1.0 - share };
+                        assert_eq!(l.color, band((k * 12.0) as u32), "{field} at {share}");
+                    }
+                }
+            } else {
+                assert!(beam.iter().all(|l| l.color == p.no_result) && rod.iter().all(|l| l.color != p.no_result), "{field}");
+            }
+            let section: Vec<_> = scene.tris.iter().map(|t| t.color).collect();
+            assert!(!section.is_empty() && section.iter().all(|c| (*c != p.no_result) == on_beam && !own.contains(c)), "{field}");
+        }
+        // The beam bends: its section shows many bands, up to the largest: the sideways push bends it more than the truss is pulled.
+        let r = s.execute("results.contour", &json!({"field": "von_mises"})).unwrap();
+        let (scene, _, shown) = super::scene(&s, &p);
+        let section: std::collections::BTreeSet<_> = scene.tris.iter().map(|t| (t.color.0, t.color.1, t.color.2)).collect();
+        assert!(section.len() > 6 && scene.tris.iter().all(|t| t.color != p.no_result), "{} colours", section.len());
+        let most = r["contour"]["beams"]["max"]["value"].as_f64().unwrap();
+        let ([_, high], unit) = shown.contour_shown.unwrap();
+        assert!((high / most - 1.0).abs() < 1e-9 && unit.as_deref() == Some("MPa"), "{high}, not {most}");
     }
 
     #[test]

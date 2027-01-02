@@ -480,10 +480,15 @@ fn plan<'a>(model: &'a Model, r: &Resolved) -> Result<Plan<'a>> {
     Ok(Plan { parts, materials, hourglasses, sets, node_sets, segment_sets, uniform, gravity_parts, curves })
 }
 
+/// How far apart, as a share of them, an outline's two shear areas count as one: room for the error of their
+/// solution, as between its shear flexibilities (`fieldcraft_model::outline`).
+const SOLVED: f64 = 1e-4;
+
 /// The properties of a beam section's resultant beams: the profile's ([`BeamProfile::properties`],
 /// the numbers FieldCraft's own beam uses), with the Poisson's ratio of its isotropic elastic
 /// material. What the resultant beam cannot take is the reason, naming the section: another
-/// material, and profiles whose shear areas differ by direction (LS-DYNA takes one shear area).
+/// material, and profiles whose shear areas differ by direction (LS-DYNA takes one shear area). An
+/// outline's two are solved one by one, so a square's or a circle's differ by the solution's error.
 fn beam_properties(model: &Model, name: &str, section: &Section, profile: BeamProfile) -> std::result::Result<BeamProperties, String> {
     let material = &section.material;
     let poisson = match model.material(material) {
@@ -495,8 +500,12 @@ fn beam_properties(model: &Model, name: &str, section: &Section, profile: BeamPr
         Some(Material { elastic: Some(Elastic::Isotropic { poisson, .. }), .. }) => *poisson,
         _ => return Err(format!("section `{name}`: material `{material}` on beams (LS-DYNA's resultant beams take an isotropic elastic material)")),
     };
+    if profile.is_asymmetric() {
+        return Err(format!("section `{name}`: {}", fieldcraft_model::ASYMMETRIC));
+    }
     let p = profile.properties(poisson);
-    if p.shear_y != p.shear_z {
+    let room = if matches!(profile, BeamProfile::Outline { .. }) { SOLVED * p.shear_y } else { 0.0 };
+    if (p.shear_y - p.shear_z).abs() > room {
         return Err(format!(
             "section `{name}`: its `{}` profile's shear areas differ by direction ({} along local 1, {} along local 2), and LS-DYNA's resultant beams take one shear area",
             profile.name(),

@@ -37,6 +37,7 @@
 pub mod amplitudes;
 mod assembly_loads;
 pub mod bcs;
+pub mod beam_joints;
 pub mod bond;
 pub mod check;
 pub mod connector;
@@ -64,6 +65,7 @@ pub mod materials;
 mod mesh;
 pub mod mesh_plans;
 pub mod nodal;
+pub mod outline;
 pub mod progress;
 pub mod pvt;
 pub mod relaxations;
@@ -119,9 +121,12 @@ pub use mesh::{
     tet4_jacobian,
 };
 pub use mesh_plans::{CutRole, MeshPlan, PlanCut, PlanFeature, PlanMesher, PlanRing, PlanUnmapped, RingKind};
+pub use outline::SectionOutline;
 pub use pvt::{Pvt, PvtDomain, PvtState, TaitDomain};
 pub use relaxations::{Relaxation, RelaxationCell};
-pub use sections::{BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, Section, SectionKind};
+pub use sections::{
+    ASYMMETRIC, Asymmetry, BeamProfile, BeamProperties, BeamTheory, Extent, Formulation, Integration, OutlineAsymmetry, Section, SectionKind,
+};
 pub use seeds::{Bias, BiasToward, Divisions, Seed, SeedConstraint};
 pub use sets::Set;
 pub use shell_side::ShellSide;
@@ -229,6 +234,9 @@ pub struct Model {
     sets: BTreeMap<String, Set>,
     materials: BTreeMap<String, Material>,
     sections: BTreeMap<String, Section>,
+    /// The shapes of the sections with an outline profile, by section name ([`Model::section_outline`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    section_outlines: BTreeMap<String, SectionOutline>,
     reference_points: BTreeMap<String, ReferencePoint>,
     couplings: BTreeMap<String, Coupling>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -367,6 +375,8 @@ struct ModelData {
     #[serde(default)]
     made_sections: BTreeSet<String>,
     #[serde(default)]
+    section_outlines: BTreeMap<String, SectionOutline>,
+    #[serde(default)]
     initial_fields: BTreeMap<String, InitialField>,
     #[serde(default)]
     fluid_domains: BTreeMap<String, FluidDomain>,
@@ -451,8 +461,15 @@ impl TryFrom<ModelData> for Model {
         for (n, v) in d.reference_points {
             m.add_reference_point(&n, v)?;
         }
+        let mut outlines = d.section_outlines;
         for (n, v) in d.sections {
-            m.add_section(&n, v)?;
+            match outlines.remove(&n) {
+                Some(outline) => m.add_outline_section(&n, v, outline)?,
+                None => m.add_section(&n, v)?,
+            }
+        }
+        if let Some(n) = outlines.into_keys().next() {
+            return Err(Error::NotFound(format!("section `{n}` of an outline")));
         }
         for (n, v) in d.couplings {
             m.add_coupling(&n, v)?;
@@ -674,6 +691,7 @@ impl Model {
             sets: self.sets.clone(),
             materials: self.materials.clone(),
             sections: self.sections.clone(),
+            section_outlines: self.section_outlines.clone(),
             reference_points: self.reference_points.clone(),
             couplings: self.couplings.clone(),
             contacts: self.contacts.clone(),

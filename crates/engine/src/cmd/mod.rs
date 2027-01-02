@@ -1,5 +1,8 @@
 //! The command registry. Each area has its own module; [`ALL`] lists every command.
 
+pub(crate) mod beam_diagram;
+pub(crate) mod beam_section;
+pub(crate) mod beam_stress;
 mod block;
 pub(crate) mod bond_find;
 mod cells;
@@ -66,9 +69,10 @@ pub(crate) mod plan;
 mod project;
 mod psd;
 pub(crate) mod relax;
-mod render;
+pub(crate) mod render;
 pub mod replace;
 pub(crate) mod results;
+mod section_outline;
 pub(crate) mod seeds;
 mod shell;
 pub(crate) mod sizes;
@@ -230,6 +234,8 @@ pub static ALL: &[CommandSpec] = &[
     define::SECTION_EDIT,
     define::SECTION_DELETE,
     define::SECTION_COMPUTE,
+    section_outline::SECTION_OUTLINE_CREATE,
+    section_outline::SECTION_OUTLINE_EDIT,
     define::BEAM_ORIENTATION,
     define::BEAM_ORIENTATION_CLEAR,
     define::REFERENCE_POINT_CREATE,
@@ -345,6 +351,10 @@ pub static ALL: &[CommandSpec] = &[
     results::SURFACE,
     results::STREAMLINES,
     results::REACTIONS,
+    beam_diagram::DIAGRAM,
+    beam_diagram::SHOW,
+    beam_stress::STRESS,
+    beam_section::SECTION,
     fluid_measure::MEASURE,
     fluid_exchanger::ENERGY,
     fluid_exchanger::EXCHANGER,

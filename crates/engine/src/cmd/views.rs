@@ -74,15 +74,24 @@ fn setup_commands(r: &ResultsSetup) -> Vec<(&'static str, Value)> {
     if let Some(f) = r.frame {
         out.push(("results.frame", json!({"step": r.step, "frame": f})));
     }
-    for (id, p) in
-        [("results.contour", &r.contour), ("results.slice", &r.slice), ("results.surface", &r.surface), ("results.streamlines", &r.streamlines)]
-    {
+    // A view that does not say so was kept in bands, whatever is shown now.
+    let contour = r.contour.clone().map(|mut p| {
+        p.entry("smooth").or_insert(json!(false));
+        p
+    });
+    for (id, p) in [
+        ("results.contour", &contour),
+        ("results.beam.show", &r.beams),
+        ("results.slice", &r.slice),
+        ("results.surface", &r.surface),
+        ("results.streamlines", &r.streamlines),
+    ] {
         if let Some(p) = p {
             out.push((id, with_step(p)));
         }
     }
-    // A slice placed with contours off turns them on, so off is said after it.
-    if r.contour.as_ref().is_some_and(|p| p.get("field").and_then(Value::as_str) == Some("none")) {
+    // A slice placed with contours off turns them on, so off is said after it; but before the beams, which it takes off.
+    if r.beams.is_none() && r.contour.as_ref().is_some_and(|p| p.get("field").and_then(Value::as_str) == Some("none")) {
         out.sort_by_key(|(id, _)| *id == "results.contour");
     }
     out
@@ -127,7 +136,18 @@ fn capture_results(s: &Session, v: &ResultsView) -> Option<ResultsSetup> {
         let end = |x: Option<f64>| x.map_or(json!("auto"), |x| json!(f.shown(r, x, display)));
         contour["range"] = json!({"min": end(v.range_min), "max": end(v.range_max)});
     }
+    if v.smooth {
+        contour["smooth"] = json!(true);
+    }
     out.contour = object(contour);
+    out.beams = v.beams.as_ref().and_then(|b| {
+        let mut p = json!(b);
+        if b.quantity.is_stress() && (v.range_min.is_some() || v.range_max.is_some()) {
+            let end = |x: Option<f64>| x.map_or(json!("auto"), |x| json!(b.quantity.quantity().map_or(x, |q| crate::results::shown(q, x, display))));
+            p["range"] = json!({"min": end(v.range_min), "max": end(v.range_max)});
+        }
+        object(p)
+    });
     let length = |m: f64| crate::results::shown(Quantity::Length, m, display);
     let slice = |s: Option<&crate::flow::SliceView>| match s {
         Some(crate::flow::SliceView { oblique: Some(o), .. }) => json!({"origin": o.origin.map(length), "normal": o.normal}),
@@ -247,6 +267,10 @@ fn apply_saved(s: &mut Session, name: &str, restore_camera: bool) -> Result<Valu
     let mut pending = false;
     if let Some(r) = &view.results {
         if s.latest_result(&r.step).is_some() {
+            // A view without beam diagrams shows none, also over a step drawn with them or first shown with them.
+            if let Ok(v) = super::results::view_of(s, &r.step) {
+                v.beams = None;
+            }
             for (id, params) in setup_commands(r) {
                 if let Err(e) = run_in(s, id, &params, &view.units) {
                     warnings.push(format!("view `{name}`: {id}: {e}"));
@@ -388,6 +412,35 @@ pub(crate) mod tests {
         assert!(t.view.current.is_none(), "the current view deleted");
         assert!(t.execute("view.restore", &json!({"name": "Speed"})).unwrap_err().to_string().contains("views: Cutaway"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Smooth colours change how the values are drawn and nothing else, and a saved view keeps them.
+    #[test]
+    fn smooth_colours_are_kept_with_the_view_and_change_no_value() {
+        let mut s = cutaway();
+        let blended = |s: &Session| crate::view::scene(s, &crate::view::Palette::LIGHT).0.tris.iter().filter(|t| t.colors.is_some()).count();
+        let banded = s.execute("results.contour", &json!({"field": "temperature"})).unwrap();
+        assert_eq!(blended(&s), 0);
+        let smooth = s.execute("results.contour", &json!({"field": "temperature", "smooth": true})).unwrap();
+        assert!(blended(&s) > 0);
+        assert_eq!(smooth["contour"], banded["contour"]);
+        let stored = s.execute("view.save", &json!({"name": "Smooth"})).unwrap();
+        assert_eq!(stored["view"]["results"]["contour"]["smooth"], true, "{stored}");
+        // Kept until it is set again, and back with the view.
+        s.execute("results.contour", &json!({"field": "temperature", "bands": 5})).unwrap();
+        assert!(blended(&s) > 0);
+        s.execute("results.contour", &json!({"field": "temperature", "smooth": false})).unwrap();
+        assert_eq!(blended(&s), 0);
+        s.execute("view.restore", &json!({"name": "Smooth"})).unwrap();
+        assert!(blended(&s) > 0);
+        // A banded view comes back in bands over smooth colours.
+        s.execute("results.contour", &json!({"field": "temperature", "smooth": false})).unwrap();
+        s.execute("view.save", &json!({"name": "Bands"})).unwrap();
+        s.execute("view.restore", &json!({"name": "Smooth"})).unwrap();
+        assert!(blended(&s) > 0);
+        s.execute("view.restore", &json!({"name": "Bands"})).unwrap();
+        assert_eq!(blended(&s), 0);
+        assert!(s.execute("results.contour", &json!({"field": "temperature", "smooth": "very"})).is_err());
     }
 
     /// A view of a step that has no result yet is shown once it is solved.

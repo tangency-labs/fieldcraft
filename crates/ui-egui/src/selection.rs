@@ -382,8 +382,8 @@ pub struct Index {
     face_tag: Vec<Option<u32>>,
     /// Per element face triangle: the entity its element fills (a body for a solid).
     region_tag: Vec<Option<u32>>,
-    /// Per line element: the entity it fills (an edge).
-    line_tag: Vec<Option<u32>>,
+    /// Line elements and the entity each fills (an edge): by element, as a bent beam is drawn in many pieces.
+    line_tag: BTreeMap<u32, u32>,
     /// Element edges on geometry edges: their corner nodes ([`edge_key`]) → tag.
     edge_tag: BTreeMap<(u32, u32), u32>,
     /// Nodes on geometry vertices, and the vertex's tag.
@@ -431,7 +431,7 @@ impl Index {
             .map(|t| tags(t.element).and_then(|g| g.faces.get(&t.face).copied().or(g.region.filter(|r| dimension(*r) == Some(2)))))
             .collect();
         let region_tag = display.tris.iter().map(|t| region(t.element)).collect();
-        let line_tag = display.lines.iter().map(|l| region(l.element).filter(|r| dimension(*r) == Some(1))).collect();
+        let line_tag = display.lines.iter().filter_map(|l| Some((l.element, region(l.element).filter(|r| dimension(*r) == Some(1))?))).collect();
         let mut edge_tag = BTreeMap::new();
         for (&element, t) in c.elements() {
             for (&edge, &tag) in &t.edges {
@@ -848,7 +848,7 @@ impl Picker<'_> {
                     .iter()
                     .filter_map(|e| Some((e.p[0], e.p[1], *self.index.edge_tag.get(&edge_key(e.corners[0], e.corners[1]))?)))
                     .collect();
-                tagged.extend(self.display.lines.iter().zip(&self.index.line_tag).filter_map(|(l, t)| Some((l.a, l.b, (*t)?))));
+                tagged.extend(self.display.lines.iter().filter_map(|l| Some((l.a, l.b, *self.index.line_tag.get(&l.element)?))));
                 let near = tagged.iter().enumerate().filter_map(|(i, (a, b, _))| {
                     // The drawn part's point nearest the pointer on screen is the one checked.
                     let (distance, p) = self.segment_candidate(proj, at, *a, *b)?;
@@ -970,8 +970,9 @@ impl Picker<'_> {
                         piece(Item::Geometry(g.clone()), &[a, b], (a + b) * 0.5);
                     }
                 }
-                for (l, t) in self.display.lines.iter().zip(&self.index.line_tag) {
-                    if let (Some(g), Some((a, b))) = (t.and_then(|t| self.entity(t)), self.clip(l.a, l.b)) {
+                for l in &self.display.lines {
+                    let g = self.index.line_tag.get(&l.element).and_then(|t| self.entity(*t));
+                    if let (Some(g), Some((a, b))) = (g, self.clip(l.a, l.b)) {
                         piece(Item::Geometry(g.clone()), &[a, b], (a + b) * 0.5);
                     }
                 }
@@ -1047,8 +1048,8 @@ impl Picker<'_> {
                     s.tris.push(SceneTri::flat(t.p, t.normal, color));
                 }
             }
-            for (l, tag) in self.display.lines.iter().zip(&self.index.line_tag) {
-                if m.elements.contains(&l.element) || on(*tag) {
+            for l in &self.display.lines {
+                if m.elements.contains(&l.element) || on(self.index.line_tag.get(&l.element).copied()) {
                     s.lines.push(SceneLine { a: l.a, b: l.b, color, width: EDGE_WIDTH });
                 }
             }
@@ -1944,6 +1945,35 @@ pub(crate) mod tests {
     pub(in crate::selection) fn pixel(p: &Projector, at: Vec3) -> [f64; 2] {
         let s = p.screen(at).unwrap();
         [s[0], s[1]]
+    }
+
+    /// Beams on two geometry edges, each drawn bent in eight pieces: every piece picks its own edge.
+    #[test]
+    fn every_piece_of_a_bent_beam_picks_its_edge() {
+        let mut m = Model::default();
+        for (n, y) in [(1, 0.0), (2, 4.0), (3, 8.0)] {
+            m.set_node(n, [0.0, y, 0.0]).unwrap();
+        }
+        for (label, name) in [(1, "one"), (2, "two")] {
+            m.set_element(label, ElementKind::Beam2, vec![label, label + 1]).unwrap();
+            let tag = m.geometry_tag(&GeometryRef::new("Frame", Entity::Edge(name.into())).unwrap()).unwrap();
+            m.tag_element(label, tag).unwrap();
+        }
+        let mut s = Scene3::new(m);
+        let base = s.display.clone();
+        let sag = |t: f64| Vec3::new(0.0, 0.0, -2.0 * t * (1.0 - t));
+        let axis = |e: u32, t: f64| {
+            let at = Vec3::new(0.0, 4.0 * (f64::from(e - 1) + t), 0.0);
+            Some(fieldcraft_render::AxisPoint { at, shift: sag(t), turn: Vec3::ZERO })
+        };
+        s.display.bend(&base, 8, &axis);
+        assert_eq!(s.display.lines.len(), 16);
+        let (p, proj) = (s.picker(), end_view(&s.display));
+        for l in &s.display.lines {
+            let name = if l.element == 1 { "one" } else { "two" };
+            let want = Item::Geometry(GeometryRef::new("Frame", Entity::Edge(name.into())).unwrap());
+            assert_eq!(p.pick(&proj, pixel(&proj, (l.a + l.b) * 0.5), Filter::Edges), Some(want), "{l:?}");
+        }
     }
 
     #[test]

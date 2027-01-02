@@ -545,6 +545,9 @@ impl System {
                     has_rod = true;
                     SectionShape::Rod(*area)
                 }
+                SectionKind::Beam { profile, .. } if profile.is_asymmetric() => {
+                    return Err(Error::NotSupported(format!("{} in explicit steps (section `{name}`)", fieldcraft_model::ASYMMETRIC)));
+                }
                 SectionKind::Beam { profile, orientation } => {
                     has_beam = true;
                     SectionShape::Beam { profile, orientation: *orientation, theory: section.formulation.beam_theory }

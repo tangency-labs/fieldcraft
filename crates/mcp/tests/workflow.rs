@@ -132,6 +132,9 @@ fn a_corpus_part_is_meshed_loaded_solved_and_rendered_over_mcp() {
     assert_eq!(std::fs::read(&picture).unwrap(), png);
     let info: Value = serde_json::from_str(content[1]["text"].as_str().unwrap()).unwrap();
     assert_eq!(info["results"]["step"], "Load", "{info}");
+    // The range is the one show_results gave, in the display units, with its unit.
+    let drawn = &info["results"]["contour"];
+    assert_eq!((&drawn["max"], &drawn["unit"]), (max, &json!("mm")), "{info}");
 
     // Save the model and write a deck, both inside the root.
     c.json("save", json!({"path": dir.join("steps.fieldcraft")}));
