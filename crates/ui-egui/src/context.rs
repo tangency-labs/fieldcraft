@@ -472,6 +472,8 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     // The Midsurface form: the walls of its solid, looked up once per model and form state.
     let mid = app.dialog.as_ref().is_some_and(|d| d.command == crate::midsurface_form::COMMAND);
     let proposed = if mid { app.midsurface_proposal() } else { None };
+    // The Outline Section form: the shape it would make, solved once per model and form state.
+    let outlined = app.outline_preview();
     // Forms that show picked faces name them in words.
     let named = app.dialog.as_ref().is_some_and(|d| {
         matches!(
@@ -789,6 +791,9 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
                             ui.data_mut(|d| d.insert_temp(held, under.invalid > 0));
                             merge(&mut out, under);
                         }
+                    }
+                    if let Some(previewed) = &outlined {
+                        crate::outline_form::show(ui, t, previewed, &units);
                     }
                     invalid = out.invalid;
                     create = out.create;

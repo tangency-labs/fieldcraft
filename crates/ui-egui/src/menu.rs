@@ -648,7 +648,8 @@ pub fn duplicate_form(app: &ModelApp, def: Def, name: &str) -> Option<(String, V
     }
     let (edit, mut params) = app.def_edit(def, name)?;
     let create = match def {
-        Def::Datum => edit.strip_suffix(".edit")?.to_string(),
+        // Made by the command of their own kind: a datum's, an outline section's.
+        Def::Datum | Def::Section => format!("{}{}", edit.strip_suffix(".edit")?, if def == Def::Section { ".create" } else { "" }),
         _ => def.command("create"),
     };
     let copy = std::iter::once(format!("{name}_copy"))

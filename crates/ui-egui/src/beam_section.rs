@@ -113,7 +113,7 @@ impl Cut {
 }
 
 /// A value with its unit.
-fn shown(v: f64, q: Quantity, units: &DisplaySystem) -> String {
+pub(crate) fn shown(v: f64, q: Quantity, units: &DisplaySystem) -> String {
     let text = number(v);
     match fieldcraft_engine::results::unit_of(q, units) {
         Some(u) => format!("{text} {u}"),

@@ -61,6 +61,7 @@ pub mod monitor;
 pub mod navigation;
 pub mod node_move;
 pub mod orbit;
+mod outline_form;
 pub mod palette;
 pub mod panels;
 mod parts;
@@ -599,6 +600,8 @@ const LIT_ALPHA: f64 = 0.45;
 type HexDetect = (Option<(u64, String, String)>, Option<Arc<mesher_form::Detected>>);
 /// The Midsurface form's proposal and what it was asked for: (revision, display units, query).
 type MidPropose = (Option<(u64, String, String)>, Option<Arc<midsurface_form::Proposed>>);
+/// The Outline Section form's picture and what it was asked for: (revision, display units, query).
+type OutlinePreview = (Option<(u64, String, String)>, Option<Arc<outline_form::Previewed>>);
 
 /// A mark of the open Hex form drawn in screen space over the view (`viewport::hex_marks`): the
 /// arrowhead at `to`, pointing from `from` (the last stretch of the line from the source to the
@@ -666,6 +669,7 @@ pub struct ModelApp {
     hex_slot: Option<(u64, String, selection::Slot, Option<(u64, String)>)>,
     hex_detect: HexDetect,
     mid_propose: MidPropose,
+    outline_previewed: OutlinePreview,
     /// The open Hex form's marks drawn in screen space, made with the overlay ([`HexMark`]).
     pub(crate) hex_marks: Vec<HexMark>,
     auto_size: std::cell::RefCell<AutoSize>,
@@ -938,6 +942,7 @@ impl ModelApp {
             hex_slot: None,
             hex_detect: Default::default(),
             mid_propose: Default::default(),
+            outline_previewed: Default::default(),
             hex_marks: Vec::new(),
             auto_size: Default::default(),
             fluid_note: Default::default(),
@@ -1721,7 +1726,10 @@ impl ModelApp {
     pub(crate) fn form_done(&mut self) {
         if let Some(d) = &self.dialog
             && let Some(kind) =
-                browser::Def::ALL.into_iter().find(|k| k.command("create") == d.command || material_form::opens(&k.command("create")) == d.command)
+                browser::Def::ALL
+                    .into_iter()
+                    .find(|k| k.command("create") == d.command || material_form::opens(&k.command("create")) == d.command)
+                    .or((d.command == outline_form::CREATE).then_some(browser::Def::Section))
             && let Ok(params) = serde_json::from_str::<Value>(&d.text)
             // A library material left unnamed takes its entry's id.
             && let Some(name) = ["name", "entry"].into_iter().find_map(|key| params.get(key).and_then(Value::as_str).filter(|n| !n.is_empty()))
@@ -2342,6 +2350,21 @@ impl ModelApp {
             self.mid_propose = (Some(key), Some(Arc::new(found)));
         }
         self.mid_propose.1.clone()
+    }
+
+    /// The section the open Outline Section form would make (`model.section.outline.preview`), solved once per model
+    /// revision, display units and shape; `None` for another form, or while it has no shape.
+    pub(crate) fn outline_preview(&mut self) -> Option<Arc<outline_form::Previewed>> {
+        let d = self.dialog.as_ref().filter(|d| outline_form::is_outline(d.command))?;
+        let params = serde_json::from_str::<Value>(&d.text).ok()?;
+        let query = outline_form::query(params.as_object()?)?;
+        let key = (self.session.revision(), self.session.units().label(), query.to_string());
+        if self.outline_previewed.0.as_ref() != Some(&key) {
+            // The quiet query, not the command: nothing is journalled, undone or reported.
+            let seen = fieldcraft_engine::cmd::section_outline_preview(&self.session, &query).map_err(|e| e.to_string());
+            self.outline_previewed = (Some(key), Some(Arc::new(seen)));
+        }
+        self.outline_previewed.1.clone()
     }
 
     /// The open Midsurface form's walls drawn over the scene: those it builds lit by thickness

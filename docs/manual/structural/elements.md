@@ -13,7 +13,7 @@ from the published literature, and the deck writers map each element to each sol
 
 | | |
 |---|---|
-| **Commands** | `model.section.create`, `model.section.edit`; `model.section.compute` (a beam section's properties from its outline); `model.section.outline.create`, `model.section.outline.edit` (a beam section of any shape); `model.mass.create`, `model.spring.create` (discrete elements) |
+| **Commands** | `model.section.create`, `model.section.edit`; `model.section.compute` (a beam section's properties from its outline); `model.section.outline.create`, `model.section.outline.edit`, `model.section.outline.preview` (a beam section of any shape); `model.mass.create`, `model.spring.create` (discrete elements) |
 | **Step procedure** | every structural procedure; which elements each accepts is in [Availability by procedure](#availability-by-procedure) |
 | **Solver** | `crates/fem` kernels, assembled by `crates/solver` (implicit, CPU, f64) and `crates/explicit` |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000), incompatible modes (Wilson et al. 1973; Taylor, Beresford & Wilson 1976), mixed u–p (Hughes 2000 §4.3–4.5), MITC shells (Dvorkin & Bathe 1984; Lee & Bathe 2004), the shear-deformable axisymmetric shell frustum (Zienkiewicz, Bauer, Morgan & Oñate 1977), interdependent Timoshenko beam (Friedman & Kosmatka 1993), three-node curved Timoshenko beam with assumed strains (Bathe 2014 §5.4.1; MacNeal 1978; Stolarski & Belytschko 1982), pipes under pressure (Lamé in Timoshenko & Goodier 1970; Sparks 1984), beam section properties from an outline (Green's theorem; Saint-Venant's warping function, Herrmann 1965, Pilkey 2002; Trefftz 1935) |
@@ -524,6 +524,12 @@ straight sides within `chord_tolerance`).
   "orientation": [0, 1, 0], "sketch": "Profile"}}
 ```
 
+- The form draws the section as it is typed or picked: its outline to scale with its size, area, centroid, shear
+  centre and principal axes. Nothing is made until OK. `model.section.outline.preview` replies the same to a script.
+  The area, the centroid and the axes are exact. The shear centre is solved on a coarse mesh of about 2000 elements,
+  so the finished section's may differ a little; an outline of more than 1000 points is previewed without it.
+- Edit in the browser opens the same form on the outline kept in the model, measured from its centroid. A section made
+  from a sketch is edited as its points; choose the sketch again in their place to read a changed one.
 - The beams' nodes are at the centroid, wherever the outline is drawn. A sketch's x is local 1, its
   y local 2.
 - The outline and its solved properties, but for the warping constant, are kept in the model (an
