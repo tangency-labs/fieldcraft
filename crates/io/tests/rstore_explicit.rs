@@ -115,6 +115,7 @@ fn base() -> ExplicitResult {
             sections: vec![("steel".into(), 0.02), ("rubber".into(), 0.0)],
         }),
         warnings: vec!["a warning".into()],
+        end_state: Default::default(),
     }
 }
 
@@ -138,6 +139,7 @@ fn empty() -> ExplicitResult {
         contacts: Vec::new(),
         mass_scaling: None,
         warnings: Vec::new(),
+        end_state: Default::default(),
     }
 }
 

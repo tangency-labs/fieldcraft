@@ -131,6 +131,7 @@ fn as_explicit(r: DynamicResult) -> ExplicitResult {
         contacts: Vec::new(),
         mass_scaling: None,
         warnings: r.warnings,
+        end_state: Default::default(),
     }
 }
 

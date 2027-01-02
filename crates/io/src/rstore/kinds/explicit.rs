@@ -196,6 +196,7 @@ pub fn read<S: ReadStore + ?Sized>(r: &StepReader<'_, S>) -> Result<ExplicitResu
         contacts: read_contacts(r)?,
         mass_scaling,
         warnings: r.strings("warnings")?,
+        end_state: Default::default(),
     })
 }
 

@@ -975,9 +975,7 @@ impl Session {
     fn invalidate_continued_after(&mut self, root: &str) {
         let mut stale = vec![root.to_string()];
         for s in self.model.steps() {
-            if let fieldcraft_model::Procedure::NonlinearStatic(ns) = &s.procedure
-                && ns.continues_from.as_deref().is_some_and(|p| stale.iter().any(|x| x == p))
-            {
+            if s.procedure.continues_from().is_some_and(|p| stale.iter().any(|x| x == p)) {
                 stale.push(s.name.clone());
                 if let Some((rev, _)) = self.results.get_mut(&s.name) {
                     *rev = next_revision();
@@ -1026,8 +1024,7 @@ impl Session {
             }
         }
         for s in self.model.steps() {
-            if let fieldcraft_model::Procedure::NonlinearStatic(ns) = &s.procedure
-                && let Some(pred) = ns.continues_from.as_deref()
+            if let Some(pred) = s.procedure.continues_from()
                 && self.results.get(pred).is_some_and(|(r, _)| *r != revision)
                 && let Some((r, _)) = self.results.get_mut(&s.name)
             {

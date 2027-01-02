@@ -82,6 +82,7 @@ fn run() -> ExplicitResult {
         contacts: Vec::new(),
         mass_scaling: None,
         warnings: Vec::new(),
+        end_state: Default::default(),
     }
 }
 

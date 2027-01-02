@@ -290,6 +290,9 @@ impl Model {
                         }
                         swap_opt(&mut n.continues_from, from, to);
                     }
+                    if let Procedure::ExplicitDynamic(e) = &mut step.procedure {
+                        swap_opt(&mut e.continues_from, from, to);
+                    }
                 }
             }
             Kind::FluidDomain => {
