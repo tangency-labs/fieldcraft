@@ -10,10 +10,10 @@
 //!   released into deformation (warpage after ejection) and the stress that remains.
 //!
 //! The fields act in every linear static and coupled temperature–displacement step ([`acts_in`]). They
-//! are tied to node labels: a remeshed part keeps them only where the labels survive, so a field
-//! is mapped again after remeshing.
+//! follow node renumbering and node merging, and removed or remeshed nodes are pruned from them
+//! (dropping any field that loses every node) so stale old numbers never collide with a new mesh.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -162,6 +162,152 @@ impl Model {
 
     pub fn remove_initial_field(&mut self, name: &str) -> Result<InitialField> {
         remove_existing(&mut self.initial_fields, "initial field", name)
+    }
+
+    /// Drop removed node labels from every initial field (and remove fields left with none).
+    pub(crate) fn prune_initial_field_nodes(&mut self, nodes: impl IntoIterator<Item = u32>) {
+        let removed: BTreeSet<u32> = nodes.into_iter().collect();
+        if removed.is_empty() || self.initial_fields.is_empty() {
+            return;
+        }
+        self.initial_fields.retain(|_, field| {
+            match field {
+                InitialField::Temperature { values, .. } => values.retain(|n, _| !removed.contains(n)),
+                InitialField::Stress { values, .. } => values.retain(|n, _| !removed.contains(n)),
+            }
+            !field.is_empty()
+        });
+    }
+
+    /// Refuse a node merge when any survivor would end up with disagreeing values across fields
+    /// of the same quantity (or from two merged nodes transferred onto an unvalued survivor).
+    pub(crate) fn check_merge_initial_fields(&self, map: &BTreeMap<u32, u32>) -> Result<()> {
+        if map.is_empty() || self.initial_fields.is_empty() {
+            return Ok(());
+        }
+        let survivors: BTreeSet<u32> = map.values().copied().collect();
+        fn check_kind<V: Copy + PartialEq + std::fmt::Debug>(
+            fields: &[(&str, &BTreeMap<u32, V>)],
+            map: &BTreeMap<u32, u32>,
+            survivors: &BTreeSet<u32>,
+            kind: &str,
+        ) -> Result<()> {
+            let mut chosen: BTreeMap<u32, (&str, V)> = BTreeMap::new();
+            for &(name, values) in fields {
+                for &to in survivors {
+                    if let Some(&v) = values.get(&to) {
+                        match chosen.get(&to) {
+                            Some(&(other, old)) if old != v => {
+                                return Err(Error::Invalid(format!(
+                                    "merging into node {to} would leave conflicting {kind} values {old:?} (`{other}`) and {v:?} (`{name}`)"
+                                )));
+                            }
+                            Some(_) => {}
+                            None => {
+                                chosen.insert(to, (name, v));
+                            }
+                        }
+                    }
+                }
+            }
+            for &(name, values) in fields {
+                for (&from, &to) in map {
+                    if values.contains_key(&to) {
+                        continue;
+                    }
+                    if let Some(&v) = values.get(&from) {
+                        match chosen.get(&to) {
+                            Some(&(other, old)) if old != v => {
+                                return Err(Error::Invalid(format!(
+                                    "merging node {from} into node {to} would give node {to} conflicting {kind} values {old:?} (`{other}`) and {v:?} (`{name}`)"
+                                )));
+                            }
+                            Some(_) => {}
+                            None => {
+                                chosen.insert(to, (name, v));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        let mut temps = Vec::new();
+        let mut stresses = Vec::new();
+        for (name, field) in &self.initial_fields {
+            match field {
+                InitialField::Temperature { values, .. } => temps.push((name.as_str(), values)),
+                InitialField::Stress { values, .. } => stresses.push((name.as_str(), values)),
+            }
+        }
+        check_kind(&temps, map, &survivors, "temperature")?;
+        check_kind(&stresses, map, &survivors, "stress")?;
+        Ok(())
+    }
+
+    /// Refuse a renumbering when a new node label collides with an orphan initial-field key (a
+    /// label absent from the mesh before the edit).
+    pub(crate) fn check_relabel_initial_fields(&self, nodes: &BTreeMap<u32, u32>) -> Result<()> {
+        if nodes.is_empty() || self.initial_fields.is_empty() {
+            return Ok(());
+        }
+        for (&from, &to) in nodes {
+            if self.nodes.contains_key(&to) {
+                continue;
+            }
+            for (name, field) in &self.initial_fields {
+                let has_key = match field {
+                    InitialField::Temperature { values, .. } => values.contains_key(&to),
+                    InitialField::Stress { values, .. } => values.contains_key(&to),
+                };
+                if has_key {
+                    return Err(Error::Invalid(format!(
+                        "node {from} would take label {to}, which initial field `{name}` already has (absent from the mesh)"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Transfer values from merged nodes onto their survivors when a survivor had none, and drop
+    /// every merged node label.
+    pub(crate) fn merge_initial_field_nodes(&mut self, map: &BTreeMap<u32, u32>) {
+        if map.is_empty() || self.initial_fields.is_empty() {
+            return;
+        }
+        for field in self.initial_fields.values_mut() {
+            match field {
+                InitialField::Temperature { values, .. } => {
+                    for (&from, &to) in map {
+                        if let Some(v) = values.remove(&from) {
+                            values.entry(to).or_insert(v);
+                        }
+                    }
+                }
+                InitialField::Stress { values, .. } => {
+                    for (&from, &to) in map {
+                        if let Some(v) = values.remove(&from) {
+                            values.entry(to).or_insert(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Update every initial field's node labels using `node(old)` (`Model::renumber`).
+    pub(crate) fn relabel_initial_fields(&mut self, node: &dyn Fn(u32) -> u32) {
+        for field in self.initial_fields.values_mut() {
+            match field {
+                InitialField::Temperature { values, .. } => {
+                    *values = std::mem::take(values).into_iter().map(|(l, v)| (node(l), v)).collect();
+                }
+                InitialField::Stress { values, .. } => {
+                    *values = std::mem::take(values).into_iter().map(|(l, v)| (node(l), v)).collect();
+                }
+            }
+        }
     }
 
     /// The initial temperature of every node one is given, and the initial stress likewise;

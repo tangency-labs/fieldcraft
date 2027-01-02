@@ -394,6 +394,7 @@ impl Model {
         }
         self.nodes.remove(&label).ok_or_else(|| Error::NotFound(format!("node {label}")))?;
         self.classification.forget_node(label);
+        self.prune_initial_field_nodes([label]);
         Ok(())
     }
 
@@ -474,7 +475,8 @@ impl Model {
     /// in every element and in the node lists of sets, then removed. The survivor keeps its
     /// coordinates; it takes the merged node's geometry vertex tag when it has none. Survivors
     /// must exist and not be merged themselves. Refused, with nothing changed, when an element
-    /// would hold one node twice (the merge would collapse it).
+    /// would hold one node twice (the merge would collapse it) or when a survivor would end up
+    /// with conflicting initial-field values across fields of one quantity.
     pub fn merge_nodes(&mut self, map: &BTreeMap<u32, u32>) -> Result<()> {
         for (&from, &to) in map {
             if from == to {
@@ -524,6 +526,7 @@ impl Model {
                 carried.push((name.clone(), load));
             }
         }
+        self.check_merge_initial_fields(map)?;
         self.loads.extend(carried);
         for (label, nodes) in renamed {
             // The node order is kept, so the element's face and edge tags still hold.
@@ -540,6 +543,7 @@ impl Model {
             }
         }
         self.relabel_step_nodes(&target);
+        self.merge_initial_field_nodes(map);
         for (&from, &to) in map {
             if let Some(tag) = self.classification.nodes().get(&from).copied()
                 && !self.classification.nodes().contains_key(&to)
@@ -554,9 +558,10 @@ impl Model {
 
     /// Give nodes and elements new labels: `nodes[old]` and `elements[old]` (labels not listed
     /// keep theirs). Everything that names them follows: element connectivity, set members,
-    /// geometry tags and an arc-length step's displacement limit. The new labels must be valid,
-    /// distinct, and no node may take a reference point's label (decks write reference points as
-    /// nodes). Refused, with nothing changed, otherwise.
+    /// geometry tags, initial fields and an arc-length step's displacement limit. The new labels
+    /// must be valid, distinct, no node may take a reference point's label (decks write reference
+    /// points as nodes), and no new node label may collide with an orphan initial-field key.
+    /// Refused, with nothing changed, otherwise.
     pub fn renumber(&mut self, nodes: &BTreeMap<u32, u32>, elements: &BTreeMap<u32, u32>) -> Result<()> {
         fn check(what: &str, map: &BTreeMap<u32, u32>, labels: &mut dyn Iterator<Item = u32>, exists: &dyn Fn(u32) -> bool) -> Result<()> {
             for (&from, &to) in map {
@@ -582,6 +587,7 @@ impl Model {
                 return Err(Error::Invalid(format!("node {from} would take label {}, reference point `{name}`'s", p.label)));
             }
         }
+        self.check_relabel_initial_fields(nodes)?;
         if nodes.is_empty() && elements.is_empty() {
             return Ok(());
         }
@@ -632,6 +638,7 @@ impl Model {
                 }
             }
         }
+        self.relabel_initial_fields(&node);
         Ok(())
     }
 
@@ -892,6 +899,7 @@ mod tests {
         m.add_step(Step::new("Riks", Procedure::NonlinearStatic(NonlinearStatic { arc_length: Some(arc), ..NonlinearStatic::default() })), None)
             .unwrap();
         m.add_reference_point("RP", crate::ReferencePoint { xyz: [0.0; 3], label: 50 }).unwrap();
+        m.set_initial_field("T0", crate::InitialField::Temperature { values: [(1, 310.0), (8, 380.0)].into(), source: String::new() }).unwrap();
 
         let before = m.clone();
         assert!(m.renumber(&[(1, 2)].into(), &BTreeMap::new()).is_err(), "node 2 is taken");
@@ -918,11 +926,78 @@ mod tests {
         assert_eq!(m.classification().elements().get(&11).and_then(|t| t.faces.get(&1)), Some(&face));
         let Procedure::NonlinearStatic(ns) = &m.steps()[0].procedure else { panic!() };
         assert_eq!(ns.arc_length.as_ref().and_then(|a| a.displacement_limit.as_ref()).map(|l| l.node), Some(1));
-        // Merging moves the limit to the survivor.
+        assert_eq!(m.initial_field("T0").map(|f| f.nodes()), Some(vec![1, 8]));
+        let crate::InitialField::Temperature { values: swapped_vals, .. } = m.initial_field("T0").unwrap() else { panic!() };
+        assert_eq!((swapped_vals.get(&1), swapped_vals.get(&8)), (Some(&380.0), Some(&310.0)));
+        // Cross-field merge conflict must be refused before mutating anything.
         m.set_node(21, [0.0, 0.0, 1.0]).unwrap();
+        m.set_initial_field("T1", crate::InitialField::Temperature { values: [(21, 400.0)].into(), source: String::new() }).unwrap();
+        let before_conflict = m.clone();
+        assert!(m.merge_nodes(&[(1, 21)].into()).is_err(), "conflicting temperatures across fields");
+        assert_eq!(m, before_conflict, "a refused merge changes nothing");
+        m.remove_initial_field("T1").unwrap();
+        // Merging moves the limit and initial field value to the survivor.
         m.merge_nodes(&[(1, 21)].into()).unwrap();
         let Procedure::NonlinearStatic(ns) = &m.steps()[0].procedure else { panic!() };
         assert_eq!(ns.arc_length.as_ref().and_then(|a| a.displacement_limit.as_ref()).map(|l| l.node), Some(21));
+        let crate::InitialField::Temperature { values: merged_vals, .. } = m.initial_field("T0").unwrap() else { panic!() };
+        assert_eq!((merged_vals.get(&1), merged_vals.get(&8), merged_vals.get(&21)), (None, Some(&310.0), Some(&380.0)));
+        // Removing an orphan node prunes it from initial fields too.
+        m.set_node(22, [1.0, 0.0, 0.0]).unwrap();
+        m.set_initial_field("Orphan", crate::InitialField::Temperature { values: [(22, 400.0)].into(), source: String::new() }).unwrap();
+        m.remove_node(22).unwrap();
+        assert!(m.initial_field("Orphan").is_none());
+
+        // Stress cross-field conflict, two-to-one conflict, agreeing cross-field merge, and same-field survivor precedence.
+        let mut cross = Model::default();
+        for l in [1, 2, 21] {
+            cross.set_node(l, [f64::from(l), 0.0, 0.0]).unwrap();
+        }
+        cross
+            .set_initial_field("SA", crate::InitialField::Stress { values: [(1, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0])].into(), source: String::new() })
+            .unwrap();
+        cross
+            .set_initial_field("SB", crate::InitialField::Stress { values: [(21, [2.0, 0.0, 0.0, 0.0, 0.0, 0.0])].into(), source: String::new() })
+            .unwrap();
+        let before_stress_conflict = cross.clone();
+        assert!(cross.merge_nodes(&[(1, 21)].into()).is_err(), "conflicting stresses across fields");
+        assert_eq!(cross, before_stress_conflict, "a refused stress merge changes nothing");
+        cross.remove_initial_field("SA").unwrap();
+        cross.remove_initial_field("SB").unwrap();
+        cross.set_initial_field("TA", crate::InitialField::Temperature { values: [(1, 300.0), (2, 400.0)].into(), source: String::new() }).unwrap();
+        let before_two = cross.clone();
+        assert!(cross.merge_nodes(&[(1, 21), (2, 21)].into()).is_err(), "two merged nodes disagree on unvalued survivor");
+        assert_eq!(cross, before_two, "a refused multi-node merge changes nothing");
+        cross.remove_initial_field("TA").unwrap();
+        cross.set_initial_field("TA", crate::InitialField::Temperature { values: [(1, 300.0)].into(), source: String::new() }).unwrap();
+        cross.set_initial_field("TB", crate::InitialField::Temperature { values: [(21, 300.0)].into(), source: String::new() }).unwrap();
+        cross.merge_nodes(&[(1, 21)].into()).unwrap();
+        assert_eq!(cross.initial_state().unwrap().0.get(&21), Some(&300.0));
+        // Within one field, survivor precedence keeps the survivor's value.
+        cross.set_node(3, [3.0, 0.0, 0.0]).unwrap();
+        cross
+            .set_initial_field("Single", crate::InitialField::Temperature { values: [(3, 310.0), (21, 350.0)].into(), source: String::new() })
+            .unwrap();
+        cross.remove_initial_field("TA").unwrap();
+        cross.remove_initial_field("TB").unwrap();
+        cross.merge_nodes(&[(3, 21)].into()).unwrap();
+        assert_eq!(cross.initial_state().unwrap().0.get(&21), Some(&350.0));
+
+        // Renumbering onto an orphan initial-field key must be refused with nothing changed.
+        let mut orphan = Model::default();
+        orphan.set_node(1, [0.0; 3]).unwrap();
+        orphan.set_initial_field("T0", crate::InitialField::Temperature { values: [(1, 310.0), (8, 380.0)].into(), source: String::new() }).unwrap();
+        let before_orphan = orphan.clone();
+        assert!(orphan.renumber(&[(1, 8)].into(), &BTreeMap::new()).is_err(), "orphan field key 8");
+        assert_eq!(orphan, before_orphan, "a refused renumbering changes nothing");
+        let mut orphan_stress = Model::default();
+        orphan_stress.set_node(1, [0.0; 3]).unwrap();
+        orphan_stress
+            .set_initial_field("S0", crate::InitialField::Stress { values: [(1, [1.0; 6]), (8, [2.0; 6])].into(), source: String::new() })
+            .unwrap();
+        let before_stress_orphan = orphan_stress.clone();
+        assert!(orphan_stress.renumber(&[(1, 8)].into(), &BTreeMap::new()).is_err(), "orphan stress field key 8");
+        assert_eq!(orphan_stress, before_stress_orphan, "a refused stress renumbering changes nothing");
     }
 
     /// A beam's own orientation moves with it when labels are offset, stays when a beam replaces it
