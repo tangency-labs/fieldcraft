@@ -42,7 +42,7 @@ const MAX_PREVIEW_POINTS: usize = 1000;
 macro_rules! outline_params {
     ($end:literal) => {
         concat!(
-            r#"{"name": "rail", "set": "rails", "material": "Aluminium", "orientation": [x, y, z], "outline": [[y, z], ...] with "holes"?: [[[y, z], ...], ...], or "sketch": "Profile" (a sketch of the open design, by name or `F<id>`) with "curves"?: ["l1", ...] (default every drawn curve) and "chord_tolerance"? (how far a straight side may stray from an arc or a spline; default 1e-4 of the profile's extent), "size"? (element size of the section mesh; default a quarter of the mean wall, twice the area over the perimeter), "max_elements"?: 400000, "beam_theory"?: "timoshenko" (default) | "euler_bernoulli"} — a beam section of any shape: an outer loop and holes, in the section's local axes (y along local 1, the orientation vector made normal to the beam; z along local 2; a sketch's x and y). The beams' nodes are at the centroid, wherever the outline is drawn. Its area and second moments are exact; the torsion constant, shear centre, warping constant and the shear areas (of equal strain energy, for the material's Poisson's ratio) are solved by finite elements as in model.section.compute and, but for the warping constant, kept in the model with the outline, so they stay as they are until the section is edited. A sketch's curves must close into loops, the largest the outer one; it is read once, and a later change of the design does not change the section. A channel, an angle or a tee bends sideways or twists under its load as it should (its product of inertia `iyz` and its shear centre): a force on the nodes acts at the centroid, so a channel carried by its web needs the torque of the distance as a moment. Restrained warping is left out: an end held against it stiffens the beam in torsion and adds a normal stress there, in a channel as large as the torsion's shear stress. Two-node beams in linear steps take such a section; three-node beams, explicit steps, 2D models it is not symmetric in and the decks refuse it by name. Refused by name: curves that leave a gap, branch or cross. Abaqus and Nastran decks carry a symmetric section by its properties, not its shape; LS-DYNA decks refuse one whose shear areas differ by direction. Replies the properties, `centroid` (in the outline's own coordinates), `shear_centre` (from the centroid), `points`, `mesh`, `convergence` (relative change of `torsion` and the shear areas from a mesh of twice the size), `skipped` (the sketch's curves left out, with why) and `warnings` (a `size` too coarse for either to settle within 1 %; a section whose restrained warping matters)"#,
+            r#"{"name": "rail", "set": "rails", "material": "Aluminium", "orientation": [x, y, z], "outline": [[y, z], ...] with "holes"?: [[[y, z], ...], ...], or "sketch": "Profile" (a sketch of the open design, by name or `F<id>`) or "dxf": "rail.dxf" (a drawing's file, in the units it names, else millimetres) with "curves"?: ["l1", ...] (default every drawn curve) and "chord_tolerance"? (how far a straight side may stray from an arc or a spline; default 1e-4 of the profile's extent), "size"? (element size of the section mesh; default a quarter of the mean wall, twice the area over the perimeter), "max_elements"?: 400000, "beam_theory"?: "timoshenko" (default) | "euler_bernoulli"} — a beam section of any shape: an outer loop and holes, in the section's local axes (y along local 1, the orientation vector made normal to the beam; z along local 2; a sketch's or a drawing's x and y). The beams' nodes are at the centroid, wherever the outline is drawn. Its area and second moments are exact; the torsion constant, shear centre, warping constant and the shear areas (of equal strain energy, for the material's Poisson's ratio) are solved by finite elements as in model.section.compute and, but for the warping constant, kept in the model with the outline, so they stay as they are until the section is edited. A sketch's or a drawing's curves must close into loops, the largest the outer one; it is read once, and a later change of it does not change the section. A channel, an angle or a tee bends sideways or twists under its load as it should (its product of inertia `iyz` and its shear centre): a force on the nodes acts at the centroid, so a channel carried by its web needs the torque of the distance as a moment. Restrained warping is left out: an end held against it stiffens the beam in torsion and adds a normal stress there, in a channel as large as the torsion's shear stress. Two-node beams in linear steps take such a section; three-node beams, explicit steps, 2D models it is not symmetric in and the decks refuse it by name. Refused by name: curves that leave a gap, branch or cross. Abaqus and Nastran decks carry a symmetric section by its properties, not its shape; LS-DYNA decks refuse one whose shear areas differ by direction. Replies the properties, `centroid` (in the outline's own coordinates), `shear_centre` (from the centroid), `points`, `mesh`, `convergence` (relative change of `torsion` and the shear areas from a mesh of twice the size), `skipped` (what of the sketch or the drawing is left out, with why) and `warnings` (a `size` too coarse for either to settle within 1 %; a section whose restrained warping matters)"#,
             $end
         )
     };
@@ -71,7 +71,7 @@ pub const SECTION_OUTLINE_EDIT: CommandSpec = CommandSpec {
 pub const SECTION_OUTLINE_PREVIEW: CommandSpec = CommandSpec {
     id: "model.section.outline.preview",
     label: "Preview Outline Section",
-    params: r#"{"outline": [[y, z], ...] with "holes"?: [[[y, z], ...], ...], or "sketch": "Profile" with "curves"?: ["l1", ...] and "chord_tolerance"?, "size"?} — the shape model.section.outline.create would make of the same parameters, before it is made. Changes nothing in the model. Replies `loops` (the outline, then its holes, measured from the centroid), `points`, `width` and `height` (along y and z), `area`, `centroid` (in the outline's own coordinates), `iy`, `iz`, `iyz`, `principal` {`angle` from y to the major axis, `i11` ≥ `i22`}, `size` (the element size the section would be solved on), `shear_centre` (from the centroid, solved on a coarse mesh, so create's differs a little; null with a `note` saying why when a coarse mesh does not do) and `skipped` (the sketch's curves left out, with why). Refuses what create refuses of the shape"#,
+    params: r#"{"outline": [[y, z], ...] with "holes"?: [[[y, z], ...], ...], or "sketch": "Profile" or "dxf": "rail.dxf", with "curves"?: ["l1", ...] and "chord_tolerance"?, "size"?} — the shape model.section.outline.create would make of the same parameters, before it is made. Changes nothing in the model. Replies `loops` (the outline, then its holes, measured from the centroid), `points`, `width` and `height` (along y and z), `area`, `centroid` (in the outline's own coordinates), `iy`, `iz`, `iyz`, `principal` {`angle` from y to the major axis, `i11` ≥ `i22`}, `size` (the element size the section would be solved on), `shear_centre` (from the centroid, solved on a coarse mesh, so create's differs a little; null with a `note` saying why when a coarse mesh does not do) and `skipped` (what of the sketch or the drawing is left out, with why). Refuses what create refuses of the shape"#,
     form: Some(super::forms::SECTION_OUTLINE_PREVIEW),
     kind: CommandKind::Model,
     requires: &[],
@@ -122,24 +122,34 @@ fn previewed(s: &Session, p: &Value) -> Result<Value> {
     }))
 }
 
-/// The section's loops as they are drawn, from the typed outline or the sketch, and the sketch's curves left out.
+/// The section's loops as they are drawn, from the typed outline, the sketch or the DXF drawing, and what of it is left out.
 fn drawn_loops(s: &Session, p: &Value) -> Result<(Vec<Vec<[f64; 2]>>, Vec<Value>)> {
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
-    match (given("outline"), given("sketch")) {
-        (Some(_), Some(_)) => Err(EngineError::Params("give `outline` (with `holes`) or `sketch`, not both".into())),
-        (None, None) => Err(EngineError::Params("give either the section's `outline` or the `sketch` it is drawn in".into())),
-        (Some(_), None) => {
+    if ["outline", "sketch", "dxf"].into_iter().filter(|k| given(k).is_some()).count() > 1 {
+        return Err(EngineError::Params("give one of `outline` (with `holes`), `sketch` and `dxf`".into()));
+    }
+    let no_holes = || match given("holes") {
+        Some(_) => Err(EngineError::Params("`holes` are for an `outline`: the inner loops of a sketch or a drawing are its holes".into())),
+        None => Ok(()),
+    };
+    match (given("outline"), given("sketch"), given("dxf")) {
+        (Some(_), ..) => {
             if ["curves", "chord_tolerance"].into_iter().any(|k| given(k).is_some()) {
-                return Err(EngineError::Params("`curves` and `chord_tolerance` are for a `sketch`".into()));
+                return Err(EngineError::Params("`curves` and `chord_tolerance` are for a `sketch` or a `dxf`".into()));
             }
             Ok((section_loops(p)?, Vec::new()))
         }
-        (None, Some(sketch)) => {
-            if given("holes").is_some() {
-                return Err(EngineError::Params("`holes` are for an `outline`: a sketch's inner loops are its holes".into()));
-            }
+        (None, Some(sketch), _) => {
+            no_holes()?;
             let sketch = sketch.as_str().ok_or_else(|| EngineError::param("sketch", ProblemKind::NotText))?;
             from_sketch(s, sketch, p)
+        }
+        (None, None, Some(_)) => {
+            no_holes()?;
+            from_dxf(s, p)
+        }
+        (None, None, None) => {
+            Err(EngineError::Params("give either the section's `outline`, the `sketch` it is drawn in or the `dxf` file of its drawing".into()))
         }
     }
 }
@@ -270,7 +280,19 @@ fn perimeter(loops: &[Vec<[f64; 2]>]) -> f64 {
 fn from_sketch(s: &Session, sketch: &str, p: &Value) -> Result<(Vec<Vec<[f64; 2]>>, Vec<Value>)> {
     let design = s.design.clone().ok_or_else(|| EngineError::Params("open a design first: `sketch` names one of its sketches".into()))?;
     let all = design.sketch_curves()?;
-    let sketch = find_sketch(&all, sketch)?;
+    drawn(find_sketch(&all, sketch)?, "sketch", p)
+}
+
+/// The loops of the DXF file `dxf`, as a sketch's.
+fn from_dxf(s: &Session, p: &Value) -> Result<(Vec<Vec<[f64; 2]>>, Vec<Value>)> {
+    let path = super::file_param(s, p, "dxf", fieldcraft_io::roots::Access::Read)?;
+    let bytes = super::file::read_file(&path, fieldcraft_geometry::MAX_DXF_BYTES)?;
+    let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+    drawn(&fieldcraft_geometry::dxf_curves(&name, &bytes)?, "drawing", p)
+}
+
+/// The loops of a sketch's or a drawing's (`what`) chosen curves, the outer one first, in metres, and what is left out.
+fn drawn(sketch: &SketchCurves, what: &str, p: &Value) -> Result<(Vec<Vec<[f64; 2]>>, Vec<Value>)> {
     let curves = chosen(sketch, p)?;
     // The geometry is in millimetres, the model in metres.
     let metres = Typed::new(1.0, "mm").si(Quantity::Length).map_err(|e| EngineError::Params(e.to_string()))?;
@@ -279,7 +301,7 @@ fn from_sketch(s: &Session, sketch: &str, p: &Value) -> Result<(Vec<Vec<[f64; 2]
         Some(_) => return Err(EngineError::param("chord_tolerance", ProblemKind::NotPositive)),
         None => None,
     };
-    let mut loops = closed_loops(sketch, &curves, tolerance)?;
+    let mut loops = closed_loops(sketch, what, &curves, tolerance)?;
     for q in loops.iter_mut().flatten() {
         *q = q.map(|v| v * metres);
     }
@@ -288,8 +310,8 @@ fn from_sketch(s: &Session, sketch: &str, p: &Value) -> Result<(Vec<Vec<[f64; 2]
 
 /// `curves` of `sketch` flattened and joined end to end into closed loops, in the sketch's own x
 /// and y (mm), the one enclosing the most first.
-fn closed_loops(sketch: &SketchCurves, curves: &[&SketchCurve], tolerance: Option<f64>) -> Result<Vec<Vec<[f64; 2]>>> {
-    let refuse = |why: String| Err(EngineError::Params(format!("sketch `{}` is not a section: {why}", sketch.name)));
+fn closed_loops(sketch: &SketchCurves, what: &str, curves: &[&SketchCurve], tolerance: Option<f64>) -> Result<Vec<Vec<[f64; 2]>>> {
+    let refuse = |why: String| Err(EngineError::Params(format!("{what} `{}` is not a section: {why}", sketch.name)));
     if curves.is_empty() {
         return refuse("it has no drawn curve".into());
     }
@@ -486,7 +508,7 @@ mod tests {
         for (params, says) in [
             (json!({}), "outline"),
             (json!({"sketch": "A"}), "open a design"),
-            (json!({"sketch": "A", "outline": [[0, 0], [1, 0], [0, 1]]}), "not both"),
+            (json!({"sketch": "A", "outline": [[0, 0], [1, 0], [0, 1]]}), "give one of"),
             (json!({"outline": [[0, 0], [1, 0], [0, 1]], "curves": ["l1"]}), "for a `sketch`"),
         ] {
             let e = s.execute("model.section.outline.create", &outline(params)).unwrap_err().to_string();
@@ -592,10 +614,10 @@ mod tests {
     fn a_preview_refuses_the_shape_create_refuses_and_bounds_its_solve() {
         let s = Session::default();
         for (params, says) in [
-            (json!({}), "either the section's `outline`"),
+            (json!({}), "give either the section's `outline`"),
             (json!({"outline": [[0, 0], [1, 0]]}), "at least 3"),
             (json!({"outline": [[0, 0], [10, 10], [10, 0], [0, 10]]}), "cross"),
-            (json!({"outline": [[0, 0], [10, 0], [10, 10]], "sketch": "Bar"}), "not both"),
+            (json!({"outline": [[0, 0], [10, 0], [10, 10]], "sketch": "Bar"}), "give one of"),
             (json!({"sketch": "Bar"}), "open a design"),
         ] {
             let e = preview(&s, &params).unwrap_err().to_string();
@@ -659,9 +681,69 @@ mod tests {
             }],
             skipped: Vec::new(),
         };
-        let loops = |s: &SketchCurves| closed_loops(s, &s.curves.iter().collect::<Vec<_>>(), None);
+        let loops = |s: &SketchCurves| closed_loops(s, "sketch", &s.curves.iter().collect::<Vec<_>>(), None);
         assert_eq!(loops(&sketch(0.0)).unwrap()[0].len(), 6);
         assert!(loops(&sketch(1.0)).unwrap_err().to_string().contains("leave the sketch plane"));
+    }
+
+    /// A DXF, in inches, of a 2 × 4 box: its outline a closed polyline, its hole four lines; `gap` opens the hole.
+    fn box_dxf(gap: f64) -> String {
+        let mut lines: Vec<String> =
+            ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "1", "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"].map(String::from).to_vec();
+        lines.extend(["0", "LWPOLYLINE", "8", "0", "90", "4", "70", "1"].map(String::from));
+        for (x, y) in [(0.0, 0.0), (2.0, 0.0), (2.0, 4.0), (0.0, 4.0)] {
+            lines.extend(["10".to_string(), x.to_string(), "20".to_string(), y.to_string()]);
+        }
+        let inner = [(0.25, 0.25), (1.75, 0.25), (1.75, 3.75), (0.25, 3.75)];
+        for (k, (a, b)) in inner.iter().zip(inner.iter().cycle().skip(1)).enumerate() {
+            let end = if k == 3 { b.1 + gap } else { b.1 };
+            lines.extend(["0", "LINE", "8", "0"].map(String::from));
+            for (code, v) in [("10", a.0), ("20", a.1), ("11", b.0), ("21", end)] {
+                lines.extend([code.to_string(), v.to_string()]);
+            }
+        }
+        lines.extend(["0", "ENDSEC", "0", "EOF"].map(String::from));
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn a_dxf_drawing_becomes_a_section_with_its_inner_loops_as_holes() {
+        let dir = crate::tests::TempDir::new();
+        let path = dir.path().join("box.dxf");
+        std::fs::write(&path, box_dxf(0.0)).unwrap();
+        let mut s = with_beam(Session::default());
+        let drawn = json!({"dxf": path.to_string_lossy()});
+        let seen = preview(&s, &drawn).unwrap();
+        let r = s.execute("model.section.outline.create", &outline(drawn.clone())).unwrap();
+        // The file's inches, shown in millimetres: 2 × 4 less 1.5 × 3.5.
+        let close = |v: &serde_json::Value, want: f64| (v.as_f64().unwrap() - want).abs() < 1e-9 * want;
+        let area = (8.0 - 5.25) * 645.16;
+        assert!(close(&r["area"], area) && close(&seen["area"], area), "{r}");
+        assert!(close(&r["centroid"][0], 25.4) && close(&r["centroid"][1], 50.8), "{r}");
+        assert_eq!(s.model.section_outline("rail").unwrap().loops.len(), 2);
+
+        let refused = |p: serde_json::Value| preview(&s, &p).unwrap_err().to_string();
+        let both = refused(json!({"dxf": path.to_string_lossy(), "sketch": "Bar"}));
+        assert!(both.contains("give one of"), "{both}");
+        let holes = refused(json!({"dxf": path.to_string_lossy(), "holes": [[[0, 0], [1, 0], [0, 1]]]}));
+        assert!(holes.contains("its holes"), "{holes}");
+        std::fs::write(&path, box_dxf(0.1)).unwrap();
+        let open = refused(drawn);
+        assert!(open.contains("drawing `box.dxf` is not a section") && open.contains("without meeting another"), "{open}");
+        assert!(preview(&s, &json!({"dxf": dir.path().join("none.dxf").to_string_lossy()})).is_err());
+    }
+
+    /// The form's quiet preview reads only where the session may.
+    #[test]
+    fn a_preview_reads_no_drawing_outside_the_sessions_folder() {
+        let (inside, outside) = (crate::tests::TempDir::new(), crate::tests::TempDir::new());
+        let path = outside.path().join("box.dxf");
+        std::fs::write(&path, box_dxf(0.0)).unwrap();
+        let mut s = Session::default();
+        let drawn = json!({"dxf": path.to_string_lossy()});
+        assert!(preview(&s, &drawn).is_ok());
+        s.file_access = fieldcraft_io::roots::Roots::new(Some(inside.path()), None).unwrap();
+        assert!(preview(&s, &drawn).is_err());
     }
 
     #[test]
