@@ -503,6 +503,22 @@ pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
     positive("pressure", "Pressure", D::Stress).help("The pressure of the state.").def("0"),
 ];
 
+pub const MATERIAL_HOMOGENISE: &[Field] = &[
+    NAME,
+    reference("matrix", "Matrix", C::Material).help("The material around the fibres or particles; isotropic.").req(),
+    reference("inclusion", "Fibre or particle", C::Material)
+        .help("The material of the fibres or particles. The axis 1 of an orthotropic fibre lies along it.")
+        .req(),
+    between("fraction", "Volume fraction", D::None, 0.0, 1.0)
+        .help("The share of the volume the fibres or particles take, not of the mass. Laminates ≈ 0.5–0.65, short fibre plastics ≈ 0.1–0.3.")
+        .req(),
+    range("aspect_ratio", "Aspect ratio", D::None, fieldcraft_fem::homogenise::MIN_ASPECT, fieldcraft_fem::homogenise::MAX_ASPECT)
+        .help("Length along the axis over the diameter: 1 for particles, about 20 for short glass fibres, below 1 for platelets.")
+        .hint("continuous fibres"),
+    choice("orientation", "Orientation", super::homogenise::ORIENTATIONS)
+        .help("The material axis the fibres lie along, or evenly in every direction (an isotropic composite).")
+        .def("\"x\""),
+];
 pub const MATERIAL_PHASE_CHANGE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), PHASE_CHANGE.req()];
 pub const MATERIAL_FATIGUE: &[Field] = &[reference("name", "Material", C::Material).help("The material to change.").req(), FATIGUE.req()];
 

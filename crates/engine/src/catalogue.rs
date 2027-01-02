@@ -653,6 +653,7 @@ pub static CATALOGUE: &[Capability] = &[
             "model.material.pvt",
             "model.material.specific_volume",
             "model.material.phase_change",
+            "model.material.homogenise",
         ],
     ),
     ready("model.material.strength", "Material strength", Materials, "Materials", "Explicit yield and ultimate tensile strengths"),

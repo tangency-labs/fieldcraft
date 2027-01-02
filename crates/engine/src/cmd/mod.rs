@@ -19,6 +19,7 @@ pub(crate) mod file;
 pub(crate) mod forms;
 mod geometry;
 mod hex;
+mod homogenise;
 mod image;
 mod implicit_dynamic;
 mod initial;
@@ -225,6 +226,7 @@ pub static ALL: &[CommandSpec] = &[
     define::MATERIAL_PVT,
     define::MATERIAL_SPECIFIC_VOLUME,
     define::MATERIAL_PHASE_CHANGE,
+    homogenise::HOMOGENISE,
     define::MATERIAL_FATIGUE,
     define::SECTION_CREATE,
     define::SECTION_EDIT,

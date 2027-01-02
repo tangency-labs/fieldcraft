@@ -658,6 +658,17 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
             ("/transition_temperature", Dim::Temperature),
         ],
     ),
+    (
+        "model.material.homogenise",
+        &[
+            ("/young", Dim::Stress),
+            ("/shear", Dim::Stress),
+            ("/density", Dim::Density),
+            ("/specific_heat", Dim::SpecificHeat),
+            ("/conductivity", Dim::Conductivity),
+            ("/expansion", Dim::Expansion),
+        ],
+    ),
     ("solve.static", STATIC),
     ("solve.static.grid", STATIC_GRID),
     ("solve.nonlinear", NONLINEAR),

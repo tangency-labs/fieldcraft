@@ -13,7 +13,7 @@ constant and temperature-dependent properties, each value with its source.
 
 | | |
 |---|---|
-| **Commands** | `model.material.create`, `model.material.edit`, `model.material.strength`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.fatigue` ([fatigue](fatigue.md)), `model.material.specific_volume`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md) |
+| **Commands** | `model.material.create`, `model.material.edit`, `model.material.strength`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.fatigue` ([fatigue](fatigue.md)), `model.material.specific_volume`, `model.material.homogenise`, `model.material.delete`; `model.material.library.list` and `model.material.library.add` for the [cited material library](material-library.md) |
 | **Step procedure** | all structural and heat transfer procedures; see [Procedures](#procedures) |
 | **Solver** | `crates/fem` material kernels, used by `crates/solver` (CPU, f64) and `crates/explicit` |
 | **Method** | orthotropic compliance (Jones 1999); radial return (Simo & Hughes 1998, §3.3); multiplicative finite-strain plasticity (Simo 1992); Lagrangian logarithmic kinematic plasticity (Miehe, Apel & Lambrecht 2002); Johnson–Cook flow and fracture (Johnson & Cook 1983, 1985); decoupled hyperelasticity (Holzapfel 2000, §6.6); two-domain Tait PVT (Chang et al. 1996; Willerer et al. 2024, eqs. 1–9) |
@@ -262,6 +262,37 @@ absolute. A state where the equation gives no positive, finite volume (a pressur
 fitted range, where the bracket turns negative) is refused, as are a negative pressure and a
 temperature at or below 0 K.
 
+### Composites from their constituents (`model.material.homogenise`)
+
+Makes a new material with the effective properties of fibres or particles in a matrix, from two
+materials of the model:
+
+```json
+{"command": "model.material.homogenise", "params": {"name": "GFRP", "matrix": "Epoxy", "inclusion": "Glass",
+  "fraction": 0.6, "orientation": "x"}}
+```
+
+| Field | Value | Default | Meaning |
+|---|---|---|---|
+| `matrix`, `inclusion` | material names | — | both with elastic constants, the matrix isotropic |
+| `fraction` | 0 < f < 1 | — | the inclusions' share of the volume |
+| `aspect_ratio` | 10⁻⁴ to 10⁴ | continuous fibres | length along the axis of revolution over the diameter: 1 particles, below 1 platelets |
+| `orientation` | `x`, `y`, `z`, `random` | `x` | the material axis the inclusions lie along, or every direction evenly |
+
+The method is Mori and Tanaka's (1973, in Benveniste's form, 1987) with Eshelby's tensor of a
+spheroid: each inclusion sees the mean strain of the matrix. With T = [I + S C_m⁻¹(C_f − C_m)]⁻¹
+and A_f = T[(1 − f)I + fT]⁻¹ the stiffness is C = C_m + f(C_f − C_m)A_f. Expansion follows from
+Levin's theorem (1967), conductivity from the same mean field (Hatta & Taya 1985), density by
+volume and specific heat by mass. A random composite takes the mean of the aligned stiffness over
+all directions (Advani & Tucker 1987) and is isotropic. A property only one of the two materials
+has is left out, with a warning.
+
+It assumes perfect bonding, equal inclusions and a matrix that surrounds each of them; it is at its
+best up to moderate volume fractions. It gives no strengths, and plasticity, damage and temperature
+curves of the constituents are left out with a warning. Checked to 10⁻¹⁰ against Hashin and Rosen's
+composite cylinders (E₁, ν₁₂, G₁₂, plane strain bulk modulus), Hashin and Shtrikman's lower bounds
+(spheres), Levin's expansion and Maxwell's conductivity (`crates/fem/src/homogenise.rs` tests).
+
 ## Procedures
 
 | Material part | Linear static, frequency, buckling | Heat transfer | Nonlinear static | Explicit dynamics |
@@ -437,6 +468,7 @@ fibres next to the clamp), while the bar, yielded uniformly, unloads to zero str
 | `crates/model/src/materials.rs` | `Material`, `Elastic`, `Plastic`, `Hardening`, `Damage`, `Erosion`, `Hyperelastic`, `Thermal`, their validation |
 | `crates/model/src/pvt.rs` | `Pvt` (the two-domain Tait equation), `TaitDomain`, `Pvt::evaluate` |
 | `crates/engine/src/cmd/define.rs` | `model.material.create/edit/delete`, `model.material.plasticity`, `model.material.damage`, `model.material.pvt`, `model.material.specific_volume` |
+| `crates/fem/src/homogenise.rs`, `crates/engine/src/cmd/homogenise.rs` | the Mori–Tanaka average and its command |
 | `crates/fem/src/material.rs` | `elasticity` (isotropic, orthotropic), `von_mises`, `principal` |
 | `crates/fem/src/plasticity.rs` | `J2::from_model`, `J2::radial_return`, `J2::update`, `J2::tangent`, Johnson–Cook flow and damage |
 | `crates/fem/src/elastoplastic.rs` | finite- and small-strain J2 material points with consistent tangents |
