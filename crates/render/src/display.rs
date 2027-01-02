@@ -79,6 +79,72 @@ pub struct DisplayLine {
 pub struct BeamEdge {
     pub p: [Vec3; 2],
     pub nodes: [u32; 2],
+    /// Between two facets of a round section, along the beam: where the drawing bends, not the surface.
+    pub facet: bool,
+}
+
+/// A point of a beam's axis: where it is undeformed, how it moves and how its section turns there
+/// (small rotations, as a vector).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisPoint {
+    pub at: Vec3,
+    pub shift: Vec3,
+    pub turn: Vec3,
+}
+
+impl AxisPoint {
+    /// Where the point `offset` from the axis goes.
+    fn carries(&self, offset: Vec3) -> Vec3 {
+        self.at + self.shift + offset + self.turn.cross(offset)
+    }
+}
+
+/// Half the step of the difference a curved axis's direction is read from: as a fraction of the beam, small beside
+/// a drawn piece and far above round-off.
+const TANGENT: f64 = 1e-4;
+
+/// `v` turned as the shortest turn takes the unit vector `from` onto `to` (Rodrigues); `None` for opposite ones.
+fn turn_onto(v: Vec3, from: Vec3, to: Vec3) -> Option<Vec3> {
+    let (w, c) = (from.cross(to), from.dot(to));
+    (c > -0.5).then(|| v + w.cross(v) + w.cross(w.cross(v)) * (1.0 / (1.0 + c)))
+}
+
+/// Two points of a section, from its axis, at the share `u` of the way from `a`, their places at one end of a beam, to
+/// `b`, where the turned section at the other end has them: turned by that share of the turn between the ends, as one.
+fn between(a: [Vec3; 2], b: [Vec3; 2], u: f64) -> [Vec3; 2] {
+    let near = 1e-9 * a[0].len().max(a[1].len()); // unit-factors: a share of the distance
+    if a[0].dist(b[0]) <= near && a[1].dist(b[1]) <= near {
+        return a;
+    }
+    let frame = |[p, q]: [Vec3; 2]| {
+        let (x, z) = (p.normalized()?, p.cross(q).normalized()?);
+        Some([x, z.cross(x), z])
+    };
+    // The turn that takes one frame to the other: its axis times its sine, and its cosine (Euler's theorem).
+    let turn = frame(a).zip(frame(b)).and_then(|(f, g)| {
+        let (mut sine, mut trace) = (Vec3::ZERO, 0.0);
+        for (f, g) in f.into_iter().zip(g) {
+            sine = sine + f.cross(g) * 0.5;
+            trace += f.dot(g);
+        }
+        Some((sine.normalized()?, sine.len().atan2(0.5 * (trace - 1.0))))
+    });
+    let Some((axis, angle)) = turn else { return [0, 1].map(|k| a[k] * (1.0 - u) + b[k] * u) };
+    let (s, c) = (u * angle).sin_cos();
+    a.map(|v| v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c)))
+}
+
+/// How the lines and sections of a [`DisplayMesh`] with bent beams lie along them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BentBeams {
+    /// Each bent beam's first node and its drawn axis: at fractions from it, the point and how the
+    /// section is turned there.
+    pub axes: std::collections::BTreeMap<u32, (u32, Vec<(f64, Vec3, Vec3)>)>,
+    /// For each of [`DisplayMesh::lines`]: the fractions of its ends.
+    pub lines: Vec<[f64; 2]>,
+    /// For each of [`DisplayMesh::beam_tris`]: each corner's fraction and its place in the
+    /// undeformed section, from the axis.
+    pub tris: Vec<[(f64, Vec3); 3]>,
 }
 
 /// A node.
@@ -126,6 +192,9 @@ pub struct DisplayMesh {
     pub beam_tris: Vec<DisplayTri>,
     /// Extruded 3D edges of beam sections along beam elements.
     pub beam_edges: Vec<BeamEdge>,
+    /// Where the parts of bent beams lie on them ([`DisplayMesh::bend`]); `None` while every beam
+    /// is drawn straight between its nodes.
+    pub bent: Option<BentBeams>,
     /// Every node, in label order.
     pub nodes: Vec<DisplayNode>,
     /// Geometry surface triangles.
@@ -571,6 +640,7 @@ impl DisplayMesh {
     fn add_beam_profiles(&mut self, model: &Model, hidden: &std::collections::BTreeSet<u32>) {
         use fieldcraft_model::SectionKind;
 
+        let turns = fieldcraft_model::beam_joints::beam_turns(model);
         for section in model.sections().values() {
             let SectionKind::Beam { profile, orientation } = section.kind else { continue };
             let Ok(resolved) = model.resolve_set(&section.set) else { continue };
@@ -588,7 +658,19 @@ impl DisplayMesh {
                     let (Some(a_node), Some(b_node)) = (model.node(na), model.node(nb)) else { continue };
                     let a = Vec3::from(a_node.xyz);
                     let b = Vec3::from(b_node.xyz);
-                    extrude_beam_profile(a, b, orientation, &profile, elem_label, el.kind, [na, nb], &mut self.beam_tris, &mut self.beam_edges);
+                    // Where a curve of straight beams goes on, both stand on the one section across it.
+                    let turns = turns.get(&elem_label).copied().unwrap_or_default();
+                    extrude_beam_profile(
+                        [a, b],
+                        orientation,
+                        &profile,
+                        elem_label,
+                        el.kind,
+                        [na, nb],
+                        turns,
+                        &mut self.beam_tris,
+                        &mut self.beam_edges,
+                    );
                 }
             }
         }
@@ -761,7 +843,7 @@ impl DisplayMesh {
 
     /// The elements moved by `offset(label)` (no offset for a node it has none for): faces,
     /// edges, line elements, beam sections and nodes move, face normals follow the deformation.
-    /// A beam's section translates with its end nodes (it is not turned by their rotations).
+    /// A beam's section translates with its end nodes ([`DisplayMesh::bend`] turns and bends it).
     /// Geometry surfaces are left out (they do not deform).
     pub fn displaced(&self, offset: impl Fn(u32) -> Option<Vec3>) -> DisplayMesh {
         let at = |p: Vec3, label: u32| p + offset(label).filter(|d| d.is_finite()).unwrap_or(Vec3::ZERO);
@@ -782,7 +864,7 @@ impl DisplayMesh {
             edges: self.edges.iter().map(|e| DisplayEdge { p: [at(e.p[0], e.nodes[0]), at(e.p[1], e.nodes[1])], ..*e }).collect(),
             lines: self.lines.iter().map(|l| DisplayLine { a: at(l.a, l.nodes[0]), b: at(l.b, l.nodes[1]), ..*l }).collect(),
             beam_tris: self.beam_tris.iter().map(moved).collect(),
-            beam_edges: self.beam_edges.iter().map(|e| BeamEdge { p: [at(e.p[0], e.nodes[0]), at(e.p[1], e.nodes[1])], nodes: e.nodes }).collect(),
+            beam_edges: self.beam_edges.iter().map(|e| BeamEdge { p: [at(e.p[0], e.nodes[0]), at(e.p[1], e.nodes[1])], ..*e }).collect(),
             nodes: self.nodes.iter().map(|n| DisplayNode { label: n.label, p: at(n.p, n.label) }).collect(),
             ..Default::default()
         };
@@ -805,6 +887,126 @@ impl DisplayMesh {
         out.surface_bounds = (0..).zip(&self.surface_bounds).map(|(b, &bounds)| if self.is_context(b) { bounds } else { Aabb3::EMPTY }).collect();
         (out.bodies, out.meshed, out.colors) = (self.bodies, self.meshed.clone(), self.colors.clone());
         out
+    }
+
+    /// Draw the beams of these elements, [`DisplayMesh::displaced`] from `base`, bent: `axis` gives
+    /// a point of an element's axis at a fraction from its first node (`None`: it stays straight).
+    /// Each is drawn in `pieces` pieces, its section turning with it.
+    pub fn bend(&mut self, base: &DisplayMesh, pieces: usize, axis: &dyn Fn(u32, f64) -> Option<AxisPoint>) {
+        let pieces = pieces.max(2);
+        let mut bent = BentBeams::default();
+        // A drawn segment's part of its element: a three-node beam is drawn in two halves.
+        let mut spans = std::collections::HashMap::new();
+        for l in base.lines.iter().filter(|l| l.kind.is_beam()) {
+            let halves = l.kind.is_quadratic();
+            // The first half starts at the element's end, the second at its middle node.
+            let first = axis(l.element, 0.0).zip(axis(l.element, 0.5)).is_none_or(|(end, middle)| end.at.dist(l.a) <= middle.at.dist(l.a));
+            spans.insert(
+                (l.element, l.nodes),
+                if !halves {
+                    [0.0, 1.0]
+                } else if first {
+                    [0.0, 0.5]
+                } else {
+                    [0.5, 1.0]
+                },
+            );
+        }
+        let cuts = |[a, b]: [f64; 2]| {
+            let n = ((pieces as f64 * (b - a)).ceil() as usize).max(1);
+            (0..=n).map(move |k| a + (b - a) * k as f64 / n as f64)
+        };
+        let near = |nodes: [u32; 2], [a, b]: [f64; 2], t: f64| if t - a <= b - t { nodes[0] } else { nodes[1] };
+        let mut lines = Vec::with_capacity(self.lines.len());
+        for (drawn, l) in self.lines.iter().zip(&base.lines) {
+            let points = spans.get(&(l.element, l.nodes)).and_then(|&span| {
+                let points: Option<Vec<_>> = cuts(span).map(|t| axis(l.element, t).map(|p| (t, p.carries(Vec3::ZERO), p.turn))).collect();
+                Some((span, points.filter(|p| p.iter().all(|(_, p, turn)| p.is_finite() && turn.is_finite()))?))
+            });
+            let Some((span, points)) = points else {
+                bent.lines.push(spans.get(&(l.element, l.nodes)).copied().unwrap_or([0.0, 1.0]));
+                lines.push(*drawn);
+                continue;
+            };
+            let entry = bent.axes.entry(l.element).or_insert_with(|| (l.nodes[0], Vec::new()));
+            entry.1.extend(points.iter().skip(usize::from(!entry.1.is_empty())));
+            for w in points.windows(2) {
+                let [(t0, a, _), (t1, b, _)] = *w else { continue };
+                bent.lines.push([t0, t1]);
+                lines.push(DisplayLine { a, b, nodes: [near(l.nodes, span, t0), near(l.nodes, span, t1)], ..*l });
+            }
+        }
+        // [`extrude_beam_profile`] gives each side of a section two triangles, (a₀, a₁, b₁) and
+        // (a₀, b₁, b₀), and three edges: across each end, then along.
+        let (mut tris, mut edges) = (Vec::new(), Vec::new());
+        // The axis of the beam whose sides are being drawn: they all stand on the same points of it.
+        let mut stations: Option<(u32, [f64; 2], Vec<(f64, AxisPoint)>)> = None;
+        let sides = base.beam_tris.chunks(2).zip(base.beam_edges.chunks(3)).zip(self.beam_tris.chunks(2).zip(self.beam_edges.chunks(3)));
+        for ((flat, rim), (drawn, drawn_rim)) in sides {
+            let [one, two] = flat else { continue };
+            let nodes = [one.nodes[0], one.nodes[2]];
+            let element = one.element;
+            let offset = |p: Vec3, n: u32| base.node_position(n).map(|q| p - q);
+            // A three-node beam's section stands across its curved axis, not across the half it is drawn on.
+            let chord = base.node_position(nodes[0]).zip(base.node_position(nodes[1])).map(|(a, b)| b - a).filter(|_| one.kind.is_quadratic());
+            let across = |t: f64, offset: Vec3| {
+                let tangent = |c: Vec3| {
+                    let ends = axis(element, (t - TANGENT).max(0.0)).zip(axis(element, (t + TANGENT).min(1.0)))?;
+                    turn_onto(offset, c.normalized()?, (ends.1.at - ends.0.at).normalized()?)
+                };
+                chord.and_then(tangent).unwrap_or(offset)
+            };
+            let span = spans.get(&(element, nodes)).copied();
+            if let Some(span) = span.filter(|s| stations.as_ref().is_none_or(|(of, on, _)| (*of, on) != (element, s))) {
+                stations = cuts(span).map(|t| Some((t, axis(element, t)?))).collect::<Option<Vec<_>>>().map(|points| (element, span, points));
+            }
+            let place = |span: [f64; 2]| {
+                let (_, _, points) = stations.as_ref().filter(|(of, on, _)| (*of, *on) == (element, span))?;
+                let [a0, a1] = [offset(one.p[0], nodes[0])?, offset(one.p[1], nodes[0])?];
+                let [b0, b1] = [offset(two.p[2], nodes[1])?, offset(one.p[2], nodes[1])?];
+                // The same section at both ends of the drawn segment, or turning a little between them along a curve.
+                let ring = |(t, p): &(f64, AxisPoint)| {
+                    let u = (t - span[0]) / (span[1] - span[0]);
+                    let on = between([a0, a1], [b0, b1], u).map(|o| across(*t, o));
+                    (*t, on.map(|o| p.carries(o)), on)
+                };
+                let rings: Vec<_> = points.iter().map(ring).collect();
+                Some(rings).filter(|r| r.iter().all(|(_, p, _)| p.iter().all(|p| p.is_finite())))
+            };
+            let Some((span, rings)) = span.and_then(|s| Some((s, place(s)?))) else {
+                for (t, b) in drawn.iter().zip(flat) {
+                    let span = span.unwrap_or([0.0, 1.0]);
+                    let at = |k: usize| (if b.nodes[k] == nodes[0] { span[0] } else { span[1] }, offset(b.p[k], b.nodes[k]).unwrap_or(Vec3::ZERO));
+                    bent.tris.push([at(0), at(1), at(2)]);
+                    tris.push(*t);
+                }
+                edges.extend_from_slice(drawn_rim);
+                continue;
+            };
+            for w in rings.windows(2) {
+                let [(t0, [p0, p1], [a0, a1]), (t1, [q0, q1], [b0, b1])] = *w else { continue };
+                let (n0, n1) = (near(nodes, span, t0), near(nodes, span, t1));
+                for (p, labels, on) in
+                    [([p0, p1, q1], [n0, n0, n1], [(t0, a0), (t0, a1), (t1, b1)]), ([p0, q1, q0], [n0, n1, n1], [(t0, a0), (t1, b1), (t1, b0)])]
+                {
+                    let side = if (one.p[1] - one.p[0]).cross(one.p[2] - one.p[0]).dot(one.normal) < 0.0 { -1.0 } else { 1.0 };
+                    let normal = ((p[1] - p[0]).cross(p[2] - p[0]) * side).normalized().unwrap_or(one.normal);
+                    tris.push(DisplayTri { p, nodes: labels, normal, ..*one });
+                    bent.tris.push(on);
+                }
+                edges.push(BeamEdge { p: [p0, q0], nodes: [n0, n1], facet: rim.last().is_some_and(|e| e.facet) });
+            }
+            for ((_, ring, _), rim) in [rings.first(), rings.last()].into_iter().flatten().zip(rim) {
+                edges.push(BeamEdge { p: *ring, ..*rim });
+            }
+        }
+        for (_, axis) in bent.axes.values() {
+            for (_, p, _) in axis {
+                self.bounds.add(*p);
+                self.mesh_bounds.add(*p);
+            }
+        }
+        (self.lines, self.beam_tris, self.beam_edges, self.bent) = (lines, tris, edges, Some(bent));
     }
 }
 
@@ -867,13 +1069,13 @@ fn beam_profile_loops(profile: &fieldcraft_model::BeamProfile) -> Vec<Vec<[f64; 
 
 #[allow(clippy::too_many_arguments)]
 fn extrude_beam_profile(
-    a: Vec3,
-    b: Vec3,
+    [a, b]: [Vec3; 2],
     orientation: [f64; 3],
     profile: &fieldcraft_model::BeamProfile,
     element: u32,
     kind: ElementKind,
     nodes: [u32; 2],
+    turns: [[f64; 3]; 2],
     tris: &mut Vec<DisplayTri>,
     edges: &mut Vec<BeamEdge>,
 ) {
@@ -881,23 +1083,30 @@ fn extrude_beam_profile(
     let v = Vec3::from(orientation);
     let Some(local1) = (v - axis * v.dot(axis)).normalized() else { return };
     let local2 = axis.cross(local1);
+    let round = matches!(profile, fieldcraft_model::BeamProfile::Circle { .. } | fieldcraft_model::BeamProfile::Pipe { .. });
     for loop_pts in beam_profile_loops(profile) {
         let n = loop_pts.len();
         if n < 3 {
             continue;
         }
-        let ring = |origin: Vec3| -> Vec<Vec3> { loop_pts.iter().map(|&[y, z]| origin + local1 * y + local2 * z).collect() };
-        let ra = ring(a);
-        let rb = ring(b);
+        let ring = |origin: Vec3, turn: [f64; 3]| -> Vec<Vec3> {
+            let [across, up] = [local1, local2].map(|v| Vec3::from(fieldcraft_model::beam_joints::turned([v.x, v.y, v.z], turn)));
+            loop_pts.iter().map(|&[y, z]| origin + across * y + up * z).collect()
+        };
+        let ra = ring(a, turns[0]);
+        let rb = ring(b, turns[1]);
         for i in 0..n {
             let next = (i + 1) % n;
             let (a0, a1, b0, b1) = (ra[i], ra[next], rb[i], rb[next]);
-            let normal = (a1 - a0).cross(axis).normalized().unwrap_or(local1);
-            tris.push(DisplayTri { p: [a0, a1, b1], normal, nodes: [nodes[0], nodes[0], nodes[1]], kind, element, face: 0, wire: false });
-            tris.push(DisplayTri { p: [a0, b1, b0], normal, nodes: [nodes[0], nodes[1], nodes[1]], kind, element, face: 0, wire: false });
-            edges.push(BeamEdge { p: [a0, a1], nodes: [nodes[0]; 2] });
-            edges.push(BeamEdge { p: [b0, b1], nodes: [nodes[1]; 2] });
-            edges.push(BeamEdge { p: [a0, b0], nodes });
+            let side = (a1 - a0).cross(axis).normalized().unwrap_or(local1);
+            for (p, nodes) in [([a0, a1, b1], [nodes[0], nodes[0], nodes[1]]), ([a0, b1, b0], [nodes[0], nodes[1], nodes[1]])] {
+                // Ends turned on their cuts lean the side, and differently turned ones bend it along its diagonal.
+                let normal = if turns == [[0.0; 3]; 2] { side } else { (p[1] - p[0]).cross(p[2] - p[0]).normalized().unwrap_or(side) };
+                tris.push(DisplayTri { p, normal, nodes, kind, element, face: 0, wire: false });
+            }
+            edges.push(BeamEdge { p: [a0, a1], nodes: [nodes[0]; 2], facet: false });
+            edges.push(BeamEdge { p: [b0, b1], nodes: [nodes[1]; 2], facet: false });
+            edges.push(BeamEdge { p: [a0, b0], nodes, facet: round });
         }
     }
 }
@@ -1106,6 +1315,65 @@ mod tests {
         assert_eq!(d.lines[0].b, Vec3::new(1.0, 0.5, 0.0));
     }
 
+    /// Between two cuts turned against each other a section keeps its shape: a 2 × 4 one with its ends turned 20° each way.
+    #[test]
+    fn a_section_keeps_its_shape_between_turned_cuts() {
+        let (s, c) = 20f64.to_radians().sin_cos();
+        let turned = |v: Vec3, s: f64| Vec3::new(v.x * c - v.y * s, v.x * s + v.y * c, v.z);
+        let corners = [Vec3::new(0.0, 1.0, 2.0), Vec3::new(0.0, -1.0, 2.0), Vec3::new(0.0, -1.0, -2.0)];
+        for w in corners.windows(2) {
+            let side = [w[0], w[1]];
+            for (u, want) in [(0.0, side.map(|v| turned(v, -s))), (0.5, side), (1.0, side.map(|v| turned(v, s)))] {
+                let got = between(side.map(|v| turned(v, -s)), side.map(|v| turned(v, s)), u);
+                assert!(got.iter().zip(want).all(|(g, w)| g.dist(w) < 1e-12), "{u}: {got:?}, not {want:?}");
+            }
+        }
+    }
+
+    /// Bent, it runs on from its first end over the middle node to the second, each half once: straight, curved
+    /// and with its middle node off the middle.
+    #[test]
+    fn a_bent_three_node_beam_is_drawn_to_its_second_end() {
+        for middle in [[1.0, 0.0, 0.0], [1.0, 0.5, 0.0], [1.4, 0.0, 0.0]] {
+            let mut m = Model::default();
+            let ends = [[0., 0., 0.], [2., 0., 0.], middle];
+            for (i, p) in ends.into_iter().enumerate() {
+                m.set_node(i as u32 + 1, p).unwrap();
+            }
+            m.set_element(1, ElementKind::Beam3, vec![1, 2, 3]).unwrap();
+            m.add_set("beam", fieldcraft_model::Set { elements: vec![1], ..Default::default() }).unwrap();
+            let elastic = Some(fieldcraft_model::Elastic::Isotropic { young: 1.0, poisson: 0.0 });
+            m.add_material("Mat", fieldcraft_model::Material { elastic, ..Default::default() }).unwrap();
+            let profile = fieldcraft_model::BeamProfile::Rectangle { width: 0.1, height: 0.2 };
+            let section = fieldcraft_model::Section {
+                set: "beam".into(),
+                material: "Mat".into(),
+                kind: fieldcraft_model::SectionKind::Beam { profile, orientation: [0.0, 0.0, 1.0] },
+                formulation: Default::default(),
+                reference_point: None,
+            };
+            m.add_section("beam", section).unwrap();
+            let base = DisplayMesh::from_model(&m);
+            let axis = |_: u32, t: f64| {
+                let xi = 2.0 * t - 1.0;
+                let n = [0.5 * xi * (xi - 1.0), 0.5 * xi * (xi + 1.0), 1.0 - xi * xi];
+                let at = ends.iter().zip(n).fold(Vec3::ZERO, |s, (p, n)| s + Vec3::from(*p) * n);
+                Some(AxisPoint { at, shift: Vec3::new(0.0, 0.0, t * (1.0 - t)), turn: Vec3::ZERO })
+            };
+            let mut d = base.clone();
+            d.bend(&base, 8, &axis);
+            assert_eq!(d.lines.len(), 8);
+            assert!(d.lines[0].a.dist(Vec3::from(ends[0])) < 1e-12 && d.lines[7].b.dist(Vec3::from(ends[1])) < 1e-12, "{middle:?}: {:?}", d.lines);
+            assert!(d.lines.windows(2).all(|w| w[0].b.dist(w[1].a) < 1e-12), "{middle:?}: {:?}", d.lines);
+            assert_eq!(d.bent.as_ref().unwrap().axes[&1].1.len(), 9);
+            // Its section stands across the curve at the first end: x' = −3/2 a − 1/2 b + 2 c there.
+            let along = (Vec3::from(middle) * 2.0 - Vec3::from(ends[1]) * 0.5 - Vec3::from(ends[0]) * 1.5).normalized().unwrap();
+            let bent = d.bent.as_ref().unwrap();
+            let first: Vec<Vec3> = bent.tris.iter().flatten().filter(|(t, _)| *t == 0.0).map(|(_, offset)| *offset).collect();
+            assert!(first.len() >= 8 && first.iter().all(|o| o.len() > 0.05 && o.dot(along).abs() < 1e-3 * o.len()), "{middle:?}: {first:?}");
+        }
+    }
+
     #[test]
     fn surfaces_draw_their_face_boundaries() {
         // A unit square in two faces (one triangle each), plus a degenerate and an out-of-range
@@ -1292,6 +1560,72 @@ mod tests {
         let none = d.without_elements(&[1, 2]);
         assert!(none.tris.is_empty() && none.edges.is_empty() && none.covers_geometry());
         assert!(!DisplayMesh::default().covers_geometry());
+    }
+
+    /// An arc of straight beams is one tube: at each node within it the sections of the two beams there are the same,
+    /// undeformed and bent, and a beam that branches off keeps its own square end.
+    #[test]
+    fn an_arc_of_straight_beams_has_no_gaps() {
+        use fieldcraft_model::{BeamProfile, Elastic, Material, Section, SectionKind, Set};
+        let mut m = Model::default();
+        for k in 0..=6u32 {
+            let a = f64::from(k) * std::f64::consts::PI / 24.0;
+            m.set_node(k + 1, [3.0 * a.cos(), 3.0 * a.sin(), 0.0]).unwrap();
+        }
+        m.set_node(8, [0.0, 0.0, 0.0]).unwrap();
+        for e in 1..=6u32 {
+            m.set_element(e, ElementKind::Beam2, if e % 2 == 0 { vec![e + 1, e] } else { vec![e, e + 1] }).unwrap();
+        }
+        m.set_element(7, ElementKind::Beam2, vec![4, 8]).unwrap();
+        m.add_material("Steel", Material { elastic: Some(Elastic::Isotropic { young: 2.1e11, poisson: 0.3 }), ..Default::default() }).unwrap();
+        m.add_set("beams", Set { elements: (1..=7).collect(), ..Default::default() }).unwrap();
+        let kind = SectionKind::Beam { profile: BeamProfile::I { height: 0.3, width: 0.2, web: 0.02, flange: 0.03 }, orientation: [0.0, 0.0, 1.0] };
+        m.add_section(
+            "beams",
+            Section { set: "beams".into(), material: "Steel".into(), kind, formulation: Default::default(), reference_point: None },
+        )
+        .unwrap();
+        let flat = DisplayMesh::from_model(&m);
+        let mut bent = flat.displaced(|_| Some(Vec3::Z));
+        let at = |n: u32| Vec3::from(m.node(n).unwrap().xyz);
+        // Each triangle is lit by its own normal, the ends' turns included.
+        for t in &flat.beam_tris {
+            let own = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).normalized().unwrap();
+            assert!(own.dot(t.normal) > 1.0 - 1e-9, "element {}: {own:?}, not {:?}", t.element, t.normal);
+        }
+        bent.bend(&flat, 4, &|e, t| {
+            let n = &m.element(e)?.nodes;
+            let (a, b) = (at(n[0]), at(n[1]));
+            Some(AxisPoint { at: a + (b - a) * t, shift: Vec3::Z, turn: Vec3::ZERO })
+        });
+        for (mesh, lift) in [(&flat, Vec3::ZERO), (&bent, Vec3::Z)] {
+            // The corners of a beam's section at a node, in space: each is on one of the section's upright edges, and a
+            // bent beam's edges along it are level.
+            let corners = |n: u32| {
+                let axis = at(n) + lift;
+                let mut p: Vec<[i64; 3]> = mesh
+                    .beam_edges
+                    .iter()
+                    .filter(|b| b.nodes == [n, n] && (b.p[0] - b.p[1]).normalized().is_some_and(|d| d.z.abs() > 0.5))
+                    .flat_map(|b| b.p)
+                    .filter(|p| p.dist(axis) < 0.5)
+                    .map(|p| [p.x, p.y, p.z].map(|v| (v * 1e9).round() as i64))
+                    .collect();
+                p.sort_unstable();
+                p.dedup();
+                p.len()
+            };
+            // Two beams on one I: its 12 corners, not 24. Node 4 also holds the branch's own.
+            for n in 2..=6u32 {
+                assert_eq!(corners(n), if n == 4 { 24 } else { 12 }, "node {n}");
+            }
+        }
+        // As thick between its nodes as at them.
+        let on = &bent.bent.as_ref().unwrap().tris;
+        for (_, from) in on.iter().flatten() {
+            let corner = [(0.1f64, 0.15f64), (0.01, 0.12), (0.1, 0.12)].map(|(y, z)| y.hypot(z));
+            assert!(corner.iter().any(|c| (from.len() - c).abs() < 1e-9), "{from:?}");
+        }
     }
 
     #[test]
