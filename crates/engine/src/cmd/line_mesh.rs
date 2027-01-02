@@ -129,7 +129,7 @@ fn kind_of(p: &Value) -> Result<ElementKind> {
 }
 
 /// The sketch `name` names: its name, or `F<id>`.
-fn find_sketch<'a>(all: &'a [SketchCurves], name: &str) -> Result<&'a SketchCurves> {
+pub(super) fn find_sketch<'a>(all: &'a [SketchCurves], name: &str) -> Result<&'a SketchCurves> {
     let by_id: Vec<&SketchCurves> = all.iter().filter(|s| format!("F{}", s.sketch) == name).collect();
     if let [one] = by_id.as_slice() {
         return Ok(*one);
@@ -155,7 +155,7 @@ fn find_sketch<'a>(all: &'a [SketchCurves], name: &str) -> Result<&'a SketchCurv
 
 /// The curves `curves` names (each once), or every curve of the sketch, in the sketch's order:
 /// the order they are given in changes nothing.
-fn chosen<'a>(sketch: &'a SketchCurves, p: &Value) -> Result<Vec<&'a SketchCurve>> {
+pub(super) fn chosen<'a>(sketch: &'a SketchCurves, p: &Value) -> Result<Vec<&'a SketchCurve>> {
     let Some(list) = p.get("curves").filter(|v| !v.is_null()) else {
         return Ok(sketch.curves.iter().collect());
     };

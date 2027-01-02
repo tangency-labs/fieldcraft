@@ -43,6 +43,24 @@
 //! - The warping constant I_w = ∫ ω_s² dA, with ω_s referred to the shear centre and
 //!   ∫ ω_s dA = 0 (Pilkey 2002, ch. 6).
 //!
+//! **Shear.** The stresses of a shear force come from Saint-Venant's flexure problem on the same
+//! mesh and the same matrix (S. P. Timoshenko, J. N. Goodier, *Theory of Elasticity*, 3rd ed.,
+//! McGraw-Hill 1970, ch. 12; Pilkey 2002, ch. 6). Bending under a unit shear force changes the
+//! normal stress along the beam by p y + q z, with (p, q) = (I_y, −I_yz)/D for a force along y
+//! and (−I_yz, I_z)/D along z, so ∇·τ = −(p y + q z) with no traction on the boundary, and the
+//! cross-section's anticlastic strain makes the curl of τ, whose mean is zero (the force twists
+//! nothing on average), depend on Poisson's ratio. Both hold for
+//!
+//! τ = ∇φ₀ + n (∇φ₁ − h), n = ν / (2 (1 + ν)),
+//! h = (p (y² − z²)/2 + q y z, p y z + q (z² − y²)/2),
+//! ∫ ∇v · ∇φ₀ dA = ∫ v (p y + q z) dA and ∫ ∇v · ∇φ₁ dA = ∫ ∇v · h dA,
+//!
+//! where neither φ₀ nor φ₁ depends on the material: n is all that does. The shear areas are those
+//! of equal strain energy, A_s,ij⁻¹ = ∫ τ_i · τ_j dA for unit forces along i and j (F. Gruttmann,
+//! W. Wagner, *Shear correction factors in Timoshenko's beam theory for arbitrary shaped
+//! cross-sections*, Comput. Mech. 27:199–207, 2001), so A / A_s is a quadratic in n, and its three
+//! coefficients ([`Shear`]) serve every material.
+//!
 //! Every element is affine (its mid-side nodes at the middle of its straight sides), so
 //! the stiffness, the load and these integrals, polynomials of degree at most 4 on each element,
 //! are exact with the collapsed product rule of three points per direction
@@ -63,13 +81,13 @@ use fieldcraft_mesh::planar::{Curve, mesh_region};
 use fieldcraft_mesh::quad::{QuadOptions, oriented_loops};
 use fieldcraft_mesh::size::{UniformSize, edge_divisions};
 use fieldcraft_model::ElementKind;
+use fieldcraft_model::outline::polygon_moments;
+pub use fieldcraft_model::outline::{Geometric, MAX_POINTS};
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::ordering::fill_reducing_order;
 use crate::sparse::{Csr, NodeGraph, add_entry};
 
-/// The most points an outline (all its loops together) may have.
-pub const MAX_POINTS: usize = 100_000;
 /// The most holes an outline may have: the planar mesher's loops, less the outer one.
 pub const MAX_HOLES: usize = fieldcraft_mesh::quad::MAX_LOOPS - 1;
 
@@ -96,41 +114,33 @@ pub struct Options {
     pub max_factor_entries: usize,
 }
 
-/// The exact geometric properties of a polygonal region.
+/// The shear flexibility of a section for any Poisson's ratio ν: A / A_s = c₀ + c₁ n + c₂ n² with
+/// n = ν / (2 (1 + ν)), A the area and A_s the shear area of equal strain energy.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Geometric {
-    pub area: f64,
-    /// (y, z) of the centroid.
-    pub centroid: [f64; 2],
-    /// ∫ z² dA about the centroid.
-    pub iy: f64,
-    /// ∫ y² dA about the centroid.
-    pub iz: f64,
-    /// ∫ y z dA about the centroid.
-    pub iyz: f64,
+pub struct Shear {
+    /// For a shear force along y.
+    pub y: [f64; 3],
+    /// For a shear force along z.
+    pub z: [f64; 3],
+    /// The coupling of the two, zero when y and z are axes of symmetry.
+    pub yz: [f64; 3],
 }
 
-impl Geometric {
-    /// The angle θ (radians, in (−π/2, π/2]) from local 1 to principal axis 1, and the principal
-    /// second moments I_11 ≥ I_22: I_11 = ∫ z′² dA about axis 1, the major axis.
-    pub fn principal(&self) -> (f64, f64, f64) {
-        let radius = 0.5 * libm::hypot(self.iy - self.iz, 2.0 * self.iyz);
-        let i11 = 0.5 * (self.iy + self.iz) + radius;
-        // I_22 = det / I_11, not mean − radius: the difference loses I_22 to rounding once it is
-        // below I_11 times machine epsilon (a thin strip), the product rule keeps it. The moments
-        // are scaled by the largest first, so the products neither underflow nor overflow.
-        let scale = self.iy.abs().max(self.iz.abs()).max(self.iyz.abs());
-        let i22 = if i11 > 0.0 && scale > 0.0 && scale.is_finite() {
-            let (y, z, yz) = (self.iy / scale, self.iz / scale, self.iyz / scale);
-            (y * z - yz * yz).max(0.0) / (i11 / scale) * scale
-        } else {
-            0.0
-        };
-        (0.5 * libm::atan2(-2.0 * self.iyz, self.iy - self.iz), i11, i22)
+impl Shear {
+    /// A / A_s for shear along y and along z, and their coupling.
+    pub fn ratios(&self, poisson: f64) -> [f64; 3] {
+        let n = 0.5 * poisson / (1.0 + poisson);
+        [self.y, self.z, self.yz].map(|c| c[0] + n * (c[1] + n * c[2]))
+    }
+
+    /// The shear areas along y and along z of a section of this `area`.
+    pub fn areas(&self, area: f64, poisson: f64) -> [f64; 2] {
+        let [y, z, _] = self.ratios(poisson);
+        [area / y, area / z]
     }
 }
 
-/// What the warping function gives, on one mesh.
+/// What the warping function and the two flexure problems give, on one mesh.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Warping {
     /// Saint-Venant torsion constant J.
@@ -139,6 +149,7 @@ pub struct Warping {
     pub shear_centre: [f64; 2],
     /// Warping constant I_w about the shear centre.
     pub warping: f64,
+    pub shear: Shear,
     pub elements: usize,
     pub nodes: usize,
 }
@@ -164,6 +175,14 @@ impl SectionProperties {
         (self.coarse.warping - self.fine.warping).abs()
     }
 
+    /// The largest relative move of a shear area from the coarser mesh to the finer one, at this
+    /// Poisson's ratio.
+    pub fn shear_change(&self, poisson: f64) -> f64 {
+        let (fine, coarse) = (self.fine.shear.ratios(poisson), self.coarse.shear.ratios(poisson));
+        let change = |k: usize| (coarse[k] - fine[k]).abs() / coarse[k];
+        change(0).max(change(1))
+    }
+
     /// How far the shear centre moved from the coarser mesh to the finer one.
     pub fn shear_centre_change(&self) -> f64 {
         libm::hypot(self.coarse.shear_centre[0] - self.fine.shear_centre[0], self.coarse.shear_centre[1] - self.fine.shear_centre[1])
@@ -173,46 +192,7 @@ impl SectionProperties {
 /// The exact area, centroid and second moments of polygon loops: the outer loop first and
 /// counterclockwise, the holes clockwise (as [`oriented_loops`] gives them).
 pub fn polygon_properties(loops: &[Vec<[f64; 2]>]) -> Result<Geometric> {
-    // A reference point inside the outline's bounding box, so the first moments keep their digits.
-    let (lo, hi) = loops
-        .iter()
-        .flatten()
-        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
-    let reference = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
-    let (mut area, mut qy, mut qz) = (0.0, 0.0, 0.0);
-    for_each_edge(loops, reference, [0.0; 2], |a, b, c| {
-        area += c;
-        qy += (a[0] + b[0]) * c;
-        qz += (a[1] + b[1]) * c;
-    });
-    let area = area / 2.0;
-    if !(area > 0.0 && area.is_finite()) {
-        return Err(crate::Error::Invalid("the outline encloses no area".into()).into());
-    }
-    // The centroid relative to the reference: the second moments are taken about it before the
-    // reference is added back, which would round it away from a far-off section.
-    let shift = [qy / (6.0 * area), qz / (6.0 * area)];
-    let (mut iyy, mut izz, mut iyz) = (0.0, 0.0, 0.0);
-    for_each_edge(loops, reference, shift, |a, b, c| {
-        izz += (a[0] * a[0] + a[0] * b[0] + b[0] * b[0]) * c;
-        iyy += (a[1] * a[1] + a[1] * b[1] + b[1] * b[1]) * c;
-        iyz += (a[0] * b[1] + 2.0 * a[0] * a[1] + 2.0 * b[0] * b[1] + b[0] * a[1]) * c;
-    });
-    let centroid = [reference[0] + shift[0], reference[1] + shift[1]];
-    Ok(Geometric { area, centroid, iy: iyy / 12.0, iz: izz / 12.0, iyz: iyz / 24.0 })
-}
-
-/// `f(a, b, c)` for every edge a → b of the loops, the points relative to `origin + shift`
-/// (subtracted in that order, so a small `shift` keeps its digits), with c = a_y b_z − b_y a_z.
-fn for_each_edge(loops: &[Vec<[f64; 2]>], origin: [f64; 2], shift: [f64; 2], mut f: impl FnMut([f64; 2], [f64; 2], f64)) {
-    let at = |p: &[f64; 2]| [(p[0] - origin[0]) - shift[0], (p[1] - origin[1]) - shift[1]];
-    for l in loops {
-        for (i, p) in l.iter().enumerate() {
-            let q = l.get((i + 1) % l.len()).unwrap_or(p);
-            let (a, b) = (at(p), at(q));
-            f(a, b, a[0] * b[1] - b[0] * a[1]);
-        }
-    }
+    polygon_moments(loops).ok_or_else(|| crate::Error::Invalid("the outline encloses no area".into()).into())
 }
 
 /// The properties of the section bounded by `loops` (the outer loop first, then the holes, each
@@ -362,12 +342,35 @@ fn points_of(p: [[f64; 2]; 3], rule: &[fieldcraft_fem::quadrature::Point]) -> Re
         .collect())
 }
 
-/// The warping function on the six-node mesh of `triangles` (nodes in centroidal coordinates),
-/// and what it gives: J, the shear centre (moved back to the outline's coordinates) and I_w.
+/// The right-hand sides of one section: the warping function ω, then φ₀ and φ₁ of the flexure
+/// by a force along y, and the same along z.
+const FIELDS: usize = 5;
+
+/// (p, q) of a unit shear force along y and along z: the normal stress changes by p y + q z
+/// per unit length of beam.
+fn bending_gradients(geometric: &Geometric) -> Result<[[f64; 2]; 2]> {
+    let Geometric { iy, iz, iyz, .. } = *geometric;
+    let d = iy * iz - iyz * iyz;
+    if !(d > 0.0) {
+        return Err(crate::Error::Internal(format!("the section's second moments are singular (I_y I_z − I_yz² = {d})")).into());
+    }
+    Ok([[iy / d, -iyz / d], [-iyz / d, iz / d]])
+}
+
+/// The field h of the flexure by a force with the bending gradient `g`, at (y, z).
+fn anticlastic(g: [f64; 2], [y, z]: [f64; 2]) -> [f64; 2] {
+    let (half, yz) = (0.5 * (y * y - z * z), y * z);
+    [g[0] * half + g[1] * yz, g[0] * yz - g[1] * half]
+}
+
+/// The warping function and the flexure functions on the six-node mesh of `triangles` (nodes in
+/// centroidal coordinates), and what they give: J, the shear centre (moved back to the outline's
+/// coordinates), I_w and the shear flexibility.
 fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3]], max_factor_entries: usize) -> Result<Warping> {
     let six = quadratic(&mut nodes, triangles)?;
     let n = nodes.len();
     let rule = Rule::TriConical(3).points();
+    let gradients = bending_gradients(geometric)?;
     let corners = |t: &[u32; 6]| -> Result<[[f64; 2]; 3]> { Ok([point(&nodes, t[0])?, point(&nodes, t[1])?, point(&nodes, t[2])?]) };
 
     // Node 0 is held at ω = 0; the rest are numbered in a fill-reducing order.
@@ -391,15 +394,21 @@ fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3
     }
     let idx: Vec<usize> = free.adjacency.concat();
     let mut k = Csr { n: neq, val: vec![0.0; idx.len()], ptr, idx };
-    let mut f = vec![0.0; neq];
+    let mut loads = vec![vec![0.0; neq]; FIELDS];
     for t in &six {
         let at = points_of(corners(t)?, &rule)?;
         for q in &at {
+            let bending = gradients.map(|g| g[0] * q.yz[0] + g[1] * q.yz[1]);
+            let h = gradients.map(|g| anticlastic(g, q.yz));
             for (i, vi) in t.iter().enumerate() {
                 let Some(ei) = eq.get(*vi as usize).copied().flatten() else { continue };
                 let gi = q.grad[i];
-                if let Some(fi) = f.get_mut(ei) {
-                    *fi += q.weight * (q.yz[1] * gi[0] - q.yz[0] * gi[1]);
+                let along = |h: [f64; 2]| gi[0] * h[0] + gi[1] * h[1];
+                let terms = [q.yz[1] * gi[0] - q.yz[0] * gi[1], q.n[i] * bending[0], along(h[0]), q.n[i] * bending[1], along(h[1])];
+                for (load, term) in loads.iter_mut().zip(terms) {
+                    if let Some(fi) = load.get_mut(ei) {
+                        *fi += q.weight * term;
+                    }
                 }
                 for (j, vj) in t.iter().enumerate() {
                     let Some(ej) = eq.get(*vj as usize).copied().flatten() else { continue };
@@ -418,39 +427,51 @@ fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3
             crate::Error::Internal(format!("the warping stiffness is singular at equation {column} with one node held"))
         }
     })?;
-    factor.solve(&mut f)?;
-    let mut omega = vec![0.0; n];
-    for (v, e) in eq.iter().enumerate() {
-        if let (Some(e), Some(w)) = (e, omega.get_mut(v)) {
-            *w = f.get(*e).copied().unwrap_or(0.0);
-        }
-    }
+    factor.solve_many(&mut loads.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>())?;
+    // Each field at every node, zero at the held one.
+    let mut fields = loads.iter().map(|f| eq.iter().map(|e| e.and_then(|e| f.get(e).copied()).unwrap_or(0.0)).collect::<Vec<f64>>());
+    let mut field = || fields.next().ok_or_else(|| crate::Error::Internal("a section field is missing".into()));
+    let omega = field()?;
+    let flexure = [[field()?, field()?], [field()?, field()?]];
 
     // ∫ ω dA, J, ∫ y ω dA and ∫ z ω dA.
     let value = |t: &[u32; 6], q: &At, w: &[f64]| -> f64 { t.iter().zip(&q.n).map(|(v, ni)| ni * w.get(*v as usize).copied().unwrap_or(0.0)).sum() };
+    let gradient = |t: &[u32; 6], q: &At, w: &[f64]| -> [f64; 2] {
+        t.iter().zip(&q.grad).fold([0.0; 2], |g, (v, gi)| {
+            let wv = w.get(*v as usize).copied().unwrap_or(0.0);
+            [g[0] + gi[0] * wv, g[1] + gi[1] * wv]
+        })
+    };
+    let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
     let (mut mean, mut torsion, mut iwy, mut iwz) = (0.0, 0.0, 0.0, 0.0);
+    // ∫ τ_i · τ_j dA as coefficients of 1, n and n², for the forces (y, y), (z, z) and (y, z).
+    let mut energy = [[0.0; 3]; 3];
     for t in &six {
         for q in &points_of(corners(t)?, &rule)? {
             let w = value(t, q, &omega);
-            let mut grad = [0.0; 2];
-            for (v, gi) in t.iter().zip(&q.grad) {
-                let wv = omega.get(*v as usize).copied().unwrap_or(0.0);
-                grad[0] += gi[0] * wv;
-                grad[1] += gi[1] * wv;
-            }
+            let grad = gradient(t, q, &omega);
             let (dy, dz) = (grad[0] - q.yz[1], grad[1] + q.yz[0]);
             mean += q.weight * w;
             torsion += q.weight * (dy * dy + dz * dz);
             iwy += q.weight * q.yz[0] * w;
             iwz += q.weight * q.yz[1] * w;
+            // τ = a + n b of each unit force.
+            let [y, z] = [0, 1].map(|k| {
+                let (h, b) = (anticlastic(gradients[k], q.yz), gradient(t, q, &flexure[k][1]));
+                (gradient(t, q, &flexure[k][0]), [b[0] - h[0], b[1] - h[1]])
+            });
+            for (sum, (i, j)) in energy.iter_mut().zip([(y, y), (z, z), (y, z)]) {
+                sum[0] += q.weight * dot(i.0, j.0);
+                sum[1] += q.weight * (dot(i.0, j.1) + dot(i.1, j.0));
+                sum[2] += q.weight * dot(i.1, j.1);
+            }
         }
     }
+    let [y, z, yz] = energy.map(|c| c.map(|v| v * geometric.area));
+    let shear = Shear { y, z, yz };
     let mean = mean / geometric.area;
     let Geometric { iy, iz, iyz, .. } = *geometric;
     let d = iy * iz - iyz * iyz;
-    if !(d > 0.0) {
-        return Err(crate::Error::Internal(format!("the section's second moments are singular (I_y I_z − I_yz² = {d})")).into());
-    }
     let (ys, zs) = ((iyz * iwy - iz * iwz) / d, (iy * iwy - iyz * iwz) / d);
     // ω_s = ω − z_s y + y_s z, with ∫ ω_s dA = 0 (the linear part has no mean about the centroid).
     let omega_s: Vec<f64> = omega.iter().zip(&nodes).map(|(w, p)| w - mean - zs * p[0] + ys * p[1]).collect();
@@ -462,8 +483,9 @@ fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3
         }
     }
     let c = geometric.centroid;
-    let result = Warping { torsion, shear_centre: [c[0] + ys, c[1] + zs], warping, elements: six.len(), nodes: n };
-    if ![torsion, warping, result.shear_centre[0], result.shear_centre[1]].iter().all(|v| v.is_finite()) || !(torsion > 0.0) {
+    let result = Warping { torsion, shear_centre: [c[0] + ys, c[1] + zs], warping, shear, elements: six.len(), nodes: n };
+    let finite = [torsion, warping, result.shear_centre[0], result.shear_centre[1]].iter().chain(energy.iter().flatten()).all(|v| v.is_finite());
+    if !finite || !(torsion > 0.0 && shear.y[0] > 0.0 && shear.z[0] > 0.0) {
         return Err(crate::Error::Internal(format!("the warping solution is not usable: {result:?}")).into());
     }
     Ok(result)
