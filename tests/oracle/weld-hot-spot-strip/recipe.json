@@ -1,0 +1,23 @@
+[
+ {"command": "mesh.block", "params": {"body": "Behind", "kind": "hex20", "divisions": [5, 2, 3], "edges": [], "faces": {"6": "root", "2": "top"}, "corners": [[0, 0, 0], [20, 0, 0], [20, 4, 0], [0, 4, 0], [0, 0, 10], [20, 0, 10], [20, 4, 10], [0, 4, 10]]}},
+ {"command": "mesh.block", "params": {"body": "Front", "kind": "hex20", "divisions": [10, 2, 3], "edges": [{"corners": [5, 8], "name": "toe"}], "faces": {"4": "end", "2": "top"}, "corners": [[20, 0, 0], [60, 0, 0], [60, 4, 0], [20, 4, 0], [20, 0, 10], [60, 0, 10], [60, 4, 10], [20, 4, 10]]}},
+ {"command": "model.set.create", "params": {"name": "root", "geometry": [{"body": "Behind", "face": "root"}]}},
+ {"command": "model.set.create", "params": {"name": "end", "geometry": [{"body": "Front", "face": "end"}]}},
+ {"command": "model.set.create", "params": {"name": "toe", "geometry": [{"body": "Front", "edge": "toe"}]}},
+ {"command": "model.set.create", "params": {"name": "front", "geometry": [{"body": "Front", "face": "top"}]}},
+ {"command": "model.set.create", "params": {"name": "all", "geometry": [{"body": "Behind"}, {"body": "Front"}]}},
+ {"command": "model.material.create", "params": {"name": "Mat", "elastic": {"type": "isotropic", "young": 210000, "poisson": 0}}},
+ {"command": "model.section.create", "params": {"name": "plate", "set": "all", "material": "Mat", "kind": {"type": "solid"}}},
+ {"command": "model.reference_point.create", "params": {"name": "End", "xyz": [60, 2, 5]}},
+ {"command": "model.coupling.create", "params": {"name": "grip", "reference_point": "End", "set": "end", "kind": "kinematic"}},
+ {"command": "model.boundary_condition.create", "params": {"name": "clamp", "type": "fixed", "target": {"set": "root"}}},
+ {"command": "model.load.create", "params": {"name": "pull", "type": "force", "target": {"reference_point": "End"}, "vector": [4000, 0, 0]}},
+ {"command": "model.load.create", "params": {"name": "bend", "type": "moment", "target": {"reference_point": "End"}, "vector": [0, 4000, 0]}},
+ {"command": "model.step.create", "params": {"name": "Pull", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["pull"]}},
+ {"command": "model.step.create", "params": {"name": "Bend", "procedure": {"type": "static"}, "boundary_conditions": ["clamp"], "loads": ["bend"]}},
+ {"command": "solve.static", "params": {"step": "Pull"}},
+ {"command": "solve.static", "params": {"step": "Bend"}},
+ {"command": "results.weld_fatigue", "params": {"toe": "toe", "surface": "front", "thickness": 10, "range": {"to": "Pull"}, "cycles": 500000, "class": {"range_at_2e6": "100 MPa", "slope": 3, "source": "a made-up class"}}, "id": "pull"},
+ {"command": "results.weld_fatigue", "params": {"toe": "toe", "surface": "front", "thickness": 10, "range": {"to": "Bend"}, "cycles": 500000, "class": {"range_at_2e6": "100 MPa", "slope": 3, "source": "a made-up class"}}, "id": "bend"},
+ {"command": "results.weld_fatigue", "params": {"toe": "toe", "surface": "front", "thickness": 10, "range": {"from": "Bend", "to": "Pull"}, "cycles": 500000, "class": {"range_at_2e6": "100 MPa", "slope": 3, "source": "a made-up class"}}, "id": "between"}
+]
