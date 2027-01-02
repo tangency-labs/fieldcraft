@@ -16,6 +16,12 @@ impl Rgb {
     fn f(self) -> [f64; 3] {
         [self.0 as f64 / 255.0, self.1 as f64 / 255.0, self.2 as f64 / 255.0]
     }
+
+    /// The colour a share `t` (0–1) of the way to `other`, channel by channel.
+    pub fn mix(self, other: Rgb, t: f64) -> Rgb {
+        let mix = |x: u8, y: u8| (f64::from(x) + (f64::from(y) - f64::from(x)) * t).round().clamp(0.0, 255.0) as u8;
+        Rgb(mix(self.0, other.0), mix(self.1, other.1), mix(self.2, other.2))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,28 +33,48 @@ pub struct SceneTri {
     /// Unit normals at the corners, for smooth shading (a tessellated curved surface); `None`
     /// shades the triangle flat with `normal`.
     pub normals: Option<[Vec3; 3]>,
+    /// The colour says what the face is and is no result's: lit as a model's, whatever
+    /// [`Scene::lighting`] does with a contour's faces beside it.
+    pub plain: bool,
+    /// The corners' colours, blended across the triangle (a smooth contour); `None` draws it all in `color`.
+    pub colors: Option<[Rgb; 3]>,
 }
 
 impl SceneTri {
     /// A flat-shaded triangle.
     pub const fn flat(p: [Vec3; 3], normal: Vec3, color: Rgb) -> SceneTri {
-        SceneTri { p, normal, color, normals: None }
+        SceneTri { p, normal, color, normals: None, colors: None, plain: false }
     }
 
     /// The normal shading uses at a point `q` of the triangle: interpolated between the corner
     /// normals when it has them (barycentric in the triangle's plane), else its own.
     pub fn normal_at(&self, q: Vec3) -> Vec3 {
         let Some(n) = self.normals else { return self.normal };
+        let Some([w0, w1, w2]) = self.weights(q) else { return self.normal };
+        (n[0] * w0 + n[1] * w1 + n[2] * w2).normalized().unwrap_or(self.normal)
+    }
+
+    /// The colour at a point `q` of the triangle: mixed from the corners' when it has them, else its own.
+    pub fn color_at(&self, q: Vec3) -> Rgb {
+        let (Some(c), Some(w)) = (self.colors, self.weights(q)) else { return self.color };
+        let [r, g, b] = [|c: Rgb| c.0, |c: Rgb| c.1, |c: Rgb| c.2].map(|channel| {
+            let sum: f64 = c.iter().zip(w).map(|(c, w)| f64::from(channel(*c)) * w).sum();
+            sum.round().clamp(0.0, 255.0) as u8
+        });
+        Rgb(r, g, b)
+    }
+
+    /// The shares of the corners at a point `q` (barycentric in the triangle's plane); `None` without an area.
+    fn weights(&self, q: Vec3) -> Option<[f64; 3]> {
         let [a, b, c] = self.p;
         let total = (b - a).cross(c - a);
         let area = total.dot(total);
         if !(area > 0.0) {
-            return self.normal;
+            return None;
         }
         let w0 = (c - b).cross(q - b).dot(total) / area;
         let w1 = (a - c).cross(q - c).dot(total) / area;
-        let w2 = 1.0 - w0 - w1;
-        (n[0] * w0 + n[1] * w1 + n[2] * w2).normalized().unwrap_or(self.normal)
+        Some([w0, w1, 1.0 - w0 - w1])
     }
 }
 
@@ -101,15 +127,16 @@ pub struct Scene {
     pub background: Option<(Rgb, Rgb)>,
     /// Scene radius around the camera target, for the clipping planes.
     pub radius: f64,
-    /// Draw the opaque triangles with their own colours, unlit: a flat model's contour shows
-    /// exactly its legend's colours (lighting one plane carries no shape).
-    pub unlit: bool,
+    /// How the opaque triangles are lit.
+    pub lighting: Lighting,
 }
 
 impl Scene {
     /// Add `other`'s primitives (not its background or radius) to this scene.
     pub fn append(&mut self, other: Scene) {
-        self.tris.extend(other.tris);
+        // Faces lit as a model's stay so beside a contour's.
+        let plain = other.lighting == Lighting::Lit;
+        self.tris.extend(other.tris.into_iter().map(|t| SceneTri { plain: t.plain || plain, ..t }));
         self.fills.extend(other.fills);
         self.lines.extend(other.lines);
         self.points.extend(other.points);
@@ -130,6 +157,43 @@ impl Scene {
             p.size *= pixels_per_point;
         }
     }
+}
+
+/// How a scene's opaque triangles are lit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lighting {
+    /// A key light, a fill and a highlight ([`shade`]).
+    #[default]
+    Lit,
+    /// A contour: a face turned to the eye has its legend's colour, one turned away is a little
+    /// darker ([`shade_contour`]).
+    Contour,
+    /// Their own colours: a flat model's contour (lighting one plane carries no shape).
+    Unlit,
+}
+
+impl Lighting {
+    /// The colour of a surface with normal `n` seen along `view_dir` (toward the eye).
+    pub fn color(self, n: Vec3, view_dir: Vec3, base: [f64; 3]) -> [f64; 3] {
+        match self {
+            Lighting::Lit => shade(n, view_dir, base),
+            Lighting::Contour => shade_contour(n, view_dir, base),
+            Lighting::Unlit => base,
+        }
+    }
+}
+
+/// How much darker than its legend's colour a contour's face gets as it turns edge-on. Colours
+/// carry the result, so the shading may not turn one band's into another's: at this depth every
+/// shaded band is still closest (in CIELAB) to its own swatch, rounded to a pixel's levels, up to
+/// the most bands a legend has (25, a signed field's, fail from 0.085 on; the engine's view tests check it).
+pub const CONTOUR_SHADE: f64 = 0.08;
+
+/// The colour of a contour's surface with normal `n` seen along `view_dir`: `base` facing the eye,
+/// [`CONTOUR_SHADE`] darker edge-on, no highlight. The GPU shader computes the same.
+pub fn shade_contour(n: Vec3, view_dir: Vec3, base: [f64; 3]) -> [f64; 3] {
+    let k = 1.0 - CONTOUR_SHADE * (1.0 - n.dot(view_dir).abs().min(1.0));
+    base.map(|c| c * k)
 }
 
 /// The lit colour of a surface with normal `n` seen along `view_dir` (toward the eye). The GPU
@@ -326,17 +390,24 @@ fn draw_layers(scene: &Scene, overlays: &[&Scene], cam: &Camera, w: usize, h: us
         let corner = |p: Vec3| if overlay { biased(p, 0.5) } else { project(p) };
         let (Some(a), Some(b), Some(cc)) = (corner(t.p[0]), corner(t.p[1]), corner(t.p[2])) else { continue };
         let allowance = if overlay { OVERLAY_DEPTH } else { 0.0 };
-        let base = t.color.f();
-        let lit = |n: Vec3| if scene.unlit { base } else { shade(n, view_dir, base) };
-        let flat = lit(t.normal);
-        // Smooth faces: the corners lit by their own normals, blended across (Gouraud).
-        let corners = t.normals.map(|n| n.map(lit));
+        // An overlay marks faces, it colours no result.
+        let lighting = if overlay || t.plain { Lighting::Lit } else { scene.lighting };
+        let lit = |n: Vec3, c: Rgb| lighting.color(n, view_dir, c.f());
+        let flat = lit(t.normal, t.color);
+        // Smooth faces and colours: the corners lit by their own normals and colours, blended across (Gouraud).
+        let corners = (t.normals.is_some() || t.colors.is_some()).then(|| {
+            let (normals, colors) = (t.normals.unwrap_or([t.normal; 3]), t.colors.unwrap_or([t.color; 3]));
+            [0, 1, 2].map(|k| lit(normals[k], colors[k]))
+        });
         raster_tri_weights(a, b, cc, sw, sh, |x, y, z, w| {
             if let Some(d) = c.depth.get_mut(y * sw + x)
                 && z < *d + allowance
             {
                 *d = d.min(z);
-                let col = corners.map_or(flat, |k| std::array::from_fn(|i| w[0] * k[0][i] + w[1] * k[1][i] + w[2] * k[2][i]));
+                let col = corners.map_or(flat, |k| {
+                    let w = proj.shares(t.p, w);
+                    std::array::from_fn(|i| w[0] * k[0][i] + w[1] * k[1][i] + w[2] * k[2][i])
+                });
                 c.put(x, y, col, 1.0);
             }
         });
@@ -574,6 +645,8 @@ mod tests {
                 normal: Vec3::new(0.0, -1.0, 0.0),
                 color: Rgb(200, 30, 30),
                 normals: None,
+                plain: false,
+                colors: None,
             }],
             radius: 20.0,
             ..Default::default()
@@ -590,10 +663,26 @@ mod tests {
         cam.set_view(StandardView::Front);
         let px = |c: &Canvas| c.rgba[(32 * c.w + 32) * 4..(32 * c.w + 32) * 4 + 3].to_vec();
         let lit = px(&render(&scene, &cam, 64, 64).unwrap());
-        scene.unlit = true;
+        scene.lighting = Lighting::Unlit;
         let flat = px(&render(&scene, &cam, 64, 64).unwrap());
         assert_eq!(flat, vec![221, 221, 221]);
         assert_ne!(lit, flat);
+        // A contour is a little darker on a slanted face, and its own colour on one facing the eye.
+        scene.lighting = Lighting::Contour;
+        let slanted = px(&render(&scene, &cam, 64, 64).unwrap());
+        assert!(slanted[0] < 221 && slanted[0] >= 202 && slanted.iter().all(|c| *c == slanted[0]), "{slanted:?}");
+        // A face that carries no result is lit as a model's beside it, and so is an overlay's, and a
+        // model's face added to a contour.
+        let mut plain = scene.clone();
+        plain.tris[0].plain = true;
+        assert_eq!(px(&render(&plain, &cam, 64, 64).unwrap()), lit);
+        let marks = Scene { tris: scene.tris.clone(), radius: scene.radius, ..Scene::default() };
+        assert_eq!(px(&render_layers(&scene, &[&marks], &cam, 64, 64).unwrap()), lit);
+        let mut joined = Scene { lighting: Lighting::Contour, radius: scene.radius, ..Scene::default() };
+        joined.append(marks);
+        assert_eq!(px(&render(&joined, &cam, 64, 64).unwrap()), lit);
+        scene.tris[0].normal = cam.back();
+        assert_eq!(px(&render(&scene, &cam, 64, 64).unwrap()), vec![221, 221, 221]);
     }
 
     #[test]
@@ -654,6 +743,29 @@ mod tests {
         scene.lines[0].b.y = 0.0;
         let on = render(&scene, &cam, 64, 64).unwrap();
         assert!(px(&on)[0] < 60, "on the face: {:?}", px(&on));
+    }
+
+    /// Colours are blended over the triangle, not over its picture: a pixel of one that runs away from the eye has the
+    /// colour of the point seen there.
+    #[test]
+    fn corner_colours_are_blended_in_perspective() {
+        // Front view looks along +y: the far edge is ten times as far from the eye as the near corners.
+        let p = [Vec3::new(-2.0, -20.0, -2.0), Vec3::new(2.0, -20.0, -2.0), Vec3::new(0.0, 70.0, 20.0)];
+        let colors = Some([Rgb(255, 0, 0), Rgb(0, 255, 0), Rgb(0, 0, 255)]);
+        let tri = SceneTri { colors, ..SceneTri::flat(p, Vec3::new(0.0, -1.0, 0.0), Rgb(9, 9, 9)) };
+        let scene = Scene { tris: vec![tri], radius: 100.0, lighting: Lighting::Unlit, ..Scene::default() };
+        let mut cam = Camera { distance: 30.0, fov: 0.9, ..Default::default() };
+        cam.set_view(StandardView::Front);
+        let c = render(&scene, &cam, 800, 800).unwrap();
+        let proj = Projector::new(&cam, 800.0, 800.0, scene.radius);
+        for w in [[0.3, 0.3, 0.4], [0.2, 0.3, 0.5], [0.1, 0.1, 0.8]] {
+            let q = p[0] * w[0] + p[1] * w[1] + p[2] * w[2];
+            let at = proj.screen(q).unwrap();
+            let i = (at[1] as usize * c.w + at[0] as usize) * 4;
+            let (drawn, want) = (&c.rgba[i..i + 3], tri.color_at(q));
+            let off = drawn.iter().zip([want.0, want.1, want.2]).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(off <= Some(12), "{w:?}: {drawn:?}, not {want:?}");
+        }
     }
 
     /// An overlay face repeating a scene face covers it; one behind another face does not show.

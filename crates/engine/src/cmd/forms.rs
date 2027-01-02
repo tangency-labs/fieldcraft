@@ -4620,6 +4620,7 @@ pub const CONTOUR: &[Field] = &[
     SOLVED,
     choice("field", "Field", CONTOUR_FIELDS).help("The result shown as colours.").req().def("\"von_mises\""),
     int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    flag("smooth", "Smooth colours").help("Let the colours run into each other instead of drawing bands. The values stay the same.").def("false"),
     group(
         "range",
         "Legend range",
@@ -4824,6 +4825,70 @@ pub const RESULTS_PATH: &[Field] = &[
     int("frame", "Frame", 0, 1_000_000_000).help("A stored field frame; empty means final state."),
     int("mode", "Mode", 1, 1_000_000).help("Frequency results only; empty means mode 1."),
     path("path", "CSV file", true).help("Optional distance,x,y,z,value CSV in display units; gaps have empty values."),
+];
+pub const RESULTS_BEAM_DIAGRAM: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set).help("Only this set's beams.").hint("every beam"),
+    labels("elements", "Elements", LabelOf::Element).help("Beam element labels, instead of a set."),
+    int("stations", "Points per element", 2, 101)
+        .help("Evenly spaced along each element, both ends included; peaks of the bending moments are added.")
+        .def("5"),
+    path("path", "CSV file", true).help("Optional table in display units, a row per point: member,element,s,x,y,z,N,V_y,V_z,T,M_y,M_z."),
+];
+pub const RESULTS_BEAM_STRESS: &[Field] = &[
+    SOLVED,
+    reference("set", "Set", C::Set).help("Only this set's beams. Von Mises and normal stress from all six section forces.").hint("every beam"),
+    labels("elements", "Elements", LabelOf::Element).help("Beam element labels, instead of a set."),
+    path("path", "CSV file", true)
+        .help("Optional table in display units, a row per point: member,element,s,x,y,z,stress_max,stress_min,von_mises,safety_factor."),
+];
+pub const RESULTS_BEAM_SECTION: &[Field] = &[
+    SOLVED,
+    int("element", "Element", 1, u32::MAX as i64).help("A beam element: the cut goes through the member it is in.").req(),
+    num("s", "Distance", D::Length)
+        .help("Of the cut from the member's start; where its von Mises stress is largest when empty.")
+        .hint("the worst cut"),
+    choice("side", "Side", &[("after", "After"), ("before", "Before")]).help("At a joint between two elements: of which one.").def("\"after\""),
+    choice("quantity", "Stress", &[("von_mises", "Von Mises"), ("normal", "Normal"), ("shear", "Shear"), ("utilisation", "Utilisation")])
+        .help("The stress shown over the section.")
+        .def("\"von_mises\""),
+];
+pub const RESULTS_BEAM_SHOW: &[Field] = &[
+    SOLVED,
+    choice(
+        "quantity",
+        "Quantity",
+        &[
+            ("von_mises", "Von Mises stress"),
+            ("stress", "Normal stress (no shear or torsion)"),
+            ("utilisation", "Von Mises stress / yield"),
+            ("N", "Axial force N"),
+            ("V_y", "Shear force V_y"),
+            ("V_z", "Shear force V_z"),
+            ("T", "Torque T"),
+            ("M_y", "Bending moment M_y"),
+            ("M_z", "Bending moment M_z"),
+            ("none", "None"),
+        ],
+    )
+    .help("Moments are drawn on the tension side.")
+    .hint("the one shown, at first M_y"),
+    reference("set", "Set", C::Set).help("Only this set's beams.").hint("every beam"),
+    flag("diagram", "Diagrams").help("Draw the curve along each member.").def("true"),
+    flag("members", "Coloured members").help("Draw the members in the legend's colours.").def("false"),
+    flag("labels", "Peak values").help("Write each member's largest and smallest value.").def("true"),
+    num("size", "Size", D::None).help("Height of the largest value as a share of the model's size, 0.01 to 1.").def("0.1"),
+    int("bands", "Bands", 2, 24).help("Number of colour bands.").def("12"),
+    flag("smooth", "Smooth colours").help("Let the colours run into each other instead of drawing bands. The values stay the same.").def("false"),
+    group(
+        "range",
+        "Legend range",
+        &[
+            num("min", "Min", D::None).help("Values below it take the lowest colour.").hint("the smallest value"),
+            num("max", "Max", D::None).help("Values above it are drawn in the over colour.").hint("the largest value"),
+        ],
+    )
+    .help("Limit a stress's legend, in the display units; empty follows the values."),
 ];
 pub const RESULTS_FATIGUE: &[Field] = &[
     SOLVED,
@@ -5097,6 +5162,8 @@ mod tests {
         "no saved view",
         "cannot be subtracted",
         "no render",
+        "no beam elements",
+        "has no beams",
     ];
 
     /// Fill top-level required names (a fresh one) and references (the first existing item).

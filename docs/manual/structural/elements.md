@@ -447,6 +447,14 @@ z = x × y (its `height` direction).
   box (thin-walled): J = Σ b t³/3 (open I) and Bredt's 4 A_m² t / p (closed box); shear areas the
   walls parallel to the shear (the web for shear along z, 5/6 of the flanges along y) (Pilkey
   2002, ch. 6).
+- **Torsion is Saint-Venant's alone**, GJ/L with both ends free to warp; there is no warping degree of
+  freedom. A section that warps, held against it at an end, is stiffer: with a = √(E I_w/(G J)) a
+  cantilever held at its root twists by 1 − tanh(L/a)/(L/a) of T L/(G J) (Vlasov 1961). For an I of
+  200 × 100 × 6 × 10 mm in steel a is 0.70 m, and the real twist is 1/7 of the solved one at 0.5 m, 1/2.7 at
+  1 m and 1/1.2 at 4 m. Round sections do not warp, and boxes and solid ones little.
+- **One axis.** The nodes lie on the centroid, which must also be the shear centre: shear does not twist
+  the beam, and axial force does not bend it. Sections with the two apart (a channel, an angle) are not
+  supported yet.
 - **2D models.** A beam in the XY plane of a 2D model keeps the rows and columns Ux, Uy, Rz of these matrices: the
   plane frame element (Przemieniecki 1968, §5.6), axial EA/L and bending with I_y and the shear area along z, the
   profile's `height` in the plane. The orientation is along Z, so Z is a principal axis of the profile and the block

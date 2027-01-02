@@ -66,6 +66,24 @@ fn open_routes_step_and_iges_to_the_design_command() {
     }
 }
 
+/// A call refused for `bands`, `smooth` or `range` without a field changes nothing shown first.
+#[test]
+fn show_results_refuses_colours_without_a_field_first() {
+    let mut s = server();
+    for c in fieldcraft_engine::sample::cantilever_mesh().as_array().unwrap() {
+        ok(&mut s, "execute", c.clone());
+    }
+    ok(&mut s, "solve", json!({"analysis": "static"}));
+    let before = ok(&mut s, "show_results", json!({"field": "von_mises", "deformed": true, "scale": 7}));
+    for (key, value) in [("bands", json!(5)), ("smooth", json!(true)), ("range", json!({"min": 0, "max": 1}))] {
+        let mut a = json!({"deformed": false});
+        a[key] = value;
+        let (text, err) = call(&mut s, "show_results", a);
+        assert!(err && text.contains("go with `field`"), "{key}: {text}");
+    }
+    assert_eq!(ok(&mut s, "show_results", json!({"field": "von_mises"})), before);
+}
+
 #[test]
 fn initialize_lists_tools_and_resources() {
     let mut s = server();
