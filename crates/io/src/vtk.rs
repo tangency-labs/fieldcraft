@@ -55,7 +55,9 @@ pub enum Location {
 }
 
 /// A data array: `components` values per point or cell, in point (node label) or cell (element
-/// label) order. Integer fields are written as `Int32`; non-finite values are written as 0.
+/// label) order. Integer fields are written as `Int32`. Every value must be finite, except at the
+/// points the field [`HAS_RESULT`] marks 0: those have none, and a non-finite value there is
+/// written as 0.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
     pub name: String,
@@ -77,6 +79,26 @@ pub enum Encoding {
 /// Most components a field may have (a 3×3 tensor).
 pub const MAX_COMPONENTS: usize = 9;
 
+/// The integer point field that says which points have results (1) and which hold a padding 0 (0).
+pub const HAS_RESULT: &str = "has_result";
+
+/// Refuse a value that is not finite where there should be one: written as 0 it would read as a
+/// physical zero. `labels` are the points' or cells' labels.
+fn check_samples(f: &Field, labels: &[u32], has_result: Option<&Field>) -> Result<()> {
+    for (k, (row, label)) in f.values.chunks(f.components.max(1)).zip(labels).enumerate() {
+        let Some(bad) = row.iter().find(|v| !v.is_finite()) else { continue };
+        if has_result.and_then(|h| h.values.get(k)).is_some_and(|h| *h == 0.0) {
+            continue;
+        }
+        let place = match f.location {
+            Location::Point => "node",
+            Location::Cell => "element",
+        };
+        return Err(Error::Invalid(format!("field `{}` has no finite value at {place} {label} ({bad}): nothing is written", f.name)));
+    }
+    Ok(())
+}
+
 /// The model's node labels in point order and element labels in cell order.
 pub fn points_and_cells(model: &Model) -> (Vec<u32>, Vec<u32>) {
     (model.nodes().keys().copied().collect(), model.elements().keys().copied().collect())
@@ -93,17 +115,23 @@ pub fn write_vtu(model: &Model, fields: &[Field], field_data: &[(&str, f64)], en
 /// numbers are written as given: the caller expresses them in those units.
 pub fn write_vtu_in(model: &Model, fields: &[Field], field_data: &[(&str, f64)], encoding: Encoding, units: &[(String, String)]) -> Result<String> {
     let (nodes, elements) = points_and_cells(model);
+    let has_result = fields.iter().find(|f| f.name == HAS_RESULT && f.location == Location::Point && f.components == 1);
     for f in fields {
-        let count = match f.location {
-            Location::Point => nodes.len(),
-            Location::Cell => elements.len(),
+        let (labels, mask) = match f.location {
+            Location::Point => (&nodes, has_result),
+            Location::Cell => (&elements, None),
         };
+        let count = labels.len();
         if f.components == 0 || f.components > MAX_COMPONENTS {
             return Err(Error::Invalid(format!("field `{}` has {} components (1 to {MAX_COMPONENTS})", f.name, f.components)));
         }
         if Some(f.values.len()) != count.checked_mul(f.components) {
             return Err(Error::Invalid(format!("field `{}` has {} values for {count} tuples of {}", f.name, f.values.len(), f.components)));
         }
+        check_samples(f, labels, mask)?;
+    }
+    if let Some((name, v)) = field_data.iter().find(|(_, v)| !v.is_finite()) {
+        return Err(Error::Invalid(format!("the value `{name}` is not finite ({v}): nothing is written")));
     }
     let index = |label: u32| nodes.binary_search(&label).map_err(|_| Error::Invalid(format!("an element uses missing node {label}")));
     let mut connectivity: Vec<i64> = Vec::new();
@@ -721,7 +749,7 @@ mod tests {
         let (tag, text) = array(&xml, "displacement");
         assert!(tag.contains("type=\"Float64\"") && tag.contains("NumberOfComponents=\"3\""), "{tag}");
         assert_eq!(numbers(text).len(), 12);
-        assert_eq!(array(&xml, "von_mises").1, "0.1 0.0 3e-12 1e300", "shortest round trip; NaN as 0");
+        assert_eq!(array(&xml, "von_mises").1, "0.1 0.0 3e-12 1e300", "shortest round trip; the missing row's NaN as 0");
         assert!(array(&xml, "has_result").0.contains("Int32"));
         let cell = &xml[xml.find("<CellData>").unwrap()..xml.find("</CellData>").unwrap()];
         assert!(cell.contains("Name=\"damage\"") && !cell.contains("displacement"));
@@ -732,6 +760,35 @@ mod tests {
         assert!(write_vtu(&m, &[f("short", Location::Point, 3, vec![1.0])], &[], Encoding::Ascii).is_err());
         assert!(write_vtu(&m, &[f("none", Location::Cell, 0, vec![])], &[], Encoding::Ascii).is_err());
         assert!(write_vtu(&m, &[f("a\"<b", Location::Cell, 1, vec![1.0])], &[], Encoding::Ascii).unwrap().contains("Name=\"a&quot;&lt;b\""));
+    }
+
+    /// A NaN or an infinity where a point or cell has a result is refused in both encodings; in a
+    /// row marked missing it is padding, beside a physical zero that keeps its mark (#1911).
+    #[test]
+    fn a_value_that_is_not_finite_is_refused_unless_its_row_is_missing() {
+        let m = one(ElementKind::Tet4);
+        let nodes = points_and_cells(&m).0;
+        let f = |name: &str, location, values: Vec<f64>, integer| Field { name: name.into(), location, components: 1, values, integer };
+        let mask = |second: f64| f(HAS_RESULT, Location::Point, vec![1.0, second, 1.0, 1.0], true);
+        for encoding in [Encoding::Ascii, Encoding::Base64] {
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let stress = f("von_mises", Location::Point, vec![0.0, bad, 1.0, 2.0], false);
+                for fields in [vec![mask(1.0), stress.clone()], vec![stress.clone()]] {
+                    let e = write_vtu(&m, &fields, &[], encoding).unwrap_err().to_string();
+                    assert!(e.contains("`von_mises`") && e.contains(&format!("node {}", nodes[1])), "{e}");
+                }
+                let padded = write_vtu(&m, &[mask(0.0), stress], &[], encoding).unwrap();
+                let zero = f("von_mises", Location::Point, vec![0.0, 0.0, 1.0, 2.0], false);
+                assert_eq!(padded, write_vtu(&m, &[mask(0.0), zero], &[], encoding).unwrap());
+                if encoding == Encoding::Ascii {
+                    assert_eq!((array(&padded, "von_mises").1, array(&padded, HAS_RESULT).1), ("0.0 0.0 1.0 2.0", "1 0 1 1"));
+                }
+                // The points' mask says nothing about cells, and whole-dataset values have none.
+                let e = write_vtu(&m, &[mask(0.0), f("damage", Location::Cell, vec![bad], false)], &[], encoding).unwrap_err().to_string();
+                assert!(e.contains("`damage`") && e.contains("element 7"), "{e}");
+                assert!(write_vtu(&m, &[], &[("time", bad)], encoding).unwrap_err().to_string().contains("`time`"));
+            }
+        }
     }
 
     #[test]

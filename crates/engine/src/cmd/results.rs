@@ -74,7 +74,7 @@ pub const REACTIONS: CommandSpec = CommandSpec {
 pub const EXPORT_VTU: CommandSpec = CommandSpec {
     id: "results.export.vtu",
     label: "Export VTU",
-    params: r#"{"step": "Load", "path": "out.vtu" | "out.vti" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary", "slice": false} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0, as are values that are not finite). A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity, pressure and vorticity per frame; `.pvd` frames); with `slice: true` the slice `results.slice` shows instead, as triangles with those fields averaged at the nodes and interpolated onto the plane as point data (without the hidden cells; whole when a section view cuts the picture). Fluid steps on a lattice write their grid as VTK image data, a `.vti` path (one frame, the last) or `out_0000.vti`, … beside a `.pvd`, with cell arrays velocity, pressure, solid (1 in cells that are not fluid, where velocity and pressure are 0) and, when the frames have them, temperature, fill and density. Replies {files, bytes, points, cells}"#,
+    params: r#"{"step": "Load", "path": "out.vtu" | "out.vti" | "out.pvd", "mode": 1, "frames": "all|last", "encoding": "ascii|binary", "slice": false} — writes a solved step as VTK XML unstructured grids for ParaView: the mesh (points in node label order, cells in element label order, arrays `node_label` and `element_label`), the step's nodal fields as point data and per-element fields as cell data. Static: displacement, rotation (with shells or beams), reaction, stress (6 components in VTK order XX, YY, ZZ, XY, YZ, XZ), von_mises, temperature (coupled steps); nonlinear static: displacement per frame, with stress and von_mises when the step's `output` requests stress and, with a plastic material, plastic_strain (the equivalent plastic strain averaged at the nodes over the plastic elements) and cell plastic_strain_max (the largest at each element's integration points) when it requests plastic_strain, the final fields on the last; frequency: mode_shape, with mode, frequency and eigenvalue as field data; explicit: displacement and velocity per frame, cell stress, plastic_strain, damage, eroded; heat: temperature per frame, heat_flux on the last. Point array `has_result` is 0 at nodes the step has no values for (written as 0), and a node that only springs, masses or connectors have holds 0 in temperature; a value that is not finite anywhere else is refused, naming its field, node or element and frame, and no file is written or replaced. A `.vtu` path writes one state (the last frame, or `mode`, default 1); a `.pvd` path writes every frame or mode (`frames: "last"` only the last) as `out_0000.vtu`, … beside it and the collection listing each with its time (load factor, mode number). `encoding` ascii (default) or binary (inline base64). Finite-volume steps write their cells (velocity, pressure and vorticity per frame; `.pvd` frames); with `slice: true` the slice `results.slice` shows instead, as triangles with those fields averaged at the nodes and interpolated onto the plane as point data (without the hidden cells; whole when a section view cuts the picture). Fluid steps on a lattice write their grid as VTK image data, a `.vti` path (one frame, the last) or `out_0000.vti`, … beside a `.pvd`, with cell arrays velocity, pressure, solid (1 in cells that are not fluid, where velocity and pressure are 0) and, when the frames have them, temperature, fill and density. Replies {files, bytes, points, cells}"#,
     form: Some(super::forms::EXPORT_VTU),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -1300,6 +1300,8 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(too_big(least));
         }
     }
+    // Springs, masses and connectors conduct nothing: a node that only they have has no temperature, stored as 0.
+    let conducting: std::collections::BTreeSet<u32> = s.model.elements().values().flat_map(|e| e.nodes.iter().copied()).collect();
     let build = |state: State| -> Result<(f64, String)> {
         if let (Some(f), State::Frame(k)) = (lattice, state) {
             return lattice_frame(f, k, &display, encoding);
@@ -1309,10 +1311,15 @@ fn export_vtu(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(c) => fluid_forces::slice_fields(&s.model, f, &c.points, k, &display)?,
                 None => fluid_forces::frame_fields(f, k, &display)?,
             },
-            _ => vtu_fields(&r, state, &nodes, &elements, &display),
+            _ => vtu_fields(&r, state, &nodes, &elements, &conducting, &display),
         };
         let data: Vec<(&str, f64)> = data.iter().map(|(n, v)| (*n, *v)).collect();
-        Ok((time, vtk::write_vtu_in(model, &fields, &data, encoding, &units)?))
+        let text = vtk::write_vtu_in(model, &fields, &data, encoding, &units).map_err(|e| match state {
+            State::Frame(k) => EngineError::Params(format!("frame {k} of step `{step}`: {e}")),
+            State::Mode(m) => EngineError::Params(format!("mode {m} of step `{step}`: {e}")),
+            State::Final => EngineError::Params(format!("step `{step}`: {e}")),
+        })?;
+        Ok((time, text))
     };
     // The last state has the most fields: its size times the count estimates the output before
     // anything is written (a lattice's frames were summed above); the files are counted as they are
@@ -1402,12 +1409,13 @@ fn scalars(values: &[f64]) -> Vec<[f64; 1]> {
 }
 
 /// The fields of one state of a result, its time (load factor, mode number), its field data and
-/// the units of each, every value in `display`.
+/// the units of each, every value in `display`. Only the nodes `conducting` have temperatures.
 fn vtu_fields(
     r: &crate::StepResult,
     state: State,
     nodes: &[u32],
     elements: &[u32],
+    conducting: &std::collections::BTreeSet<u32>,
     display: &fieldcraft_model::DisplaySystem,
 ) -> (f64, Vec<fieldcraft_io::vtk::Field>, Vec<(&'static str, f64)>, Vec<(String, String)>) {
     use crate::results::Quantity as Q;
@@ -1422,6 +1430,7 @@ fn vtu_fields(
         Plain,
     }
     let heat = matches!(r.kind(), Kind::Heat(_));
+    let has_result: Vec<bool> = nodes.iter().map(|n| r.nodes().binary_search(n).is_ok()).collect();
     let mut add = |name: &str, location: Location, components: usize, mut values: Vec<f64>, integer: bool| {
         let unit = match name {
             "displacement" => Unit::Of(Q::Length),
@@ -1437,9 +1446,19 @@ fn vtu_fields(
         };
         match unit {
             Unit::Of(q) => {
-                // A node without a result keeps its 0 (`has_result` says which).
-                for v in values.iter_mut().filter(|v| **v != 0.0) {
-                    *v = crate::results::shown(q, *v, display);
+                // A node without a result keeps its 0 (`has_result` says which); a zero that is a
+                // result converts like any other, 0 K to -273.15 °C. One that cannot be converted
+                // is not a number, which the writer refuses.
+                for (row, tuple) in values.chunks_mut(components.max(1)).enumerate() {
+                    if location == Location::Point && !has_result.get(row).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    if name == "temperature" && !nodes.get(row).is_some_and(|n| conducting.contains(n)) {
+                        continue;
+                    }
+                    for v in tuple {
+                        *v = crate::results::shown(q, *v, display);
+                    }
                 }
                 units.push((name.to_string(), display.symbol(q).to_string()));
             }
@@ -1448,8 +1467,7 @@ fn vtu_fields(
         }
         fields.push(Field { name: name.into(), location, components, values, integer });
     };
-    let on = |labels: &[u32]| -> Vec<f64> { nodes.iter().map(|n| if labels.binary_search(n).is_ok() { 1.0 } else { 0.0 }).collect() };
-    add("has_result", Location::Point, 1, on(r.nodes()), true);
+    add(fieldcraft_io::vtk::HAS_RESULT, Location::Point, 1, has_result.iter().map(|h| f64::from(u8::from(*h))).collect(), true);
     let point = Location::Point;
     let cell = Location::Cell;
     let time = match (r.kind(), state) {
@@ -1934,6 +1952,50 @@ mod tests {
         let e = s.execute("results.export.vtu", &json!({"step": "Load", "path": none})).unwrap_err().to_string();
         assert!(e.contains("the model changed since step `Load` was solved"), "{e}");
         assert!(!dir.join("none.vtu").exists() && !dir.join("x.vtk").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Absolute temperatures convert at 0 K too, a node without a result keeps its padding 0, and
+    /// a value that is not finite is refused with its place, leaving the earlier file (#1911).
+    #[test]
+    fn export_vtu_converts_every_temperature_and_refuses_what_is_not_finite() {
+        let dir = scratch("samples");
+        let out = dir.join("out.vtu").to_string_lossy().into_owned();
+        let mut s = Session::default();
+        s.execute("file.sample", &json!({"name": "cantilever"})).unwrap();
+        s.execute("solve.static", &json!({"step": "Load"})).unwrap();
+        let mut result = crate::StepResult::clone(s.latest_result("Load").unwrap().0);
+        let crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(st)) = &mut result else { panic!("a static result") };
+        let mut kelvin = vec![300.0; st.nodes.len()];
+        (kelvin[0], kelvin[1]) = (0.0, 273.15);
+        kelvin[3] = 0.0;
+        st.temperature = Some(kelvin);
+        let second = st.nodes[1];
+        // The mesh's nodes and one the result does not have.
+        let mut nodes = result.nodes().to_vec();
+        nodes.push(u32::MAX);
+        // The fourth node is a spring's alone.
+        let conducting = nodes.iter().copied().filter(|n| *n != nodes[3]).collect();
+        let (_, fields, _, _) = vtu_fields(&result, State::Final, &nodes, &[], &conducting, s.units());
+        let of = |name: &str| &fields.iter().find(|f| f.name == name).unwrap().values;
+        let t = of("temperature");
+        assert!((t[0] + 273.15).abs() < 1e-9 && t[1].abs() < 1e-9 && (t[2] - 26.85).abs() < 1e-9 && t[3] == 0.0, "{:?}", &t[..4]);
+        assert_eq!((t.last(), of("has_result").last(), of("has_result")[0]), (Some(&0.0), Some(&0.0), 1.0));
+
+        s.store_result(result.clone());
+        s.execute("results.export.vtu", &json!({"step": "Load", "path": out})).unwrap();
+        let before = std::fs::read(&out).unwrap();
+        for bad in [f64::NAN, f64::INFINITY] {
+            let mut broken = result.clone();
+            let crate::StepResult::Implicit(fieldcraft_solver::StepResult::Static(st)) = &mut broken else { panic!("a static result") };
+            st.stress[1][2] = bad;
+            s.store_result(broken);
+            for encoding in ["ascii", "binary"] {
+                let e = s.execute("results.export.vtu", &json!({"step": "Load", "path": out, "encoding": encoding})).unwrap_err().to_string();
+                assert!(e.contains("step `Load`") && e.contains("`stress`") && e.contains(&format!("node {second} ")), "{e}");
+                assert_eq!(std::fs::read(&out).unwrap(), before, "the earlier file stays");
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

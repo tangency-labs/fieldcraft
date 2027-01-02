@@ -286,7 +286,10 @@ nodes to points `at`) with the principal stresses, and with `elements` per eleme
 `results.contour` draws `displacement`, `displacement_x/y/z`, `von_mises`,
 `max/mid/min_principal` and `stress_xx` … `stress_yz`; `results.reactions` sums reaction forces
 and moments over sets about a point; `results.export.vtu` writes displacement, rotation, reaction,
-stress and von Mises for ParaView.
+stress and von Mises for ParaView. A value that is not finite where a node or element has a result is
+refused, naming the field and the place, and no file is written; nodes without a result hold 0 and are
+marked 0 in `has_result`. In a coupled step a node that only springs, masses or connectors have has no
+temperature: its `temperature` is 0 in any unit.
 
 ## Worked example
 
