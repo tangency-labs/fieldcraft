@@ -79,7 +79,20 @@ struct HistoryRef<'a> {
     frames: Vec<FrameRef<'a>>,
     iterations: usize,
     critical_points: &'a [nonlinear::CriticalPoint],
-    end_state: &'a nonlinear::EndState,
+    end_state: EndStateRef<'a>,
+}
+
+/// An end state as `MCRSLT14`..`MCRSLT16` hold it: before structural body forces and pipe pressures.
+#[derive(serde::Serialize)]
+struct EndStateRef<'a> {
+    u: &'a [f64],
+    committed: &'a [Vec<f64>],
+    contact: &'a [fieldcraft_solver::contact::Committed],
+    external: &'a [f64],
+    dead_external: &'a [f64],
+    internal: &'a [f64],
+    follower_mags: &'a std::collections::BTreeMap<String, f64>,
+    temperatures: Option<&'a (Vec<f64>, Vec<f64>)>,
 }
 
 /// A frame as kind 0 holds it: before the equivalent plastic strain.
@@ -114,7 +127,16 @@ impl<'a> StaticRef<'a> {
                 .collect(),
             iterations: h.iterations,
             critical_points: &h.critical_points,
-            end_state: &h.end_state,
+            end_state: EndStateRef {
+                u: &h.end_state.u,
+                committed: &h.end_state.committed,
+                contact: &h.end_state.contact,
+                external: &h.end_state.external,
+                dead_external: &h.end_state.dead_external,
+                internal: &h.end_state.internal,
+                follower_mags: &h.end_state.follower_mags,
+                temperatures: h.end_state.temperatures.as_ref(),
+            },
         });
         Self {
             step: &r.step,

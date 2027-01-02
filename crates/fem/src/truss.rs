@@ -20,6 +20,20 @@
 //!   with engineering shear strains), so stresses of trusses and solids read the same way and
 //!   the axial force is N = A tᵀ σ t.
 //!
+//! **Total Lagrangian (nonlinear geometry).** Along the reference arc with tangent t = X′/J₀
+//! and deformed slope g = x′/J₀ = t + Σ (Nᵢ′/J₀) uᵢ (M. A. Crisfield, *Non-linear Finite
+//! Element Analysis of Solids and Structures*, vol. 1, Wiley 1991; K.-J. Bathe, *Finite
+//! Element Procedures*, 2nd ed., 2014, ch. 6):
+//!
+//! - thermal stretch λ_θ = 1 + Σ αₖ tₖ² ΔT (multiplicative split λ = λ_m λ_θ, V. A. Lubarda,
+//!   Appl. Mech. Rev. 57(2):95–108, 2004),
+//! - mechanical Green–Lagrange strain E_m = ½ (g·g / λ_θ² − 1) and second Piola–Kirchhoff axial
+//!   stress S_m = E E_m per thermally expanded reference area,
+//! - internal forces f_a = ∫ A₀ (S_m / λ_θ) (N_a′/J₀) g ds₀ and symmetric consistent tangent
+//!   K_ab = ∫ A₀ (N_a′/J₀)(N_b′/J₀) ((E / λ_θ³) g ⊗ g + (S_m / λ_θ) I₃) ds₀,
+//! - Cauchy axial stress σ = λ_m S_m and total logarithmic strain ln |g| along the deformed unit
+//!   tangent g / |g|.
+//!
 //! The rules are Gauss–Legendre with two points for rod2 and three for rod3: exact for the
 //! stiffness and mass of a straight member, and the usual full integration of a curved one.
 //! Material: the Young's modulus of an isotropic material; the truss knows no other constant.
@@ -30,6 +44,7 @@ use crate::basis::Basis;
 use crate::dense::Matrix;
 use crate::dof::{DofSet, ElementDofs};
 use crate::element::{PointStress, ThermalStrain};
+use crate::finite::{Finite, Kinematics, Temperature};
 use crate::quadrature::gauss_legendre;
 use crate::{Error, Result};
 
@@ -280,6 +295,140 @@ impl<'a> Truss<'a> {
             .zip(strains.into_iter().zip(thermal))
             .map(|(p, (e, th))| PointStress { xyz: p.xyz, strain: uniaxial(e, p.tangent, 2.0), stress: uniaxial(young * (e - th), p.tangent, 1.0) })
             .collect())
+    }
+
+    /// Thermal stretches λ_θ = 1 + ε_th at each integration point.
+    fn thermal_stretches(&self, thermal: Option<&Temperature>) -> Result<Vec<f64>> {
+        let Some(t) = thermal else {
+            return Ok(vec![1.0; self.points()?.len()]);
+        };
+        t.check(self.nodes())?;
+        self.points()?
+            .iter()
+            .map(|p| {
+                let dt: f64 = p.n.iter().zip(&t.nodal).map(|(a, temp)| a * (temp - t.reference)).sum();
+                let eps = (0..3).map(|k| t.alpha[k] * p.tangent[k] * p.tangent[k]).sum::<f64>() * dt;
+                let stretch = 1.0 + eps;
+                if !(stretch > 0.0 && stretch.is_finite()) {
+                    return Err(Error::Degenerate(format!("the thermal stretch {stretch} of a truss is not positive")));
+                }
+                Ok(stretch)
+            })
+            .collect()
+    }
+
+    /// Total Lagrangian (or small-strain) internal forces and consistent tangent for nodal
+    /// displacements `u`.
+    pub fn nonlinear(&self, young: f64, area: f64, u: &[[f64; 3]], kin: Kinematics, thermal: Option<&Temperature>, tangent: bool) -> Result<Finite> {
+        if !(young > 0.0 && young.is_finite()) {
+            return Err(Error::Invalid(format!("Young's modulus must be positive and finite, got {young}")));
+        }
+        if !(area > 0.0 && area.is_finite()) {
+            return Err(Error::Invalid(format!("cross-sectional area must be positive and finite, got {area}")));
+        }
+        let n = self.nodes();
+        if u.len() != n {
+            return Err(Error::Invalid(format!("{} displacements for a {}", u.len(), self.kind.name())));
+        }
+        if u.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("displacements must be finite".into()));
+        }
+        if kin == Kinematics::Small {
+            let th = thermal
+                .map(|t| {
+                    t.check(n)?;
+                    Ok::<_, Error>(ThermalStrain { alpha: t.alpha, delta: t.nodal.iter().map(|v| v - t.reference).collect() })
+                })
+                .transpose()?;
+            let k = self.stiffness(young, area)?;
+            let flat: Vec<f64> = u.iter().flatten().copied().collect();
+            let mut force = k.mul_vec(&flat);
+            if let Some(th) = th {
+                for (f, th_f) in force.iter_mut().zip(self.thermal_load(young, area, &th)?.into_iter().flatten()) {
+                    *f -= th_f;
+                }
+            }
+            return Ok(Finite { force, tangent: tangent.then_some(k) });
+        }
+        let stretches = self.thermal_stretches(thermal)?;
+        let mut force = vec![0.0; 3 * n];
+        let mut k = tangent.then(|| Matrix::zeros(3 * n));
+        for (p, lambda_th) in self.points()?.iter().zip(stretches) {
+            let w = p.weight * p.jacobian * area;
+            let g: [f64; 3] = std::array::from_fn(|c| p.tangent[c] + (0..n).map(|i| p.ds[i] * u[i][c]).sum::<f64>());
+            let g_sq = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+            let g_norm = g_sq.sqrt();
+            if !(g_norm > FOLDED && g_norm.is_finite()) {
+                return Err(Error::Degenerate("a truss element collapsed to zero length".into()));
+            }
+            let e_m = 0.5 * (g_sq / (lambda_th * lambda_th) - 1.0);
+            let s_m = young * e_m;
+            let f_factor = w * s_m / lambda_th;
+            for a in 0..n {
+                for c in 0..3 {
+                    if let Some(slot) = force.get_mut(3 * a + c) {
+                        *slot += f_factor * p.ds[a] * g[c];
+                    }
+                }
+            }
+            if let Some(k) = k.as_mut() {
+                let c_mat = w * young / (lambda_th * lambda_th * lambda_th);
+                for a in 0..n {
+                    for b in 0..n {
+                        let ds_ab = p.ds[a] * p.ds[b];
+                        for r in 0..3 {
+                            for c in 0..3 {
+                                let entry = ds_ab * (c_mat * g[r] * g[c] + if r == c { f_factor } else { 0.0 });
+                                k.add(3 * a + r, 3 * b + c, entry);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(Finite { force, tangent: k })
+    }
+
+    /// Cauchy stress and logarithmic strain (total Lagrangian) or small-strain stress and strain at
+    /// each integration point.
+    pub fn nonlinear_stresses(&self, young: f64, u: &[[f64; 3]], kin: Kinematics, thermal: Option<&Temperature>) -> Result<Vec<PointStress>> {
+        if !(young > 0.0 && young.is_finite()) {
+            return Err(Error::Invalid(format!("Young's modulus must be positive and finite, got {young}")));
+        }
+        let n = self.nodes();
+        if u.len() != n {
+            return Err(Error::Invalid(format!("{} displacements for a {}", u.len(), self.kind.name())));
+        }
+        if u.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("displacements must be finite".into()));
+        }
+        if kin == Kinematics::Small {
+            let th = thermal
+                .map(|t| {
+                    t.check(n)?;
+                    Ok::<_, Error>(ThermalStrain { alpha: t.alpha, delta: t.nodal.iter().map(|v| v - t.reference).collect() })
+                })
+                .transpose()?;
+            return self.stresses_with(young, u, th.as_ref());
+        }
+        let stretches = self.thermal_stretches(thermal)?;
+        self.points()?
+            .iter()
+            .zip(stretches)
+            .map(|(p, lambda_th)| {
+                let g: [f64; 3] = std::array::from_fn(|c| p.tangent[c] + (0..n).map(|i| p.ds[i] * u[i][c]).sum::<f64>());
+                let g_norm = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+                if !(g_norm > FOLDED && g_norm.is_finite()) {
+                    return Err(Error::Degenerate("a truss element collapsed to zero length".into()));
+                }
+                let t_cur = g.map(|c| c / g_norm);
+                let lambda_m = g_norm / lambda_th;
+                let e_m = 0.5 * (lambda_m * lambda_m - 1.0);
+                let sigma = lambda_m * young * e_m;
+                let eps_log = libm::log(g_norm);
+                Ok(PointStress { xyz: p.xyz, strain: uniaxial(eps_log, t_cur, 2.0), stress: uniaxial(sigma, t_cur, 1.0) })
+            })
+            .collect()
     }
 
     /// Integration-point values extrapolated to the nodes (the polynomial through the points,
@@ -538,5 +687,69 @@ mod tests {
             assert!((a - b).abs() < 1e-9 * 2e5 * 2.0 * eps, "{a} vs {b}");
         }
         assert!(truss.thermal_load(2e5, 2.0, &ThermalStrain { alpha, delta: vec![1.0] }).is_err());
+    }
+
+    #[test]
+    fn total_lagrangian_truss_is_objective_and_tangent_is_exact() {
+        use crate::rotation::{apply, exp_so3};
+        let (young, area) = (2.1e5, 1.5);
+        for kind in [ElementKind::Rod2, ElementKind::Rod3] {
+            let x = if kind == ElementKind::Rod2 {
+                vec![[0.5, -1.0, 2.0], [3.5, 1.0, 3.0]]
+            } else {
+                // Curved 3-node bar.
+                vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [2.0, 0.6, 0.3]]
+            };
+            let t = Truss::new(kind, &x).unwrap();
+            // 1. Large rigid rotation + translation: zero force and zero stress.
+            let q = exp_so3([0.7, -1.1, 0.9]);
+            let u_rigid: Vec<[f64; 3]> = x
+                .iter()
+                .map(|p| {
+                    let rot = apply(&q, p);
+                    [rot[0] - p[0] + 5.0, rot[1] - p[1] - 3.0, rot[2] - p[2] + 2.0]
+                })
+                .collect();
+            let res_rigid = t.nonlinear(young, area, &u_rigid, Kinematics::Finite, None, true).unwrap();
+            assert!(res_rigid.force.iter().all(|v| v.abs() < 1e-9), "{kind:?}: {:?}", res_rigid.force);
+            for p in t.nonlinear_stresses(young, &u_rigid, Kinematics::Finite, None).unwrap() {
+                assert!(p.stress.iter().all(|s| s.abs() < 1e-9), "{kind:?}: {:?}", p.stress);
+                assert!(p.strain.iter().all(|e| e.abs() < 1e-13), "{kind:?}: {:?}", p.strain);
+            }
+            // 2. Consistent tangent matches central finite differences of internal force, including thermal strain.
+            let u: Vec<[f64; 3]> = x.iter().enumerate().map(|(i, _)| [0.15 * (i as f64 + 1.0), -0.08 * i as f64, 0.12 * (i as f64)]).collect();
+            let temp = Temperature { alpha: [1.2e-5, 2.0e-5, 1.5e-5], reference: 20.0, nodal: vec![120.0; x.len()] };
+            let r = t.nonlinear(young, area, &u, Kinematics::Finite, Some(&temp), true).unwrap();
+            let kt = r.tangent.unwrap();
+            let eps = 1e-7;
+            let scale = r.force.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(young * area);
+            for j in 0..kt.n {
+                let (mut up, mut um) = (u.clone(), u.clone());
+                up[j / 3][j % 3] += eps;
+                um[j / 3][j % 3] -= eps;
+                let fp = t.nonlinear(young, area, &up, Kinematics::Finite, Some(&temp), false).unwrap().force;
+                let fm = t.nonlinear(young, area, &um, Kinematics::Finite, Some(&temp), false).unwrap().force;
+                for i in 0..kt.n {
+                    let fd = (fp[i] - fm[i]) / (2.0 * eps);
+                    assert!((kt.get(i, j) - fd).abs() < 1e-7 * scale, "{kind:?} ({i},{j}): {} vs {fd}", kt.get(i, j));
+                }
+            }
+            // 3. Zero displacement and no thermal strain recovers linear stiffness.
+            let r0 = t.nonlinear(young, area, &vec![[0.0; 3]; x.len()], Kinematics::Finite, None, true).unwrap();
+            let klin = t.stiffness(young, area).unwrap();
+            for i in 0..klin.n {
+                for j in 0..klin.n {
+                    assert!((r0.tangent.as_ref().unwrap().get(i, j) - klin.get(i, j)).abs() < 1e-12 * young * area);
+                }
+            }
+            // 4. Collapsed bar and hostile parameters are refused cleanly.
+            let collapsed = vec![[0.0; 3]; x.len()];
+            let u_collapse: Vec<[f64; 3]> = x.iter().map(|p| [-p[0], -p[1], -p[2]]).collect();
+            assert_eq!(collapsed.len(), x.len());
+            assert!(matches!(t.nonlinear(young, area, &u_collapse, Kinematics::Finite, None, false), Err(Error::Degenerate(_))));
+            assert!(t.nonlinear(-young, area, &u, Kinematics::Finite, None, false).is_err());
+            assert!(t.nonlinear(young, 0.0, &u, Kinematics::Finite, None, false).is_err());
+            assert!(t.nonlinear(young, area, &[[f64::NAN; 3]], Kinematics::Finite, None, false).is_err());
+        }
     }
 }
