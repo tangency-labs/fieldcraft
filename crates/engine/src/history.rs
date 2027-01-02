@@ -48,6 +48,8 @@ const DESIGN_BYTES: usize = 16 << 20;
 pub(crate) struct State {
     model: Model,
     design: Option<Arc<Design>>,
+    mesh_bases: std::collections::BTreeMap<String, Arc<crate::MeshBodyBase>>,
+    world_bases: std::collections::BTreeMap<fieldcraft_model::MovedWorldItem, Arc<crate::WorldItemBase>>,
     surfaces: Vec<Arc<TaggedSurface>>,
     sources: fieldcraft_io::Geometry,
     revision: u64,
@@ -351,6 +353,8 @@ impl Session {
         State {
             model: self.model.clone(),
             design: self.design.clone(),
+            mesh_bases: self.mesh_bases.clone(),
+            world_bases: self.world_bases.clone(),
             surfaces: self.surfaces.clone(),
             sources: self.sources.clone(),
             revision: self.revision,
@@ -392,6 +396,8 @@ impl Session {
         State {
             model: std::mem::replace(&mut self.model, state.model),
             design: std::mem::replace(&mut self.design, state.design),
+            mesh_bases: std::mem::replace(&mut self.mesh_bases, state.mesh_bases),
+            world_bases: std::mem::replace(&mut self.world_bases, state.world_bases),
             surfaces: std::mem::replace(&mut self.surfaces, state.surfaces),
             sources: std::mem::replace(&mut self.sources, state.sources),
             revision: std::mem::replace(&mut self.revision, state.revision),
@@ -490,6 +496,8 @@ impl Session {
         let pre_state = State {
             model: std::mem::take(&mut before.model),
             design: before.design.take(),
+            mesh_bases: std::mem::take(&mut before.mesh_bases),
+            world_bases: std::mem::take(&mut before.world_bases),
             surfaces: std::mem::take(&mut before.surfaces),
             sources: std::mem::take(&mut before.sources),
             revision: before.revision,

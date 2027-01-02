@@ -41,7 +41,7 @@ pub struct FaceMerge {
 pub const MAX_FACE_SPLITS: usize = 1024;
 
 /// A face of a body split along a datum plane for meshing (`split:<name>:a|b`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FaceSplit {
     pub name: String,
@@ -49,6 +49,10 @@ pub struct FaceSplit {
     pub face: String,
     /// The datum plane it splits along.
     pub datum: String,
+    /// Inverse instance-placement delta (world → base) at the time this split was defined, when
+    /// the target body belonged to a moved instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_transform: Option<[f64; 16]>,
 }
 
 impl Model {
@@ -79,6 +83,9 @@ impl Model {
                 return Err(invalid(format!("datum `{}` is a datum {}; a split is along a plane", split.datum, d.kind())));
             }
             Some(_) => {}
+        }
+        if let Some(t) = &split.base_transform {
+            crate::instances::check_rigid_transform(t).map_err(|why| invalid(why.into()))?;
         }
         self.face_splits.push(split);
         Ok(())
@@ -194,7 +201,7 @@ mod tests {
         let mut m = Model::default();
         m.add_datum("Mid", crate::Datum::Plane { point: [0.0; 3], normal: [1.0, 0.0, 0.0] }).unwrap();
         m.add_datum("P", crate::Datum::Point { point: [0.0; 3] }).unwrap();
-        let sp = |n: &str, d: &str| FaceSplit { name: n.into(), body: "Base".into(), face: "F1:+z".into(), datum: d.into() };
+        let sp = |n: &str, d: &str| FaceSplit { name: n.into(), body: "Base".into(), face: "F1:+z".into(), datum: d.into(), base_transform: None };
         m.add_face_split(sp("S", "Mid")).unwrap();
         for bad in [sp("S", "Mid"), sp("T", "P"), sp("U", "nope"), FaceSplit { face: String::new(), ..sp("V", "Mid") }] {
             assert!(m.add_face_split(bad).is_err());

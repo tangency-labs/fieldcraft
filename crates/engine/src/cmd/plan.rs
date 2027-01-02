@@ -1526,10 +1526,25 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
     if plan_cut_names(s, name).is_empty() && design.body(&plan.body).is_none() {
         return Ok(None);
     }
-    let planes = symmetry_planes(shape, d, &plan.rings)?;
-    if planes.is_empty() {
+    let source_planes = symmetry_planes(shape, d, &plan.rings)?;
+    if source_planes.is_empty() {
         return Ok(None);
     }
+    let body_transforms = super::datum::capture_partition_transforms(Some(design), &s.model, std::slice::from_ref(&plan.body));
+    let planes: Vec<(V3, f64)> = match body_transforms.values().next() {
+        Some(inv) => {
+            let fwd = fieldcraft_model::invert_rigid_transform(inv);
+            source_planes
+                .iter()
+                .map(|&(a, c)| {
+                    let p_w = fieldcraft_model::transform_point_with(&fwd, a.map(|x| x * c));
+                    let n_w = fieldcraft_model::transform_vector_with(&fwd, a);
+                    (n_w, dot(p_w, n_w))
+                })
+                .collect()
+        }
+        None => source_planes,
+    };
     let tolerance = match plan.tolerance {
         Some(t) => t,
         None => {
@@ -1548,8 +1563,8 @@ fn apply_symmetric(s: &mut Session, name: &str, plan: &MeshPlan, corners: bool) 
         })
         .collect();
     let refs: Vec<&PlanCut> = cuts.iter().collect();
-    let (cleared, made, skipped) = cut(s, name, &plan.body, &refs, tolerance)?;
-    let undo = |s: &mut Session| -> Result<()> { cut(s, name, &plan.body, &[], tolerance).map(|_| ()) };
+    let (cleared, made, skipped) = cut_planes(s, name, &plan.body, &refs, tolerance, true)?;
+    let undo = |s: &mut Session| -> Result<()> { cut_planes(s, name, &plan.body, &[], tolerance, true).map(|_| ()) };
     if !skipped.is_empty() {
         undo(s)?;
         return Ok(None);
@@ -1853,7 +1868,7 @@ fn corner_meshes(
         });
     }
     let refs: Vec<&PlanCut> = cuts.iter().collect();
-    let (_, _, skipped) = cut(s, name, &plan.body, &refs, tolerance)?;
+    let (_, _, skipped) = cut_planes(s, name, &plan.body, &refs, tolerance, true)?;
     if !skipped.is_empty() {
         return Err(EngineError::Params("a corner cut was left out".into()));
     }
@@ -2079,6 +2094,18 @@ fn cut(
     cuts: &[&PlanCut],
     tolerance: f64,
 ) -> Result<(super::replace::Cleared, Vec<String>, Vec<(String, String)>)> {
+    cut_planes(s, name, body, cuts, tolerance, false)
+}
+
+#[allow(clippy::type_complexity)]
+fn cut_planes(
+    s: &mut Session,
+    name: &str,
+    body: &str,
+    cuts: &[&PlanCut],
+    tolerance: f64,
+    in_world_frame: bool,
+) -> Result<(super::replace::Cleared, Vec<String>, Vec<(String, String)>)> {
     let display = s.units().clone();
     for old in plan_cut_names(s, name) {
         s.model.remove_partition(&old)?;
@@ -2092,8 +2119,19 @@ fn cut(
         if s.model.datum(&n).is_some() {
             return Err(EngineError::Params(format!("datum `{n}` exists and is not the plan's: rename it or the plan")));
         }
-        s.model.add_datum(&n, Datum::Plane { point: c.point, normal: c.normal })?;
-        s.model.add_partition(Partition { name: n.clone(), datum: n.clone(), bodies: vec![body.to_string()], suppressed: false })?;
+        let is_source_body = !in_world_frame && s.design.as_deref().is_some_and(|d| d.source_body(body).is_some());
+        let body_transforms = super::datum::capture_partition_transforms(s.design.as_deref(), &s.model, &[body.to_string()]);
+        // Whole-body plans come from `source_body` (opened placement), whereas cell plans and
+        // transformed symmetry planes are already in world coordinates; bring source-frame cuts
+        // into world coordinates so the stored datum matches `body_transforms` on recut.
+        let (point, normal) = if is_source_body && let Some(inv) = body_transforms.values().next() {
+            let fwd = fieldcraft_model::invert_rigid_transform(inv);
+            (fieldcraft_model::transform_point_with(&fwd, c.point), fieldcraft_model::transform_vector_with(&fwd, c.normal))
+        } else {
+            (c.point, c.normal)
+        };
+        s.model.add_datum(&n, Datum::Plane { point, normal })?;
+        s.model.add_partition(Partition { name: n.clone(), datum: n.clone(), bodies: vec![body.to_string()], suppressed: false, body_transforms })?;
         names.push(n);
     }
     let cleared = super::datum::recut(s)?;

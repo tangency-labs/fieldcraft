@@ -53,6 +53,9 @@ pub struct Field {
     /// alternatives, which a form draws as one row of options under it, then the chosen field
     /// alone. Form-only: the command stays the judge of a script that gives several.
     pub one_of: &'static str,
+    /// Sibling keys cleared from the form object when this `one_of` option is picked (e.g.
+    /// rotation fields cleared when switching to Reset or Transform). Form-only.
+    pub clears: &'static [&'static str],
     /// For an alternative of such a row: left empty when chosen, the command works its value out
     /// (the default size), so a form lets it run; the other alternatives wait for a value. Form-only.
     pub automatic: bool,
@@ -672,6 +675,7 @@ const fn field(key: &'static str, label: &'static str, kind: Kind) -> Field {
         numbers: &[],
         adds: "",
         one_of: "",
+        clears: &[],
         automatic: false,
         picture: "",
         existing: false,
@@ -734,6 +738,10 @@ impl Field {
     /// One of the alternatives under row `row` ([`Field::one_of`]).
     pub const fn one_of(self, row: &'static str) -> Field {
         Field { one_of: row, ..self }
+    }
+    /// Sibling keys cleared from the form object when this `one_of` option is picked ([`Field::clears`]).
+    pub const fn clears(self, keys: &'static [&'static str]) -> Field {
+        Field { clears: keys, ..self }
     }
     /// An alternative whose empty field is a value of its own ([`Field::automatic`]).
     pub const fn automatic(self) -> Field {

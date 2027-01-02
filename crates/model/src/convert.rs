@@ -847,7 +847,7 @@ impl Model {
             fluid_domains,
             steps,
             datums,
-            partitions: _,
+            partitions,
             suppressed_datums: _,
             seeds,
             size_controls,
@@ -857,7 +857,7 @@ impl Model {
             mesh_plans,
             face_merges: _,
             stitches,
-            face_splits: _,
+            face_splits,
             defeatures: _,
             midsurfaces,
             instances,
@@ -926,10 +926,29 @@ impl Model {
         for m in midsurfaces {
             f(Q::Length, &mut m.max_thickness);
         }
+        for p in partitions {
+            for t in p.body_transforms.values_mut() {
+                f(Q::Length, &mut t[3]);
+                f(Q::Length, &mut t[7]);
+                f(Q::Length, &mut t[11]);
+            }
+        }
+        for s in face_splits {
+            if let Some(t) = &mut s.base_transform {
+                f(Q::Length, &mut t[3]);
+                f(Q::Length, &mut t[7]);
+                f(Q::Length, &mut t[11]);
+            }
+        }
         for inst in instances {
             f(Q::Length, &mut inst.transform[3]);
             f(Q::Length, &mut inst.transform[7]);
             f(Q::Length, &mut inst.transform[11]);
+            if let Some(init) = &mut inst.initial_transform {
+                f(Q::Length, &mut init[3]);
+                f(Q::Length, &mut init[7]);
+                f(Q::Length, &mut init[11]);
+            }
         }
     }
 
@@ -1021,11 +1040,13 @@ impl Model {
         keep_map(&self.fluid_regions, &c.fluid_regions, &b.fluid_regions, &mut out.fluid_regions);
         keep_list(&self.steps, &c.steps, &b.steps, &mut out.steps);
         keep_map(&self.datums, &c.datums, &b.datums, &mut out.datums);
+        keep_list(&self.partitions, &c.partitions, &b.partitions, &mut out.partitions);
         keep_list(&self.seeds, &c.seeds, &b.seeds, &mut out.seeds);
         keep_map(&self.size_controls, &c.size_controls, &b.size_controls, &mut out.size_controls);
         keep_map(&self.relaxations, &c.relaxations, &b.relaxations, &mut out.relaxations);
         keep_map(&self.mesh_plans, &c.mesh_plans, &b.mesh_plans, &mut out.mesh_plans);
         keep_list(&self.stitches, &c.stitches, &b.stitches, &mut out.stitches);
+        keep_list(&self.face_splits, &c.face_splits, &b.face_splits, &mut out.face_splits);
         keep_list(&self.midsurfaces, &c.midsurfaces, &b.midsurfaces, &mut out.midsurfaces);
         keep_by_id(&self.instances, &c.instances, &b.instances, &mut out.instances, |inst| inst.id.as_str());
         Ok(out)
@@ -1066,6 +1087,7 @@ mod tests {
             component: "Part".into(),
             parent: None,
             transform: [1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            initial_transform: None,
             bodies: vec![format!("B_{id}")],
             visible: true,
             suppressed: false,

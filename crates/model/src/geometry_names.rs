@@ -238,7 +238,8 @@ mod tests {
         m.set_seed(Seed::new(face("F9:face:4"), Divisions::Count(3), None, SeedConstraint::Exact).unwrap()).unwrap();
         m.add_face_merge(FaceMerge { name: "M".into(), body: "B".into(), faces: vec!["F9:face:4".into(), "F1:top".into()], into: None }).ok();
         m.add_datum("D", crate::Datum::Plane { point: [0.0; 3], normal: [0.0, 0.0, 1.0] }).unwrap();
-        m.add_face_split(FaceSplit { name: "S".into(), body: "B".into(), face: "F9:face:4".into(), datum: "D".into() }).unwrap();
+        m.add_face_split(FaceSplit { name: "S".into(), body: "B".into(), face: "F9:face:4".into(), datum: "D".into(), base_transform: None })
+            .unwrap();
         let tag = m.geometry_tag(&face("F9:face:4")).unwrap();
         let before = m.name_uses();
         assert!(before.iter().any(|u| u.owner == "set `cut`" && u.reference == face("F9:face:4")));

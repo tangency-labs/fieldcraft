@@ -360,6 +360,40 @@ impl Default for Limits {
     }
 }
 
+/// Base coordinates of a body's mesh nodes at the instance transform `transform`, kept in
+/// `Session::mesh_bases` so repeated `assembly.instance.move` calls do not drift and returning
+/// to `transform` restores the exact SI coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct MeshBodyBase {
+    pub(crate) transform: [f64; 16],
+    pub(crate) nodes: BTreeMap<u32, [f64; 3]>,
+}
+
+/// Base SI world-frame values of a model definition moved by `assembly.instance.move`, kept in
+/// `Session::world_bases` so repeated moves do not drift and returning to `transform` restores
+/// exact coordinates and directions.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum WorldBaseValue {
+    ReferencePoint([f64; 3]),
+    BeamOrientation([f64; 3]),
+    ElementBeamOrientation([f64; 3]),
+    Connector { axis: Option<[f64; 3]>, axis2: Option<[f64; 3]> },
+    PointMassInertia([f64; 6]),
+    InitialStress(BTreeMap<u32, [f64; 6]>),
+    Cylindrical { origin: [f64; 3], axis: [f64; 3] },
+    Symmetry(fieldcraft_model::Symmetry),
+    BearingLoad { origin: [f64; 3], axis: [f64; 3], force: [f64; 3] },
+    RemoteLoad { point: [f64; 3], force: [f64; 3], moment: [f64; 3] },
+    Centrifugal { point: [f64; 3], axis: [f64; 3] },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WorldItemBase {
+    pub(crate) instance_id: String,
+    pub(crate) transform: [f64; 16],
+    pub(crate) value: WorldBaseValue,
+}
+
 /// The model being edited, the geometry it is built on and the commands that built it.
 #[derive(Debug, Clone, Default)]
 pub struct Session {
@@ -513,6 +547,12 @@ pub struct Session {
     pub path_index: path::Cache,
     /// Last successful path query, in SI reference coordinates. Never journalled or saved.
     pub path_plot: Option<Arc<path::Plot>>,
+    /// Base SI coordinates of mesh nodes moved by `assembly.instance.move`, keyed by body name.
+    pub(crate) mesh_bases: BTreeMap<String, Arc<MeshBodyBase>>,
+    /// Base SI values of world-frame model items moved by `assembly.instance.move`.
+    pub(crate) world_bases: BTreeMap<fieldcraft_model::MovedWorldItem, Arc<WorldItemBase>>,
+    /// Set by `assembly.instance.move` so `Session::run_command` keeps the bases it just updated.
+    pub(crate) move_bases_updated: bool,
     /// The user's 3D mouse settings (`view.spacemouse.*`): a preference, not the model's, so
     /// neither journalled, saved with the model nor undone; a file replacing the session keeps
     /// them. The desktop app keeps them in its preferences and applies them to the device.
@@ -570,6 +610,7 @@ impl Session {
             return Err(EngineError::Params(format!("this {id} from FieldCraft 0.7 acted on {why}; its numbers cannot be replayed exactly")));
         }
         let input = if legacy_geometry { units::geometry().clone() } else { self.input_units().clone() };
+        self.move_bases_updated = false;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let target = match units::frame(id) {
                 units::Frame::Si => units::si().clone(),
@@ -607,20 +648,155 @@ impl Session {
             }
             if result.is_err() {
                 self.restore(before);
-            } else if before.document.is_some() || self.differs_from(&before) {
-                if self.journal.is_empty() {
-                    self.journal_header.units = input.clone();
+            } else {
+                let move_bases_updated = std::mem::take(&mut self.move_bases_updated);
+                if !move_bases_updated {
+                    if !self.mesh_bases.is_empty()
+                        && (self.model.nodes() != before.model().nodes()
+                            || self.model.elements() != before.model().elements()
+                            || self.model.classification() != before.model().classification())
+                    {
+                        let stale: Vec<String> = self
+                            .mesh_bases
+                            .iter()
+                            .filter(|(body, base)| {
+                                let elems = self.model.body_elements(body);
+                                elems.is_empty()
+                                    || elems != before.model().body_elements(body)
+                                    || base.nodes.keys().any(|n| self.model.node(*n).map(|p| p.xyz) != before.model().node(*n).map(|p| p.xyz))
+                            })
+                            .map(|(b, _)| b.clone())
+                            .collect();
+                        for b in stale {
+                            self.mesh_bases.remove(&b);
+                        }
+                    }
+                    if !self.world_bases.is_empty() {
+                        use fieldcraft_model::{BoundaryCondition, Load, MovedWorldItem as W, Target};
+                        let elems_changed = self.model.elements() != before.model().elements();
+                        let class_changed = self.model.classification() != before.model().classification();
+                        let rps_changed = self.model.reference_points() != before.model().reference_points();
+                        let secs_changed = self.model.sections() != before.model().sections();
+                        let conns_changed = self.model.connectors() != before.model().connectors();
+                        let masses_changed = self.model.masses() != before.model().masses();
+                        let fields_changed = self.model.initial_fields() != before.model().initial_fields();
+                        let bcs_changed = self.model.boundary_conditions() != before.model().boundary_conditions();
+                        let loads_changed = self.model.loads() != before.model().loads();
+                        let sets_changed = self.model.sets() != before.model().sets();
+                        let couplings_changed = self.model.couplings() != before.model().couplings();
+                        if elems_changed
+                            || class_changed
+                            || rps_changed
+                            || secs_changed
+                            || conns_changed
+                            || masses_changed
+                            || fields_changed
+                            || bcs_changed
+                            || loads_changed
+                            || sets_changed
+                            || couplings_changed
+                        {
+                            let set_same =
+                                |name: &str| !class_changed && !elems_changed && (!sets_changed || self.model.set(name) == before.model().set(name));
+                            let rp_same = |n: &str| {
+                                let rp_ok = self.model.reference_point(n).is_some()
+                                    && (!rps_changed || self.model.reference_point(n) == before.model().reference_point(n));
+                                if !rp_ok {
+                                    return false;
+                                }
+                                if couplings_changed || sets_changed || class_changed || elems_changed {
+                                    let cur_c: Vec<(&String, &fieldcraft_model::Coupling)> =
+                                        self.model.couplings().iter().filter(|(_, c)| c.reference_point == n).collect();
+                                    let prev_c: Vec<(&String, &fieldcraft_model::Coupling)> =
+                                        before.model().couplings().iter().filter(|(_, c)| c.reference_point == n).collect();
+                                    if cur_c != prev_c || cur_c.iter().any(|(_, c)| !set_same(&c.set)) {
+                                        return false;
+                                    }
+                                }
+                                if secs_changed || sets_changed || class_changed || elems_changed {
+                                    let cur_s: Vec<(&String, &fieldcraft_model::Section)> =
+                                        self.model.sections().iter().filter(|(_, s)| s.reference_point.as_deref() == Some(n)).collect();
+                                    let prev_s: Vec<(&String, &fieldcraft_model::Section)> =
+                                        before.model().sections().iter().filter(|(_, s)| s.reference_point.as_deref() == Some(n)).collect();
+                                    if cur_s != prev_s || cur_s.iter().any(|(_, s)| !set_same(&s.set)) {
+                                        return false;
+                                    }
+                                }
+                                true
+                            };
+                            let target_same = |t: &Target| match t {
+                                Target::Set(s) => set_same(s),
+                                Target::ReferencePoint(rp) => rp_same(rp),
+                            };
+                            self.world_bases.retain(|item, _| match item {
+                                W::ReferencePoint(n) => rp_same(n),
+                                W::Section(n) => self
+                                    .model
+                                    .section(n)
+                                    .is_some_and(|sec| (!secs_changed || Some(sec) == before.model().section(n)) && set_same(&sec.set)),
+                                W::ElementBeamOrientation(el) => {
+                                    (!elems_changed && !class_changed)
+                                        || (self.model.beam_orientation(*el).is_some()
+                                            && self.model.element(*el) == before.model().element(*el)
+                                            && self.model.classification().elements().get(el) == before.model().classification().elements().get(el))
+                                }
+                                W::Connector(n) => self.model.connector(n).is_some_and(|c| {
+                                    (!conns_changed || Some(c) == before.model().connector(n))
+                                        && target_same(&c.first)
+                                        && c.second.as_ref().is_none_or(target_same)
+                                }),
+                                W::PointMass(n) => self
+                                    .model
+                                    .mass(n)
+                                    .is_some_and(|m| (!masses_changed || Some(m) == before.model().mass(n)) && target_same(&m.target)),
+                                W::InitialStress { field, .. } => {
+                                    (!fields_changed && !elems_changed && !class_changed)
+                                        || (!elems_changed
+                                            && !class_changed
+                                            && self.model.initial_field(field).is_some()
+                                            && self.model.initial_field(field) == before.model().initial_field(field))
+                                }
+                                W::BoundaryCondition(n) => self.model.boundary_condition(n).is_some_and(|bc| {
+                                    if bcs_changed && Some(bc) != before.model().boundary_condition(n) {
+                                        return false;
+                                    }
+                                    match bc {
+                                        BoundaryCondition::Cylindrical { target, .. } | BoundaryCondition::Symmetry { target, .. } => {
+                                            target_same(target)
+                                        }
+                                        _ => true,
+                                    }
+                                }),
+                                W::Load(n) => self.model.load(n).is_some_and(|l| {
+                                    if loads_changed && Some(l) != before.model().load(n) {
+                                        return false;
+                                    }
+                                    match l {
+                                        Load::BearingLoad { set, .. } | Load::RemoteLoad { set, .. } => set_same(set),
+                                        Load::Centrifugal { set: Some(s), .. } => set_same(s),
+                                        Load::Centrifugal { set: None, .. } => !elems_changed && !class_changed,
+                                        _ => true,
+                                    }
+                                }),
+                            });
+                        }
+                    }
                 }
-                // Bare numbers the journal would read otherwise say their units.
-                let entry = match spec.form {
-                    Some(form) if input != *self.journal_reads(id) => units::with_units(form, params, &input),
-                    _ => params.clone(),
-                };
-                self.journal.push((id.to_string(), entry));
-                self.revision = next_revision();
-                self.record_undo(before);
-                // An item deleted (or a body cut into cells) is no longer hidden.
-                cmd::view::forget_missing(self);
+                if before.document.is_some() || self.differs_from(&before) {
+                    if self.journal.is_empty() {
+                        self.journal_header.units = input.clone();
+                    }
+                    // Bare numbers the journal would read otherwise say their units.
+                    let entry = match spec.form {
+                        Some(form) if input != *self.journal_reads(id) => units::with_units(form, params, &input),
+                        _ => params.clone(),
+                    };
+                    self.journal.push((id.to_string(), entry));
+                    self.revision = next_revision();
+                    self.record_undo(before);
+                    // An item deleted (or a body cut into cells) is no longer hidden.
+                    cmd::view::forget_missing(self);
+                }
             }
         }
         if self.revision != revision {

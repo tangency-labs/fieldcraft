@@ -92,7 +92,7 @@ impl Datum {
 }
 
 /// A partition: the bodies cut by a datum plane.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Partition {
     pub name: String,
@@ -105,6 +105,10 @@ pub struct Partition {
     /// Kept in the model but left out of it: the design is cut without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub suppressed: bool,
+    /// Inverse instance-placement delta (world → base) per moved source body at the time this
+    /// partition was defined, so resetting or moving instances later preserves the cut geometry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub body_transforms: BTreeMap<String, [f64; 16]>,
 }
 
 impl Model {
@@ -215,6 +219,12 @@ impl Model {
                 return Err(invalid(format!("body `{b}` is listed twice")));
             }
         }
+        for (b, t) in &partition.body_transforms {
+            if b.trim().is_empty() || b.len() > MAX_GEOMETRY_NAME_LEN {
+                return Err(invalid(format!("body names are 1 to {MAX_GEOMETRY_NAME_LEN} bytes")));
+            }
+            crate::instances::check_rigid_transform(t).map_err(|why| invalid(format!("body `{b}` {why}")))?;
+        }
         self.partitions.push(partition);
         Ok(())
     }
@@ -240,7 +250,13 @@ mod tests {
         let mut m = Model::default();
         m.add_datum("Mid", plane(5.0)).unwrap();
         m.add_datum("Low", plane(1.0)).unwrap();
-        let p = |name: &str, datum: &str| Partition { name: name.into(), datum: datum.into(), bodies: vec![], suppressed: false };
+        let p = |name: &str, datum: &str| Partition {
+            name: name.into(),
+            datum: datum.into(),
+            bodies: vec![],
+            suppressed: false,
+            body_transforms: BTreeMap::new(),
+        };
         m.add_partition(p("Half", "Mid")).unwrap();
         m.add_partition(p("Base", "Low")).unwrap();
         assert!(m.partitions().iter().all(|p| m.partition_cuts(p)));
@@ -269,7 +285,13 @@ mod tests {
         let Some(Datum::Axis { direction, .. }) = m.datum("Axis") else { panic!() };
         assert!((direction[0] - 0.5f64.sqrt()).abs() < 1e-15);
 
-        let p = |name: &str, datum: &str| Partition { name: name.into(), datum: datum.into(), bodies: vec![], suppressed: false };
+        let p = |name: &str, datum: &str| Partition {
+            name: name.into(),
+            datum: datum.into(),
+            bodies: vec![],
+            suppressed: false,
+            body_transforms: BTreeMap::new(),
+        };
         m.add_partition(p("Half", "Mid")).unwrap();
         assert!(m.add_partition(p("Half", "Mid")).is_err());
         assert!(m.add_partition(p("Bad", "Axis")).is_err());
