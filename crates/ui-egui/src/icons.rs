@@ -91,7 +91,7 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("edit.redo", "redo", ACCENT),
     ("diagnostics.bug_report", "bug_report", ACCENT),
     ("model.material.create", "material", ACCENT),
-    ("results.cut", "section", ACCENT),
+    ("results.cut", "drawing_section_view", ACCENT),
     // Stand-ins for working commands whose own icon is not drawn yet.
     ("model.cyclic_symmetry.create", "pattern_circ", ""),
     ("model.material.library.add", "library", ACCENT),

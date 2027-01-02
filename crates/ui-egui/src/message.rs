@@ -47,6 +47,13 @@ pub(crate) fn own(command: &str, v: &Value) -> Option<String> {
             let size = length(v, v.get("size")?.as_f64()?);
             Some(format!("Local size {} {size} on {}", v.get("name")?.as_str()?, list(&on)))
         }
+        "results.cut" => {
+            let unit = |k: &str| v.pointer(&format!("/units/{k}")).and_then(Value::as_str).map(|u| format!(" {u}")).unwrap_or_default();
+            let short = |x: Option<f64>| x.map(|x| quantity(crate::describe::sig3(x)));
+            let (low, high) = (short(v.pointer("/min/value")?.as_f64())?, short(v.pointer("/max/value")?.as_f64())?);
+            let (area, mean) = (short(v.get("area")?.as_f64())?, short(v.get("mean")?.as_f64())?);
+            Some(format!("Cut of {area}{}: mean {mean}{value}, {low} to {high}{value}", unit("area"), value = unit("value")))
+        }
         "mesh.size.growth" => Some(format!("Size growth {}", quantity(v.get("growth")?.as_f64()?))),
         "geometry.open" => {
             let as_new = if v["model"] == "new" { " as a new model" } else { "" };
@@ -499,6 +506,8 @@ mod tests {
         assert_eq!(line("mesh.check.duplicates", clean), "No coincident nodes, duplicate elements, crack faces or free edges");
         let cracked = json!({"counts": {"coincident": 2348, "cracks": 3612, "duplicate_elements": 0, "free_edges": 0}});
         assert_eq!(line("mesh.check.duplicates", cracked), "2,348 coincident nodes, 3,612 crack faces");
+        let cut = json!({"area": 1.0, "mean": 17.0, "min": {"value": 15.0}, "max": {"value": 19.0}, "units": {"area": "mm²", "value": "MPa"}});
+        assert_eq!(line("results.cut", cut), "Cut of 1 mm²: mean 17 MPa, 15 to 19 MPa");
         assert_eq!(line("mesh.size.global", json!({"size": 5.0, "units": {"length": "mm"}})), "Global size 5 mm");
         let cells = json!({"cells": [{"kind": "hex8", "method": "extrude"}, {"kind": "hex8", "method": "mapped"}, {"kind": "tet4", "method": "tet"}],
             "interfaces": [{"joined": "merged"}, {"joined": "merged"}, {"joined": "tied"}], "elements": 900});

@@ -494,7 +494,8 @@ pub(crate) fn section_bounds(display: &DisplayMesh) -> Aabb3 {
 pub(crate) fn axis_section(bounds: Aabb3, axis: Vec3, at: Option<f64>, flip: bool) -> Option<Plane> {
     let centre = if bounds.is_empty() { Vec3::ZERO } else { bounds.center() };
     let middle = centre.dot(axis);
-    Plane::new(centre + axis * (at.unwrap_or(middle) - middle), if flip { -axis } else { axis })
+    // Its own coordinate along the axis exactly, so a plane typed along element faces lies on them.
+    Plane::new(centre - axis * middle + axis * at.unwrap_or(middle), if flip { -axis } else { axis })
 }
 
 /// The model's display data with the open design's bodies and the imported surfaces.

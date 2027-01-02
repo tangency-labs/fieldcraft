@@ -4,6 +4,7 @@ mod block;
 pub(crate) mod bond_find;
 mod cells;
 mod contact;
+mod cut;
 mod cyclic;
 pub(crate) mod datum;
 pub(crate) mod deck;
@@ -363,6 +364,7 @@ pub static ALL: &[CommandSpec] = &[
     results::VIEW_SAVE,
     xy::XY,
     path::PATH,
+    cut::CUT,
     linearize::LINEARIZE,
     difference::DIFFERENCE,
     fatigue::REPORT,
