@@ -734,6 +734,16 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "solve.damped_modes",
+        &[
+            ("/modes/*/frequency", Dim::Hertz),
+            ("/modes/*/natural_frequency", Dim::Hertz),
+            ("/modes/*/decay_rate", Dim::StrainRate),
+            ("/modes/*/nodes/*/phase", Dim::Degree),
+            ("/creeping", Dim::StrainRate),
+        ],
+    ),
+    (
         "solve.psd",
         &[
             ("/input_rms_acceleration", Dim::Acceleration),

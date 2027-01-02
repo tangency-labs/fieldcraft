@@ -9,7 +9,7 @@ small negative shift automatically, so its rigid-body modes come out at zero fre
 
 | | |
 |---|---|
-| **Commands** | `solve.frequency` (and `solve.run`); `solve.probe` (`mode`), `results.modes`, `results.animate`, `results.export.vtu` |
+| **Commands** | `solve.frequency` (and `solve.run`); [`solve.damped_modes`](#damped-modes); `solve.probe` (`mode`), `results.modes`, `results.animate`, `results.export.vtu` |
 | **Step procedure** | `{"type": "frequency", "modes", "min_hz", "max_hz"}` |
 | **Solver** | `crates/solver` (CPU, f64) |
 | **Method** | spectral transformation Lanczos (Ericsson & Ruhe 1980), shifted block Lanczos (Grimes, Lewis & Simon 1994), full reorthogonalization (Parlett 1998, ch. 13), dense tridiagonal QR (Golub & Van Loan 2013, §8.3) |
@@ -228,13 +228,62 @@ amplitude has no physical size; the pictures use deformation scales of 0.4 and 0
 | Repeated and zero eigenvalues; dense symmetric eigenproblem | theory | — | — | `eigen::tests::lanczos_finds_repeated_and_zero_eigenvalues`, `dense_symmetric_eigen` |
 | Two runs of the same model | determinism | identical | exact | `results_are_deterministic` |
 
+## Damped modes
+
+`solve.damped_modes` gives the free vibration of the same model with its dashpots, its connectors'
+damping and Rayleigh damping, on the supports of a frequency step:
+
+```json
+{"command": "solve.damped_modes", "params": {"step": "Modes", "modes": 6, "alpha": 2.0, "beta": 1e-5, "nodes": [21]}}
+```
+
+u(t) = Re(U e^{λt}) with
+
+```text
+(λ² M + λ C + K) U = 0,   C = αM + βK + C_dashpots
+```
+
+A pair λ = −ζω ± iω√(1 − ζ²) is a mode; a real λ is a motion that creeps back without swinging.
+
+| Key | Meaning |
+|---|---|
+| `modes` | lowest first: `frequency` (Im λ/2π, what it swings at), `natural_frequency` (abs(λ)/2π), `damping` ζ, `decay_rate` (−Re λ), and per node of `nodes` its `amplitude` and `phase` in degrees along X, Y, Z, relative to the largest motion of the model |
+| `creeping` | the rates −λ of the motions damped beyond critical, slowest first, up to the last mode's |
+| `rigid_body_motions` | how many rigid-body motions nothing resists; they are left out |
+| `basis`, `basis_change` | the shapes of the first estimate, and the largest relative change of an eigenvalue from it to the result |
+
+**Rayleigh damping alone** keeps the undamped modes, each with ζ = α/(2ω) + βω/2 (Caughey 1960).
+**Dashpots** couple them: nodes then move out of step, which the phases show. The problem is first
+projected on 2 × `modes` + 8 undamped modes (more, up to 128, where damping keeps too many of them from
+swinging, as a large α does the lowest) and, for each, the static shape under the force its
+dashpots exert (the mode-acceleration idea, Craig & Kurdila 2006, §11.4), and the small first-order
+problem solved whole by the QR algorithm (Tisseur & Meerbergen 2001; Golub & Van Loan 2013, ch. 7).
+Each pair is then refined by inverse iteration on the whole matrices with the complex-symmetric
+LDLᵀ (Lancaster 1966, ch. 5), so the values do not carry the error of the projection.
+
+A structural loss factor is refused: it describes a steady vibration ([harmonic
+response](harmonic.md)), not one that dies away.
+
+| Case | Reference | Tolerance | Test |
+|---|---|---|---|
+| Oscillator below and above critical damping | theory | 10⁻¹⁰ | `an_oscillator_swings_below_critical_damping_and_creeps_above_it` |
+| Oscillator at critical damping | theory | 10⁻¹⁰ | `a_critically_damped_oscillator_creeps_at_its_natural_rate` |
+| Eleven oscillators of which only the last swings | theory | 10⁻⁸ | `the_search_goes_on_past_modes_damped_beyond_critical` |
+| Two masses, a dashpot on one: eigenvalues and complex shapes | characteristic polynomial | 10⁻⁹ | `a_dashpot_on_one_of_two_masses_couples_their_modes` |
+| Free masses, damped between them or to the ground | characteristic polynomial | 10⁻⁹ | `free_masses_leave_their_rigid_motion_out_or_have_it_slowed` |
+| Bar with a dashpot of 0.5 and 2 times its impedance on its end, three modes: λL/a = ½ ln abs((1 − r)/(1 + r)) + iπ(n + ½) or iπn | theory (wave equation) | 5·10⁻⁴ | `a_bar_with_a_dashpot_on_its_end_loses_every_mode_at_one_rate` |
+| Rayleigh damping | theory | 10⁻⁹ | `rayleigh_damping_keeps_the_undamped_modes` |
+
 ## Limitations
 
-- Undamped, real modes only; no damping, no complex eigenvalues, no prestressed (stress-stiffened)
-  frequencies.
+- `solve.frequency` finds undamped, real modes only ([damped ones](#damped-modes) have their own
+  command); no prestressed (stress-stiffened) frequencies.
 - `shift` is factored by Cholesky: a shift above the lowest eigenvalue makes K − σM indefinite and
   the solve stops with the singular-matrix error naming a degree of freedom.
-- Contact is refused; dashpots are ignored.
+- Contact is refused; `solve.frequency` ignores dashpots.
+- `solve.damped_modes` keeps no result to show, takes no structural loss factor, and lists the
+  creeping motions it finds on its reduced basis: a model with many heavy dashpots, or a large β,
+  can have more.
 - The drilling inertia of shells ([elements](elements.md)) is in the mass matrix and not in
   `total_inertia`, so the modes of a free shell hold slightly less than all of the inertia about its
   normal: for a flat plate a × b of thickness t without offset, 1 − t²/(a² + b² + t²) of it.
@@ -245,6 +294,8 @@ amplitude has no physical size; the pictures use deformation scales of 0.4 and 0
 |---|---|
 | `crates/engine/src/cmd/solve.rs` | `FREQUENCY` spec, `run_frequency` |
 | `crates/solver/src/analysis.rs` | `solve_frequency`, `FrequencyOptions`, `MassKind`, `Mode`, `FrequencyResult`, `BLOCK`, `lanczos_basis`, `RIGID_SHIFT`, `TOLERANCE` |
+| `crates/engine/src/cmd/damped.rs`, `crates/solver/src/damped.rs` | `solve.damped_modes`: `solve_damped`, `DampedInput`, `DampedResult` |
+| `crates/solver/src/schur.rs` | the dense unsymmetric eigenproblem |
 | `crates/solver/src/eigen.rs` | `symmetric_eigen`, `lanczos`, `Operator`, `Wanted`, the xorshift64* generator |
 | `crates/fem/src/element.rs`, `shell.rs`, `beam.rs`, `truss.rs` | consistent and lumped element masses |
 | `crates/solver/src/discrete.rs` | point masses and rotary inertia |
@@ -259,4 +310,8 @@ amplitude has no physical size; the pictures use deformation scales of 0.4 and 0
 - E. Hinton, T. Rock, O. C. Zienkiewicz. *A note on mass lumping and related processes in the finite element method.* Earthquake Eng. Struct. Dyn. 4(3):245–249, 1976.
 - S. Timoshenko, D. H. Young, W. Weaver. *Vibration Problems in Engineering*, 4th ed. Wiley, 1974.
 - S. P. Timoshenko, J. N. Goodier. *Theory of Elasticity*, 3rd ed. McGraw-Hill, 1970.
+- T. K. Caughey. *Classical normal modes in damped linear dynamic systems.* J. Appl. Mech. 27(2):269–271, 1960.
+- R. R. Craig, A. J. Kurdila. *Fundamentals of Structural Dynamics*, 2nd ed. Wiley, 2006.
+- P. Lancaster. *Lambda-Matrices and Vibrating Systems.* Pergamon, 1966.
+- F. Tisseur, K. Meerbergen. *The quadratic eigenvalue problem.* SIAM Review 43(2):235–286, 2001.
 - NAFEMS. *The Standard NAFEMS Benchmarks*, TNSB Rev. 3, October 1990.

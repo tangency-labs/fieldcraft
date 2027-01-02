@@ -4323,6 +4323,21 @@ pub const SOLVE_FREQUENCY: &[Field] = &[
     int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
     THREADS,
 ];
+pub const SOLVE_DAMPED_MODES: &[Field] = &[
+    STEP,
+    int("modes", "Modes", 1, fieldcraft_solver::damped::MAX_MODES as i64).help("Damped modes to find, lowest first.").def("6"),
+    positive("alpha", "Rayleigh α", D::StrainRate).help("Mass-proportional damping αM: a mode at ω is damped by ζ = α/(2ω).").hint("0"),
+    positive("beta", "Rayleigh β", D::Time).help("Stiffness-proportional damping βK: a mode at ω is damped by ζ = βω/2.").hint("0"),
+    choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])
+        .help("Consistent is more accurate; lumped is cheaper.")
+        .def("\"consistent\""),
+    labels("nodes", "Nodes", LabelOf::Node).help("Nodes whose amplitude and phase in each mode the reply gives."),
+    MAX_DOFS,
+    MAX_FACTOR,
+    int("max_iterations", "Max Lanczos vectors", 1, 3000).help("Cap on the Lanczos vectors.").hint("3000"),
+    int("max_result_values", "Max result values", 1, 50_000_000).help("Cap on the values of the mode shapes held.").hint("50000000"),
+    THREADS,
+];
 pub const SOLVE_HARMONIC: &[Field] = &[
     STEP,
     choice("mass", "Mass matrix", &[("consistent", "Consistent"), ("lumped", "Lumped")])

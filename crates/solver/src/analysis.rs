@@ -858,9 +858,9 @@ pub(crate) fn static_on(setup: &Setup<'_>, limits: &Limits) -> Result<StaticResu
     })
 }
 
-struct ShiftInvert<'a> {
-    m: &'a Csr,
-    factor: &'a Factor,
+pub(crate) struct ShiftInvert<'a> {
+    pub(crate) m: &'a Csr,
+    pub(crate) factor: &'a Factor,
 }
 
 impl Operator for ShiftInvert<'_> {
@@ -890,7 +890,7 @@ pub(crate) fn lanczos_basis(limits: &Limits, neq: usize) -> usize {
 
 /// A free body's frequency shift, as a fraction of the mean squared angular frequency of its
 /// diagonal (stiffness over mass): below the rigid-body modes, above round-off.
-const RIGID_SHIFT: f64 = 1e-6; // unit-factors: relative to the diagonal's ratio
+pub(crate) const RIGID_SHIFT: f64 = 1e-6; // unit-factors: relative to the diagonal's ratio
 
 /// Relative residual of an accepted Ritz pair: a value θ of the shift-inverted problem is
 /// accepted at a residual below `TOLERANCE` · θ, which for a symmetric problem bounds θ's error.
