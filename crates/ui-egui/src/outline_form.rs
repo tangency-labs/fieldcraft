@@ -31,19 +31,25 @@ pub(crate) fn is_outline(command: &str) -> bool {
     [CREATE, EDIT].contains(&command)
 }
 
-/// The parameters of the preview, from the form's; `None` until it has a sketch or three whole points.
+/// The parameters of the preview, from the form's; `None` until it has a sketch, a drawing or three whole points.
 pub(crate) fn query(params: &Map<String, Value>) -> Option<Value> {
     let form = fieldcraft_engine::find_command("model.section.outline.preview").and_then(|c| c.form)?;
     let given = |k: &str| params.get(k).filter(|v| !v.is_null());
     let whole =
         |v: &Value| v.as_array().is_some_and(|l| l.len() >= 3 && l.iter().all(|p| p.as_array().is_some_and(|p| !p.iter().any(Value::is_null))));
-    let drawn = match (given("outline"), given("sketch")) {
-        (None, None) => false,
-        (outline, sketch) => outline.is_none_or(whole) && sketch.is_none_or(|s| s.as_str().is_some_and(|s| !s.is_empty())),
-    };
+    let named = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+    let sources = [given("outline").map(whole), given("sketch").map(named), given("dxf").map(named)];
+    let drawn = sources.iter().any(Option::is_some) && sources.iter().flatten().all(|ready| *ready);
     // A hole being typed waits like the outline.
     let holes = given("holes").and_then(Value::as_array).is_none_or(|h| h.iter().all(whole));
     (drawn && holes).then(|| form.iter().filter_map(|f| Some((f.key.to_string(), given(f.key)?.clone()))).collect::<Map<_, _>>().into())
+}
+
+/// The form's parameters with the drawing at `path` as its shape, in place of the one it had.
+pub(crate) fn with_drawing(mut params: Map<String, Value>, path: &str) -> Map<String, Value> {
+    params.retain(|k, _| !["outline", "holes", "sketch", "curves"].contains(&k.as_str()));
+    params.insert("dxf".into(), json!(path));
+    params
 }
 
 /// The edit command's parameters for section `name` as the model holds it, in SI; `None` for a section without an outline.
@@ -116,8 +122,15 @@ pub(crate) fn show(ui: &mut egui::Ui, t: &Tokens, previewed: &Previewed, units: 
         kit::status_line(ui, note, kit::StatusTone::Dim);
     }
     if let Some(n) = v["skipped"].as_array().map(|s| s.len() as u64).filter(|n| *n > 0) {
-        kit::status_line(ui, &format!("{} of the sketch left out", crate::message::count(n, "curve")), kit::StatusTone::Warning);
+        kit::status_line(ui, &left_out(v, n), kit::StatusTone::Warning);
     }
+}
+
+/// What of the sketch or the drawing is no part of the section: how many kinds, and the first with its reason.
+fn left_out(v: &Value, n: u64) -> String {
+    let first = &v["skipped"][0];
+    let named = first["curve"].as_str().zip(first["why"].as_str()).map(|(curve, why)| format!(": {curve}, {why}")).unwrap_or_default();
+    format!("Left out of the section, {}{named}", crate::message::count(n, "item"))
 }
 
 /// The outline to scale in its own axes, y to the right and z up, as Inspect Beam draws a cut.
@@ -224,6 +237,7 @@ mod tests {
         for waits in [
             json!({"name": "rail"}),
             json!({"sketch": ""}),
+            json!({"dxf": " "}),
             json!({"outline": [[0, 0], [1, 0]]}),
             json!({"outline": [[0, 0], [1, 0], [1, null]]}),
             json!({"outline": [[0, 0], [1, 0], [1, 1]], "holes": [[[0, null]]]}),
@@ -231,6 +245,7 @@ mod tests {
             assert_eq!(ask(waits.clone()), None, "{waits}");
         }
         assert_eq!(ask(json!({"name": "rail", "sketch": "Bar", "size": null, "outline": null})), Some(json!({"sketch": "Bar"})));
+        assert_eq!(ask(json!({"dxf": "rail.dxf", "chord_tolerance": 0.1})), Some(json!({"dxf": "rail.dxf", "chord_tolerance": 0.1})));
         let typed = json!({"outline": [[0, 0], ["1 in", 0], [1, 1]], "size": 2, "material": "Steel"});
         assert_eq!(ask(typed), Some(json!({"outline": [[0, 0], ["1 in", 0], [1, 1]], "size": 2})));
     }

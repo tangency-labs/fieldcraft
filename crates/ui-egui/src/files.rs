@@ -115,6 +115,10 @@ enum PickerAction {
     DeckPath {
         opening: u64,
     },
+    /// Fill the open Outline Section form with a drawing in place of its shape.
+    DxfPath {
+        opening: u64,
+    },
     /// File › Run Script…: run the chosen JSON script.
     Script,
 }
@@ -142,6 +146,9 @@ fn script() -> Filter {
 }
 fn deck() -> Filter {
     Filter::cased("Abaqus input deck", &["inp"])
+}
+fn dxf() -> Filter {
+    Filter::cased("DXF drawing", &["dxf"])
 }
 /// Largest script File › Run Script… reads (bytes), as `fieldcraft-cli run`.
 const MAX_SCRIPT_BYTES: u64 = 256 * 1024 * 1024;
@@ -1197,6 +1204,16 @@ impl ModelApp {
                 d.refused = None;
                 true
             }
+            PickerAction::DxfPath { opening } => {
+                let Some(d) = self.dialog.as_mut().filter(|d| d.opening == opening && crate::outline_form::is_outline(d.command)) else {
+                    return false;
+                };
+                let Ok(params) = serde_json::from_str::<serde_json::Map<String, Value>>(&d.text) else { return false };
+                d.text = Value::Object(crate::outline_form::with_drawing(params, &path)).to_string();
+                d.error = None;
+                d.refused = None;
+                true
+            }
             PickerAction::Save { mut params, next } => {
                 params["path"] = json!(model_path(path));
                 let saved = self.run("file.save_as", params).is_ok();
@@ -2040,6 +2057,12 @@ impl ModelApp {
     pub(crate) fn browse_deck_path(&mut self) {
         let Some(d) = self.dialog.as_ref().filter(|d| d.command == "deck.read") else { return };
         self.pick_file(FilePicker::Open { filters: deck_filters() }, PickerAction::DeckPath { opening: d.opening });
+    }
+
+    /// Choose the DXF drawing of the open Outline Section form's shape.
+    pub(crate) fn browse_dxf_path(&mut self) {
+        let Some(d) = self.dialog.as_ref().filter(|d| crate::outline_form::is_outline(d.command)) else { return };
+        self.pick_file(FilePicker::Open { filters: vec![dxf()] }, PickerAction::DxfPath { opening: d.opening });
     }
 
     /// Write Deck: pick where to write the model as a `format` deck. Without a picker the
@@ -3792,6 +3815,24 @@ pub(crate) mod tests {
         assert!(!app.picked_file(PickerAction::VolPath { opening: old_opening }, "stale.vol".into()));
         assert_eq!(serde_json::from_str::<Value>(&app.dialog.as_ref().unwrap().text).unwrap()["path"], "custom.vol");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A picked drawing takes the place of the shape the form had, and the rest of the form stays.
+    #[test]
+    fn a_picked_drawing_fills_the_outline_form() {
+        let mut app = ModelApp::new(Session::default());
+        app.open_form(crate::outline_form::EDIT, json!({"name": "rail", "outline": [[0, 0], [1, 0], [0, 1]], "holes": [], "size": 2}));
+        let chooser = deferred(&mut app);
+        app.browse_dxf_path();
+        assert_eq!(chooser.requests.borrow().as_slice(), &[FilePicker::Open { filters: vec![dxf()] }]);
+        *chooser.answer.borrow_mut() = Some(Some("rail.dxf".into()));
+        app.poll_picker();
+        let params: Value = serde_json::from_str(&app.dialog.as_ref().unwrap().text).unwrap();
+        assert_eq!((&params["name"], &params["dxf"], &params["size"]), (&json!("rail"), &json!("rail.dxf"), &json!(2)), "{params}");
+        assert!(params.get("outline").is_none() && params.get("holes").is_none(), "{params}");
+        let opening = app.dialog.as_ref().unwrap().opening;
+        app.open_form(crate::outline_form::CREATE, json!({}));
+        assert!(!app.picked_file(PickerAction::DxfPath { opening }, "stale.dxf".into()));
     }
 
     #[test]

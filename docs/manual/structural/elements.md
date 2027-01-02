@@ -515,9 +515,9 @@ same outline.
 
 ### Beam sections of any shape
 
-`model.section.outline.create` makes a beam section from an outline: typed points, or a closed
-sketch of the open design (its largest loop the outer one, the others holes; arcs and splines become
-straight sides within `chord_tolerance`).
+`model.section.outline.create` makes a beam section from an outline: typed points, a closed
+sketch of the open design, or a DXF drawing (`dxf`, its file). The largest loop of a sketch or a drawing is the
+outer one, the others holes; arcs, ellipses and splines become straight sides within `chord_tolerance`.
 
 ```json
 {"command": "model.section.outline.create", "params": {"name": "rail", "set": "rails", "material": "Steel",
@@ -529,9 +529,15 @@ straight sides within `chord_tolerance`).
   The area, the centroid and the axes are exact. The shear centre is solved on a coarse mesh of about 2000 elements,
   so the finished section's may differ a little; an outline of more than 1000 points is previewed without it.
 - Edit in the browser opens the same form on the outline kept in the model, measured from its centroid. A section made
-  from a sketch is edited as its points; choose the sketch again in their place to read a changed one.
-- The beams' nodes are at the centroid, wherever the outline is drawn. A sketch's x is local 1, its
+  from a sketch or a drawing is edited as its points; choose the sketch or the file again in their place to read a changed one.
+- The beams' nodes are at the centroid, wherever the outline is drawn. A sketch's or a drawing's x is local 1, its
   y local 2.
+- **DXF.** SolidCraft reads the file, ASCII or binary, blocks included, in the unit the file names (`$INSUNITS`) or in
+  millimetres when it names none: check the size the form shows. Text, dimensions, hatches and points are left out and
+  listed in `skipped`. Every other curve must be part of a closed loop: a centre line, or a gap between two ends (over
+  10⁻⁶ of the section's extent), is refused, with where it is. A closed frame round the section would be taken as its
+  outline. So save the section alone, or name its curves with `curves`. A section takes at most 4000 curves, from a
+  drawing of at most 5000 in a file of at most 64 MB. The file is read once; the model keeps the outline.
 - The outline and its solved properties, but for the warping constant, are kept in the model (an
   `outline` profile). Neither a later change of the design nor a later version of the solver changes
   a saved section; edit it to read the sketch again. Changing its material changes its shear areas with Poisson's ratio.

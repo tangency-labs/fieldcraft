@@ -508,7 +508,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
     };
     let spec_id = spec.id;
     let browse_path = match spec_id {
-        "deck.read" => Some(can_open),
+        "deck.read" | crate::outline_form::CREATE | crate::outline_form::EDIT => Some(can_open),
         "mesh.export.vol" => Some(can_save),
         _ => None,
     };
@@ -946,6 +946,7 @@ fn form(app: &mut ModelApp, ui: &mut egui::Ui, t: &Tokens, bounds: Rect, anchor:
         match spec_id {
             "mesh.export.vol" => app.browse_vol_path(),
             "deck.read" => app.browse_deck_path(),
+            crate::outline_form::CREATE | crate::outline_form::EDIT => app.browse_dxf_path(),
             _ => {}
         }
     } else if !editing && let Some((collection, path)) = create {
