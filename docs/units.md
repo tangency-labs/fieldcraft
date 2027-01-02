@@ -39,7 +39,8 @@ current base unit, nothing electrical enters a deck, and a bare number has alway
 commands, scripts and stored models keep their numbers. Typed with any unit of its dimension
 (`"58 MS/m"`, `"5.8e4 S/mm"`, `"580000 S/cm"`, `{"value": 58, "unit": "MS/m"}`), or shown in another by
 an override (`"overrides": {"electrical_conductivity": "MS/m"}`, after which a bare 58 is 5.8e7 S/m).
-The unit table knows the ampere (`A`, `mA`, `kA`) and the siemens (`S`, `mS`, `kS`, `MS`).
+The unit table knows the ampere (`A`, `mA`, `kA`), the siemens (`S`, `mS`, `kS`, `MS`), the volt (`V`, `mV`,
+`kV`, `MV`), the coulomb (`C`, `µC`, `nC`, `pC`) and the farad (`F`, `µF`, `nF`, `pF`).
 
 Electrical resistance (`electrical_resistance`, a lumped port's `resistance`) is in Ω in every preset too,
 typed with `Ω`, `ohm` or a multiple (`"0.05 kohm"`).

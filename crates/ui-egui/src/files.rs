@@ -263,6 +263,8 @@ fn fresh(command: &str) -> bool {
 
 /// Commands a form runs in the background: they can take a while on a large part.
 pub const BACKGROUND: &[&str] = &[
+    "solve.charged_particles",
+    "solve.electrostatic",
     "results.import.vtu",
     "mesh.import.orphan",
     "deck.read",
@@ -1921,7 +1923,9 @@ impl ModelApp {
         }
         // A reply that needs the user's attention (Line Mesh's crossings, unjoined ends, skipped
         // curves) shows whole in the context panel, as when it runs on the window's thread.
-        if crate::message::keeps_report(o.command, &o.reply) {
+        // A solver's job shows its whole reply too, as it does when it runs on the window's thread.
+        let solved = o.command.starts_with("solve.") && crate::reply::is_rich(&o.reply);
+        if solved || crate::message::keeps_report(o.command, &o.reply) {
             crate::context::opened(self, crate::context::Opened::Reply);
             self.reply = Some(crate::reply::Reply {
                 command: o.command.into(),

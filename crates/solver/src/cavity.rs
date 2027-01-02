@@ -76,8 +76,7 @@ use crate::ordering::fill_reducing_order;
 use crate::sparse::Csr;
 use crate::{Error, Limits, Result};
 
-/// The speed of light in vacuum, m/s (exact by the SI's definition of the metre, 2019).
-pub const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+pub use fieldcraft_model::SPEED_OF_LIGHT;
 
 /// The magnetic constant μ₀, H/m: measured since the SI of 2019, 4π × 10⁻⁷ to 1e-9.
 pub const VACUUM_PERMEABILITY: f64 = 1.256_637_062_12e-6;

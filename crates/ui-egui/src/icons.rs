@@ -159,6 +159,8 @@ pub const ALIASES: &[(&str, &str, &str)] = &[
     ("solve.cavity", "box", ACCENT),
     ("solve.driven", "box", ACCENT),
     ("solve.magnetostatic", "box", ACCENT),
+    ("solve.electrostatic", "box", ACCENT),
+    ("solve.charged_particles", "graph", ACCENT),
     ("model.step.cavity", "environment_map", ACCENT),
     ("model.step.magnetostatic", "coil", ACCENT),
     ("model.material.electromagnetic", "box", ACCENT),
