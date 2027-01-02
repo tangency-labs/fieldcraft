@@ -1157,6 +1157,36 @@ fn a_reference_temperature_left_out_is_named() {
     assert_eq!(said(&m), Vec::<String>::new());
 }
 
+/// NAFEMS T3: the end of a bar is held at 100 sin(πt / 40) °C. Typed as 100 °C times a sine it is
+/// −53.8 °C after 32 s, not 58.8 °C, because the factor acts on 373.15 K: said with both numbers.
+/// Silent when temperatures are typed in kelvin, when the factor stays 1, and in steady steps.
+#[test]
+fn a_temperature_that_follows_an_amplitude_is_said_to_scale_in_kelvin() {
+    let said = |amplitude: Amplitude, end: f64, units: Option<&str>| {
+        let mut m = defined();
+        m.add_amplitude("curve", amplitude).unwrap();
+        m.add_boundary_condition("hot", BoundaryCondition::Temperature { target: Target::Set("all".into()), value: 373.15 }).unwrap();
+        m.set_boundary_condition_amplitude("hot", Some("curve")).unwrap();
+        let transient = Transient { end_time: end, increment: 0.5, theta: 1.0, initial_temperature: 273.15 };
+        let mut s = Step::new("Heat", Procedure::HeatTransfer { transient: Some(transient) });
+        s.boundary_conditions.insert("hot".into());
+        m.add_step(s, None).unwrap();
+        if let Some(unit) = units {
+            let shown = DisplaySystem::default().with_override(units::Quantity::Temperature, unit).unwrap();
+            m.set_display_units(Some(shown));
+        }
+        m.check().iter().map(ToString::to_string).filter(|t| t.contains("in kelvin, not in the unit")).collect::<Vec<_>>()
+    };
+    let sine =
+        || Amplitude::Periodic { frequency: std::f64::consts::PI / 40.0, start_time: 0.0, a0: 0.0, terms: vec![PeriodicTerm { a: 0.0, b: 1.0 }] };
+    let one = said(sine(), 32.0, Some("°C"));
+    assert!(one.len() == 1 && one[0].contains("boundary condition `hot`") && one[0].contains("amplitude `curve`"), "{one:?}");
+    assert!(one[0].contains("100 °C times 0.039") && one[0].contains("is -258."), "{one:?}");
+    assert_eq!(said(sine(), 32.0, Some("K")), Vec::<String>::new());
+    let held = Amplitude::SmoothStep { start_time: 0.0, start_value: 1.0, end_time: 1.0, end_value: 1.0 };
+    assert_eq!(said(held, 32.0, Some("°C")), Vec::<String>::new());
+}
+
 /// Two materials with different stress-free temperatures strain against each other at any one
 /// temperature: named, in the display unit, once temperatures strain the model; not when they
 /// agree, when only one of them expands, when the step heeds no temperatures, or when every node
