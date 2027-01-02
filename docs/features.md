@@ -93,7 +93,7 @@ the control channel and AI agents over MCP (docs/mcp.md) run the same commands.
 | Materials | Hyperelastic — A rubber-like material for nonlinear steps: neo-Hookean, Mooney–Rivlin or Yeoh on the isotropic constants | ready | `model.material.create {"hyperelastic":{"type":"neo_hookean"}}` |
 | Materials | Damage — Johnson–Cook damage and element erosion | ready | `model.material.damage` |
 | Materials | Thermal — A material with conductivity, specific heat and expansion, for heat transfer and thermal stress | ready | `model.material.create {"thermal":{}}` |
-| Materials | Equation of State — Polynomial, ideal gas, Mie–Grüneisen, JWL and tabulated equations of state | coming soon (M11) |  |
+| Materials | Equation of State — Mie–Grüneisen, polynomial, ideal gas and JWL equations of state: shocks, gases and detonation products in explicit dynamics | ready | `model.material.eos` |
 | Materials | Electromagnetic — A material's relative permittivity, permeability and in-plane magnetization, for cavity and magnetostatic steps | ready | `model.material.create {"elastic":null,"electromagnetic":{}}` |
 | Materials | Add Library Material — Add a material from the built-in library of standard steels and alloys | ready | `model.material.library.add`, `model.material.library.list` |
 | Materials | Calibrate — Fit material constants to test data | coming soon (M17) |  |

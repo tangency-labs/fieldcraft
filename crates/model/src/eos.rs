@@ -1,0 +1,320 @@
+//! Equations of state: a material's pressure from its volume and its internal energy, for the
+//! strong compression of explicit dynamics (shocks, gases, detonation products).
+//!
+//! Every form here is linear in the energy, p = f(V) + g(V) E, with V the volume over the
+//! reference volume (ρ₀/ρ) and E the internal energy per reference volume (a pressure):
+//!
+//! - **Mie–Grüneisen** on a linear shock velocity–particle velocity fit U_s = c₀ + s u_p. The
+//!   Rankine–Hugoniot conditions give, with η = 1 − V, the Hugoniot p_H = ρ₀ c₀² η / (1 − s η)²
+//!   and E_H = p_H η / 2, and off it p = p_H + Γ₀ (E − E_H) with Γρ = Γ₀ρ₀. In tension
+//!   (η < 0) p = ρ₀ c₀² η + Γ₀ E. R. G. McQueen, S. P. Marsh, J. W. Taylor, J. N. Fritz,
+//!   W. J. Carter, *The equation of state of solids from shock wave studies*, in High-Velocity
+//!   Impact Phenomena, Academic Press 1970, 293–417, doi:10.1016/B978-0-12-408950-1.50012-4;
+//!   M. A. Meyers, *Dynamic Behavior of Materials*, Wiley 1994, doi:10.1002/9780470172278.
+//! - **Polynomial** in the compression μ = 1/V − 1:
+//!   p = C₀ + C₁μ + C₂μ² + C₃μ³ + (C₄ + C₅μ + C₆μ²) E.
+//! - **Ideal gas** p = (γ − 1) E / V, started at a given pressure.
+//! - **JWL** for detonation products:
+//!   p = A (1 − ω/(R₁V)) e^(−R₁V) + B (1 − ω/(R₂V)) e^(−R₂V) + ωE/V. E. L. Lee, H. C. Hornig, J. W. Kury, *Adiabatic Expansion of High Explosive
+//!   Detonation Products*, UCRL-50422, 1968, doi:10.2172/4783904.
+//!
+//! The isentropic bulk modulus ρc² = V (p g − f′ − g′E) follows from dE = −p dV.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Error, Result, finite, nonnegative, positive};
+
+/// A material's equation of state. It gives the pressure in explicit dynamics; the shear
+/// response stays the elastic constants' (and plasticity's), or none without them (a fluid).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Eos {
+    /// Mie–Grüneisen on the Hugoniot U_s = c₀ + s u_p.
+    MieGruneisen {
+        /// c₀, the bulk sound speed at rest (m/s).
+        sound_speed: f64,
+        /// s, the slope of shock velocity against particle velocity.
+        slope: f64,
+        /// Γ₀, the Grüneisen coefficient at the reference density.
+        gruneisen: f64,
+        /// The largest tensile pressure the material carries (Pa; none: no limit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tension_limit: Option<f64>,
+    },
+    /// A cubic in the compression μ = ρ/ρ₀ − 1, with energy terms.
+    Polynomial {
+        #[serde(default)]
+        c0: f64,
+        c1: f64,
+        #[serde(default)]
+        c2: f64,
+        #[serde(default)]
+        c3: f64,
+        #[serde(default)]
+        c4: f64,
+        #[serde(default)]
+        c5: f64,
+        #[serde(default)]
+        c6: f64,
+        /// Internal energy per reference volume at the start (Pa).
+        #[serde(default)]
+        initial_energy: f64,
+        /// The largest tensile pressure the material carries (Pa; none: no limit).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tension_limit: Option<f64>,
+    },
+    /// p = (γ − 1) ρ e.
+    IdealGas {
+        /// γ, the ratio of specific heats (above 1).
+        gamma: f64,
+        /// The pressure at the reference density, where the step starts (Pa).
+        initial_pressure: f64,
+    },
+    /// Jones–Wilkins–Lee: detonation products, fully burnt from the start.
+    Jwl {
+        a: f64,
+        b: f64,
+        r1: f64,
+        r2: f64,
+        omega: f64,
+        /// Energy per reference volume released (Pa).
+        initial_energy: f64,
+    },
+}
+
+/// p = `cold` + `thermal` E at one volume, with the derivatives to V/V₀.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EosTerms {
+    /// The volume ratio V they hold at.
+    pub volume: f64,
+    pub cold: f64,
+    pub thermal: f64,
+    pub cold_slope: f64,
+    pub thermal_slope: f64,
+}
+
+impl EosTerms {
+    pub fn pressure(&self, energy: f64) -> f64 {
+        self.cold + self.thermal * energy
+    }
+
+    /// The isentropic bulk modulus ρc² at `energy` and the pressure `pressure`.
+    pub fn bulk_modulus(&self, energy: f64, pressure: f64) -> f64 {
+        self.volume * (pressure * self.thermal - self.cold_slope - self.thermal_slope * energy)
+    }
+}
+
+impl Eos {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Eos::MieGruneisen { .. } => "Mie–Grüneisen",
+            Eos::Polynomial { .. } => "polynomial",
+            Eos::IdealGas { .. } => "ideal gas",
+            Eos::Jwl { .. } => "JWL",
+        }
+    }
+
+    /// The internal energy per reference volume a step starts with.
+    pub fn initial_energy(&self) -> f64 {
+        match *self {
+            Eos::MieGruneisen { .. } => 0.0,
+            Eos::Polynomial { initial_energy, .. } | Eos::Jwl { initial_energy, .. } => initial_energy,
+            Eos::IdealGas { gamma, initial_pressure } => initial_pressure / (gamma - 1.0),
+        }
+    }
+
+    /// The largest tensile pressure carried, when there is a limit.
+    pub fn tension_limit(&self) -> Option<f64> {
+        match *self {
+            Eos::MieGruneisen { tension_limit, .. } | Eos::Polynomial { tension_limit, .. } => tension_limit,
+            Eos::IdealGas { .. } | Eos::Jwl { .. } => None,
+        }
+    }
+
+    /// The pressure's terms at volume ratio `v` = V/V₀ of a material of reference density
+    /// `density`; `None` where the equation has none (no volume left, or a Mie–Grüneisen
+    /// material compressed to the limit η = 1/s of its Hugoniot).
+    pub fn terms(&self, density: f64, v: f64) -> Option<EosTerms> {
+        if !(v > 0.0 && v.is_finite()) {
+            return None;
+        }
+        let (cold, thermal, cold_slope, thermal_slope) = match *self {
+            Eos::MieGruneisen { sound_speed, slope, gruneisen, .. } => {
+                let modulus = density * sound_speed * sound_speed;
+                let eta = 1.0 - v;
+                if eta > 0.0 {
+                    let d = 1.0 - slope * eta;
+                    if d <= 0.0 {
+                        return None;
+                    }
+                    let hugoniot = modulus * eta / (d * d);
+                    let rise = modulus * (1.0 + slope * eta) / (d * d * d);
+                    let share = 1.0 - 0.5 * gruneisen * eta;
+                    (hugoniot * share, gruneisen, 0.5 * gruneisen * hugoniot - rise * share, 0.0)
+                } else {
+                    (modulus * eta, gruneisen, -modulus, 0.0)
+                }
+            }
+            Eos::Polynomial { c0, c1, c2, c3, c4, c5, c6, .. } => {
+                let mu = 1.0 / v - 1.0;
+                let dmu = -1.0 / (v * v);
+                (
+                    c0 + mu * (c1 + mu * (c2 + mu * c3)),
+                    c4 + mu * (c5 + mu * c6),
+                    dmu * (c1 + mu * (2.0 * c2 + 3.0 * mu * c3)),
+                    dmu * (c5 + 2.0 * mu * c6),
+                )
+            }
+            Eos::IdealGas { gamma, .. } => (0.0, (gamma - 1.0) / v, 0.0, -(gamma - 1.0) / (v * v)),
+            Eos::Jwl { a, b, r1, r2, omega, .. } => {
+                let part = |c: f64, r: f64| {
+                    let e = c * libm::exp(-r * v);
+                    let bracket = 1.0 - omega / (r * v);
+                    (e * bracket, e * (omega / (r * v * v) - r * bracket))
+                };
+                let ((pa, da), (pb, db)) = (part(a, r1), part(b, r2));
+                (pa + pb, omega / v, da + db, -omega / (v * v))
+            }
+        };
+        let all = [cold, thermal, cold_slope, thermal_slope];
+        all.iter().all(|x| x.is_finite()).then_some(EosTerms { volume: v, cold, thermal, cold_slope, thermal_slope })
+    }
+
+    /// The pressure and the bulk modulus a step starts with.
+    pub fn initial_state(&self, density: f64) -> Option<(f64, f64)> {
+        let t = self.terms(density, 1.0)?;
+        let e = self.initial_energy();
+        // The tension limit applies here too, so the modulus is the one the element update starts from.
+        let p = match self.tension_limit() {
+            Some(limit) => t.pressure(e).max(-limit),
+            None => t.pressure(e),
+        };
+        Some((p, t.bulk_modulus(e, p)))
+    }
+
+    pub fn validate(&self, density: f64) -> Result<()> {
+        match *self {
+            Eos::MieGruneisen { sound_speed, slope, gruneisen, .. } => {
+                positive("sound speed", sound_speed)?;
+                nonnegative("Hugoniot slope", slope)?;
+                nonnegative("Grüneisen coefficient", gruneisen)?;
+            }
+            Eos::Polynomial { c0, c1, c2, c3, c4, c5, c6, initial_energy, .. } => {
+                for (what, v) in [("C0", c0), ("C1", c1), ("C2", c2), ("C3", c3), ("C4", c4), ("C5", c5), ("C6", c6)] {
+                    finite(what, v)?;
+                }
+                nonnegative("initial energy", initial_energy)?;
+            }
+            Eos::IdealGas { gamma, initial_pressure } => {
+                finite("ratio of specific heats", gamma)?;
+                if gamma <= 1.0 {
+                    return Err(Error::Invalid(format!("the ratio of specific heats is above 1, got {gamma}")));
+                }
+                positive("initial pressure", initial_pressure)?;
+            }
+            Eos::Jwl { a, b, r1, r2, omega, initial_energy } => {
+                finite("A", a)?;
+                finite("B", b)?;
+                positive("R1", r1)?;
+                positive("R2", r2)?;
+                positive("ω", omega)?;
+                positive("initial energy", initial_energy)?;
+            }
+        }
+        if let Some(limit) = self.tension_limit() {
+            nonnegative("tension limit", limit)?;
+        }
+        match self.initial_state(density) {
+            Some((_, modulus)) if modulus > 0.0 && modulus.is_finite() => Ok(()),
+            _ => Err(Error::Invalid(format!(
+                "the {} equation of state has no positive bulk modulus at the reference density, so the material is unstable from the start",
+                self.name()
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COPPER: Eos = Eos::MieGruneisen { sound_speed: 3940.0, slope: 1.489, gruneisen: 2.0, tension_limit: None };
+    const RHO: f64 = 8930.0;
+
+    fn all() -> [(Eos, f64); 4] {
+        [
+            (COPPER, RHO),
+            (
+                Eos::Polynomial { c0: 0.0, c1: 2.2e9, c2: 9.5e9, c3: 1.4e10, c4: 0.28, c5: 0.28, c6: 0.1, initial_energy: 2e5, tension_limit: None },
+                1000.0,
+            ),
+            (Eos::IdealGas { gamma: 1.4, initial_pressure: 1e5 }, 1.2),
+            (Eos::Jwl { a: 4e11, b: 4e9, r1: 4.5, r2: 1.1, omega: 0.3, initial_energy: 7e9 }, 1600.0),
+        ]
+    }
+
+    /// On its Hugoniot the pressure and the energy are those of the jump conditions at every
+    /// particle velocity: p = ρ₀ U_s u_p, η = u_p/U_s, E = p η/2.
+    #[test]
+    fn mie_gruneisen_reproduces_its_hugoniot() {
+        for up in [1.0, 200.0, 1000.0, 3000.0] {
+            let us = 3940.0 + 1.489 * up;
+            let (p, eta) = (RHO * us * up, up / us);
+            let got = COPPER.terms(RHO, 1.0 - eta).unwrap().pressure(0.5 * p * eta);
+            assert!((got / p - 1.0).abs() < 1e-10, "{up}: {got} vs {p}");
+        }
+        // ρ₀c₀² at rest, the same from either side.
+        for v in [1.0 - 1e-9, 1.0 + 1e-9] {
+            let t = COPPER.terms(RHO, v).unwrap();
+            assert!((t.bulk_modulus(0.0, 0.0) / (RHO * 3940.0 * 3940.0) - 1.0).abs() < 1e-6);
+        }
+        assert!(COPPER.terms(RHO, 1.0 - 1.0 / 1.489).is_none(), "compressed to its Hugoniot's limit");
+    }
+
+    /// The slopes against central differences.
+    #[test]
+    fn slopes_are_the_derivatives() {
+        for (eos, rho) in all() {
+            for v in [0.75, 0.95, 1.05, 1.5] {
+                let h = 1e-6_f64;
+                let (t, up, down) = (eos.terms(rho, v).unwrap(), eos.terms(rho, v + h).unwrap(), eos.terms(rho, v - h).unwrap());
+                let (cold, thermal) = ((up.cold - down.cold) / (2.0 * h), (up.thermal - down.thermal) / (2.0 * h));
+                let scale = t.cold_slope.abs().max(t.cold.abs());
+                assert!((cold - t.cold_slope).abs() <= 1e-6 * scale, "{} at {v}: {cold} vs {}", eos.name(), t.cold_slope);
+                assert!((thermal - t.thermal_slope).abs() < 1e-6, "{} at {v}", eos.name());
+            }
+        }
+    }
+
+    /// The ideal gas starts at its pressure with ρc² = γp, and is the polynomial of C₄ = C₅ = γ − 1.
+    #[test]
+    fn the_ideal_gas_is_a_polynomial() {
+        let gas = Eos::IdealGas { gamma: 1.4, initial_pressure: 1e5 };
+        let (p, k) = gas.initial_state(1.2).unwrap();
+        assert!((p / 1e5 - 1.0).abs() < 1e-12 && (k / 1.4e5 - 1.0).abs() < 1e-12);
+        let e = gas.initial_energy();
+        let poly = Eos::Polynomial { c0: 0.0, c1: 0.0, c2: 0.0, c3: 0.0, c4: 0.4, c5: 0.4, c6: 0.0, initial_energy: e, tension_limit: None };
+        for v in [0.3, 1.0, 4.0] {
+            let (a, b) = (gas.terms(1.2, v).unwrap().pressure(e), poly.terms(1.2, v).unwrap().pressure(e));
+            assert!((a / b - 1.0).abs() < 1e-12, "{v}");
+        }
+    }
+
+    #[test]
+    fn bad_constants_are_refused() {
+        for (eos, rho) in all() {
+            eos.validate(rho).unwrap();
+            assert!(eos.terms(rho, 0.0).is_none() && eos.terms(rho, f64::NAN).is_none());
+        }
+        let refused = |eos: Eos, what: &str| {
+            let e = eos.validate(1000.0).unwrap_err().to_string();
+            assert!(e.contains(what), "{e}");
+        };
+        refused(Eos::MieGruneisen { sound_speed: 0.0, slope: 1.5, gruneisen: 2.0, tension_limit: None }, "sound speed");
+        refused(Eos::MieGruneisen { sound_speed: 1500.0, slope: 1.5, gruneisen: 2.0, tension_limit: Some(-1.0) }, "tension limit");
+        refused(Eos::IdealGas { gamma: 1.0, initial_pressure: 1e5 }, "specific heats");
+        refused(Eos::Jwl { a: 1e11, b: 1e9, r1: 0.0, r2: 1.0, omega: 0.3, initial_energy: 1e9 }, "R1");
+        let soft = Eos::Polynomial { c0: 0.0, c1: -1e9, c2: 0.0, c3: 0.0, c4: 0.0, c5: 0.0, c6: 0.0, initial_energy: 0.0, tension_limit: None };
+        refused(soft, "bulk modulus");
+    }
+}

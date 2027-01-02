@@ -354,6 +354,10 @@ impl Model {
         // Whether a step needs elasticity (every step but pure heat transfer).
         let structural = self.steps.is_empty() || self.steps.iter().any(|s| s.procedure.is_structural());
 
+        // Whether one of them is not explicit dynamics, which alone takes a material by its equation of state.
+        let elastic_steps =
+            self.steps.is_empty() || self.steps.iter().any(|s| s.procedure.is_structural() && !matches!(s.procedure, Procedure::ExplicitDynamic(_)));
+
         // A model of fluid steps alone needs no mesh: its domains carry their own grid; one of
         // point masses, springs and dashpots alone is its own mesh.
         let fluid_only = !self.steps.is_empty() && self.steps.iter().all(|s| s.procedure.is_fluid());
@@ -524,7 +528,8 @@ impl Model {
             for (other, labels) in taken {
                 d.error(&subject, format!("elements {} are also in section `{other}`", first_labels(&labels)));
             }
-            if structural && self.materials.get(&sec.material).is_some_and(|m| m.elastic.is_none()) {
+            // A material with an equation of state is a fluid to an explicit step without them.
+            if structural && self.materials.get(&sec.material).is_some_and(|m| m.elastic.is_none() && (m.eos.is_none() || elastic_steps)) {
                 d.error(&subject, format!("material `{}` has no elastic constants", sec.material));
             }
         }

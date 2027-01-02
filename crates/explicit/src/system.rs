@@ -16,8 +16,8 @@ use fieldcraft_fem::uniform::{Hex8, Quad4, Tet4, Tri3, modulus_bound, modulus_bo
 use fieldcraft_fem::{DofKind, DofLayout, DofSet, face};
 use fieldcraft_model::nodal::edge_pressure;
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, Elastic, ElementKind, ExplicitDynamic, Friction, Hourglass, HourglassKind, Integration, Load, Model,
-    Resolved, SectionKind, Step, StressRate, Target,
+    BeamProfile, BeamTheory, BoundaryCondition, Elastic, ElementKind, Eos, ExplicitDynamic, Friction, Hourglass, HourglassKind, Integration, Load,
+    Model, Resolved, SectionKind, Step, StressRate, Target,
 };
 
 use crate::contact::Interface;
@@ -53,6 +53,9 @@ pub struct Material {
     /// The finite-strain material point of a hyperelastic material (its stress from the
     /// deformation gradient; `None` for the rate-form materials).
     pub hyperelastic: Option<MaterialModel>,
+    /// The equation of state its pressure comes from: the elastic constants above then hold the
+    /// bulk modulus it starts with.
+    pub eos: Option<Eos>,
     /// The equivalent plastic strain at which elements erode.
     pub erosion: Option<f64>,
     /// The (isotropic) expansion coefficient and reference temperature, when the material
@@ -423,11 +426,14 @@ fn invalid(m: impl Into<String>) -> Error {
 /// A material's constants for the explicit elements.
 fn material(model: &Model, name: &str) -> Result<Material> {
     let m = model.material(name).ok_or_else(|| invalid(format!("material `{name}` is missing")))?;
-    let elastic = m.elastic.as_ref().ok_or_else(|| invalid(format!("material `{name}` has no elastic constants")))?;
     let density = m
         .density
         .filter(|d| *d > 0.0 && d.is_finite())
         .ok_or_else(|| invalid(format!("material `{name}` has no density, and explicit dynamics needs one")))?;
+    if let Some(eos) = m.eos {
+        return material_with_eos(m, name, eos, density);
+    }
+    let elastic = m.elastic.as_ref().ok_or_else(|| invalid(format!("material `{name}` has no elastic constants")))?;
     let d = fieldcraft_fem::elasticity(elastic).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
     let stiffest = d[0][0].max(d[1][1]).max(d[2][2]);
     let ps2 = Theory::PlaneStress { thickness: 1.0 }.elasticity(&d).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
@@ -462,12 +468,73 @@ fn material(model: &Model, name: &str) -> Result<Material> {
         plane_strain_stiffest,
         j2,
         erosion: m.erosion.map(|e| e.plastic_strain),
+        eos: None,
         hyperelastic: m
             .hyperelastic
             .as_ref()
             .map(|h| MaterialModel::from_model(elastic, Some(h)))
             .transpose()
             .map_err(|e| invalid(format!("material `{name}`: {e}")))?,
+    })
+}
+
+/// A material whose pressure comes from an equation of state: the shear modulus of its elastic
+/// constants (none for a fluid) with the bulk modulus ρc² the equation starts with.
+fn material_with_eos(m: &fieldcraft_model::Material, name: &str, eos: Eos, density: f64) -> Result<Material> {
+    let (_, bulk) = eos
+        .initial_state(density)
+        .filter(|(_, k)| *k > 0.0 && k.is_finite())
+        .ok_or_else(|| invalid(format!("material `{name}`: the {} equation of state has no positive bulk modulus at the start", eos.name())))?;
+    if m.thermal.is_some_and(|t| t.expansion.is_some()) {
+        return Err(Error::NotSupported(format!(
+            "thermal expansion of material `{name}` with an equation of state in explicit dynamics (its energy terms hold the thermal pressure)"
+        )));
+    }
+    let j2 = match &m.elastic {
+        Some(elastic @ Elastic::Isotropic { .. }) => {
+            let j2 = J2::from_model(elastic, m.plastic.as_ref(), m.damage.as_ref()).map_err(|e| invalid(format!("material `{name}`: {e}")))?;
+            J2 { bulk, ..j2 }
+        }
+        Some(Elastic::EngineeringConstants { .. }) => {
+            return Err(invalid(format!("material `{name}`: an equation of state needs isotropic elastic constants, or none for a fluid")));
+        }
+        None => J2 { shear: 0.0, bulk, flow: None, damage: None, heating: 0.0 },
+    };
+    let mu = j2.shear;
+    let lambda = bulk - 2.0 * mu / 3.0;
+    let mut elasticity = [[0.0; 6]; 6];
+    for (i, row) in elasticity.iter_mut().enumerate() {
+        for (j, d) in row.iter_mut().enumerate() {
+            *d = match (i < 3 && j < 3, i == j) {
+                (true, true) => lambda + 2.0 * mu,
+                (true, false) => lambda,
+                (false, true) => mu,
+                (false, false) => 0.0,
+            };
+        }
+    }
+    let stiffest = lambda + 2.0 * mu;
+    let wave_speed = (stiffest / density).sqrt();
+    // The bounds of `modulus_bound` and `modulus_bound_2d`; plane stress is refused.
+    let plane_modulus = (2.0 * lambda + 2.0 * mu).max(2.0 * mu);
+    Ok(Material {
+        name: name.to_string(),
+        elasticity,
+        density,
+        wave_speed,
+        modulus: (3.0 * bulk).max(2.0 * mu),
+        stiffest,
+        plane_stress_wave_speed: wave_speed,
+        plane_stress_modulus: plane_modulus,
+        plane_stress_stiffest: stiffest,
+        plane_strain_wave_speed: wave_speed,
+        plane_strain_modulus: plane_modulus,
+        plane_strain_stiffest: stiffest,
+        j2: Some(j2),
+        hyperelastic: None,
+        eos: Some(eos),
+        erosion: m.erosion.map(|e| e.plastic_strain),
+        expansion: None,
     })
 }
 
@@ -614,6 +681,18 @@ impl System {
                     )));
                 }
                 check_formulation(el.kind, name, &section.formulation)?;
+                let volumetric = match shape {
+                    SectionShape::Solid => true,
+                    SectionShape::Plane(theory, _) => !matches!(theory, Theory::PlaneStress { .. }),
+                    _ => false,
+                };
+                if !volumetric && materials.get(mi).is_some_and(|m| m.eos.is_some()) {
+                    return Err(Error::NotSupported(format!(
+                        "the equation of state of material `{}` in a {} section (`{name}`): it gives the pressure of solid, plane strain and axisymmetric elements",
+                        section.material,
+                        section.kind.name()
+                    )));
+                }
                 if el.kind == ElementKind::Tet4 && materials.get(mi).is_some_and(|m| m.j2.is_none()) {
                     return Err(Error::NotSupported(format!(
                         "nodal-pressure tet4 elements of the orthotropic material `{}` (section `{name}`)",
@@ -1034,7 +1113,7 @@ impl System {
         sys.load(model, resolved, step)?;
         sys.temperatures(model, resolved, step, settings.end_time)?;
         sys.conditions(resolved, settings)?;
-        sys.check_hyperelastic()?;
+        sys.check_finite_strain()?;
         Ok(sys)
     }
 
@@ -1215,9 +1294,10 @@ impl System {
         Ok(())
     }
 
-    /// Refuse what hyperelastic elements cannot take yet: small-displacement steps (the
-    /// material is a finite-strain law) and thermal strain.
-    fn check_hyperelastic(&self) -> Result<()> {
+    /// Refuse what hyperelastic elements and those with an equation of state cannot take yet:
+    /// small-displacement steps (both follow finite strain) and, for hyperelasticity, thermal
+    /// strain.
+    fn check_finite_strain(&self) -> Result<()> {
         let continuum = self
             .hexes
             .iter()
@@ -1226,7 +1306,16 @@ impl System {
             .chain(self.quads.iter().map(|q| (q.label, q.material, q.thermal_rate)))
             .chain(self.tris.iter().map(|t| (t.label, t.material, t.thermal_rate)));
         for (label, material, thermal) in continuum {
-            let Some(m) = self.materials.get(material).filter(|m| m.hyperelastic.is_some()) else { continue };
+            let Some(m) = self.materials.get(material) else { continue };
+            if m.eos.is_some() && !self.nonlinear {
+                return Err(Error::NotSupported(format!(
+                    "the equation of state of material `{}` (element {label}) without nonlinear geometry: it follows the change of volume, set the step's nonlinear_geometry to true",
+                    m.name
+                )));
+            }
+            if m.hyperelastic.is_none() {
+                continue;
+            }
             if !self.nonlinear {
                 return Err(Error::NotSupported(format!(
                     "hyperelastic material `{}` (element {label}) without nonlinear geometry; hyperelastic laws are finite-strain, set the step's nonlinear_geometry to true",
