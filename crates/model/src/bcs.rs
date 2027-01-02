@@ -260,8 +260,10 @@ pub enum BoundaryCondition {
     /// A waveguide port on the faces of the target set, in driven electromagnetic steps: the
     /// faces are a cross-section where a mode enters and leaves the model, `port` its number
     /// (1, 2, … in the S-matrix). The faces lie in one plane; their mode is found from the
-    /// cross-section (a rectangle's TE₁₀, or the TEM mode of a ring between two conductors, such as
-    /// a coaxial line's: D. M. Pozar, *Microwave Engineering*, 4th ed., Wiley 2012, §3.3, §3.5). Other steps ignore it.
+    /// cross-section (a rectangle's TE₁₀, the TEM mode of a ring between two conductors, such as a
+    /// coaxial line's, or the even and odd TEM modes of two strips inside a closed shield:
+    /// D. M. Pozar, *Microwave Engineering*, 4th ed., Wiley 2012, §3.3, §3.5, §7.6). Other steps
+    /// ignore it.
     WaveguidePort { target: Target, port: u32 },
     /// A lumped port on the faces of the target set, in driven electromagnetic steps: a source of
     /// reference resistance R across the gap between two conductors, where the model has no guide

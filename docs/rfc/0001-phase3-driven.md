@@ -119,8 +119,11 @@ medium carries the line's TEM mode (Pozar §3.1). It needs no edge-element eigen
   Z₀ₑ = η / (W₁₁ + W₁₂) and Z₀ₒ = η / (W₁₁ − W₁₂) (S. B. Cohn, IRE Trans. Microwave Theory Tech.
   3(5):29–38, 1955). H_z jumps across a strip without thickness, so the next cutoff is found on
   faces cut open along it. The port adds the term of §1.1 once a mode, and S has a row and a column
-  for each, the even mode's first. The solver gives both; `solve.driven` refuses such a port until
-  a stored result and the commands that read it can tell two modes of one port apart.
+  for each, the even mode's first.
+- **Naming a mode:** its port's number and a `mode_number`, its place among the port's modes from 1
+  (1 even, 2 odd), for names run out with more strips or degenerate modes. Replies add `mode_numbers`
+  when a port has several modes, and `results.far_field` then asks for `mode_number` rather than take
+  the first: one mode is not the port's answer.
 
 ### 3.2 Lumped ports
 

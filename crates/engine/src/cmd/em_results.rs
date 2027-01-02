@@ -25,7 +25,7 @@ use fieldcraft_solver::DrivenResult;
 pub const SPARAMETERS: CommandSpec = CommandSpec {
     id: "results.sparameters",
     label: "S-Parameters",
-    params: r#"{"step": "Sweep"} — a solved driven step's S-matrix per frequency (hertz): S[q][p] (the wave leaving port q when port p is driven, normalised to unit power of each port's mode, or of a lumped port's resistance, reference planes at the ports) as `s` ([re, im]), `db` (20 log₁₀ |S|) and `phase` (degrees), with the ports' numbers and modes. S holds while each port carries its mode alone: below every port's next cutoff (results.port_modes; for TEM an estimate from above), else solve.driven warns. Writing a Touchstone file (`path`, `format`) is not supported yet: the file declares a reference impedance, and these S-parameters are normalised to each port's mode, not to one impedance. `step` is the driven step shown, or the first solved, when empty. Replies {step, stale, ports, modes, points}"#,
+    params: r#"{"step": "Sweep"} — a solved driven step's S-matrix per frequency (hertz): S[q][p] (the wave leaving port q when port p is driven, normalised to unit power of each port's mode, or of a lumped port's resistance, reference planes at the ports) as `s` ([re, im]), `db` (20 log₁₀ |S|) and `phase` (degrees), with the ports' numbers and modes: a port of several modes (two strips in a shield: TEM even, then TEM odd) has a row and a column for each, and `mode_numbers` then gives every row's mode number, from 1 within its port. S holds while each port carries its mode alone: below every port's next cutoff (results.port_modes; for TEM an estimate from above), else solve.driven warns. Writing a Touchstone file (`path`, `format`) is not supported yet: the file declares a reference impedance, and these S-parameters are normalised to each port's mode, not to one impedance. `step` is the driven step shown, or the first solved, when empty. Replies {step, stale, ports, modes, points}, with `mode_numbers` added when a port has several modes"#,
     form: Some(super::forms::RESULTS_SPARAMETERS),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -35,7 +35,7 @@ pub const SPARAMETERS: CommandSpec = CommandSpec {
 pub const PORT_MODES: CommandSpec = CommandSpec {
     id: "results.port_modes",
     label: "Port Modes",
-    params: r#"{"step": "Sweep"} — a solved driven step's ports: each port's mode (TE10, TEM, or `lumped` for a lumped port, which has a `resistance` in place of cutoffs, β and guide wavelength, all null, and its width across the gap and the gap as its sides), the broad and narrow sides of its rectangle or of its ring's extent, its cutoff (0 for TEM) and the next mode's cutoff (for TEM an estimate from above on the port's mesh, so just under it a second mode may already propagate; a finer mesh sharpens it), and per frequency each mode's propagation constant `beta` ([re, im]: real above cutoff, negative imaginary below) and `guide_wavelength` (2π / Re β, null below cutoff). Replies {step, stale, ports, points}"#,
+    params: r#"{"step": "Sweep"} — a solved driven step's ports: each port's mode (TE10, TEM, the two modes `TEM even` and `TEM odd` of a port on two strips in a shield, one entry each, or `lumped` for a lumped port, which has a `resistance` in place of cutoffs, β and guide wavelength, all null, and its width across the gap and the gap as its sides), the broad and narrow sides of its rectangle or of its ring's extent, its cutoff (0 for TEM) and the next mode's cutoff (for TEM an estimate from above on the port's mesh, so just under it a second mode may already propagate; a finer mesh sharpens it), and per frequency each mode's propagation constant `beta` ([re, im]: real above cutoff, negative imaginary below) and `guide_wavelength` (2π / Re β, null below cutoff). Replies {step, stale, ports, points}, with `mode_numbers` (each entry's, from 1 within its port) added when a port has several modes"#,
     form: Some(super::forms::RESULTS_PORT_MODES),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -45,7 +45,7 @@ pub const PORT_MODES: CommandSpec = CommandSpec {
 pub const FAR_FIELD: CommandSpec = CommandSpec {
     id: "results.far_field",
     label: "Far Field",
-    params: r#"{"step": "Radiate", "port": 1} — the far field a driven step's sources gave, or the far field of one selected port when ports drive the step, as solve.driven computed it with `far_field`: per frequency the `power` out through the Huygens box and per direction `theta` and `phi` (degrees), `e_theta` and `e_phi` (r e^{jkr} E, [re, im], V), `directivity`, `directivity_db` (dBi) and, for one plane wave, the bistatic `cross_section`; port fields also give `gain`, `gain_db` (null when the port accepts no power), `realized_gain` and `realized_gain_db`. A port below cutoff has a null far field (`power`, `pattern` and `peak` all null). `peak` is the direction of largest directivity among those asked for. A port choice is required for port-driven steps; `port` is not accepted for source-driven steps. Refused for a step solved without `far_field`. Replies {step, stale, points}, with `port` added for a port-driven step"#,
+    params: r#"{"step": "Radiate", "port": 1} — the far field a driven step's sources gave, or the far field of one selected port when ports drive the step, as solve.driven computed it with `far_field`: per frequency the `power` out through the Huygens box and per direction `theta` and `phi` (degrees), `e_theta` and `e_phi` (r e^{jkr} E, [re, im], V), `directivity`, `directivity_db` (dBi) and, for one plane wave, the bistatic `cross_section`; port fields also give `gain`, `gain_db` (null when the port accepts no power), `realized_gain` and `realized_gain_db`. A port below cutoff has a null far field (`power`, `pattern` and `peak` all null). `peak` is the direction of largest directivity among those asked for. A port choice is required for port-driven steps; `port` is not accepted for source-driven steps. On a port of several modes `mode_number` (from 1, as results.port_modes lists them) is required too, and chooses the mode driven. Refused for a step solved without `far_field`. Replies {step, stale, points}, with `port` added for a port-driven step, and `mode_number` and `mode` (its name) on a port of several modes"#,
     form: Some(super::forms::RESULTS_FAR_FIELD),
     kind: CommandKind::Session,
     requires: &[Requirement::Result],
@@ -74,6 +74,39 @@ fn driven<'s>(s: &'s Session, p: &Value, ports: bool) -> Result<(String, &'s Dri
     Ok((step, d, current))
 }
 
+/// The row of S, and of every array with an entry per port, that `port` and `mode_number` name. A port of several
+/// modes needs the number: its first mode alone is not the port's answer.
+fn row_of(step: &str, r: &DrivenResult, port: u32, mode_number: Option<u32>) -> Result<usize> {
+    let rows = r.modes_of(port);
+    let listed = || {
+        let names = rows.iter().enumerate().map(|(k, row)| format!("{} ({})", k + 1, r.ports.get(*row).map_or("", |m| m.mode.as_str())));
+        names.collect::<Vec<_>>().join(", ")
+    };
+    let refused = |why: String| Err(EngineError::Params(why));
+    match (rows.as_slice(), mode_number) {
+        ([], _) => {
+            let mut numbers: Vec<u32> = r.ports.iter().map(|p| p.port).collect();
+            numbers.dedup();
+            let numbers: Vec<String> = numbers.iter().map(u32::to_string).collect();
+            refused(format!("step `{step}` has no port {port}; choose one of {}", numbers.join(", ")))
+        }
+        ([row], None) => Ok(*row),
+        (_, None) => refused(format!("port {port} of step `{step}` has {} modes; choose one with `mode_number`: {}", rows.len(), listed())),
+        (_, Some(n)) => match (n as usize).checked_sub(1).and_then(|k| rows.get(k)) {
+            Some(row) => Ok(*row),
+            None => refused(format!("port {port} of step `{step}` has no mode number {n}; choose one of {}", listed())),
+        },
+    }
+}
+
+/// `reply` with each row's mode number, where a port has several modes.
+pub(super) fn with_mode_numbers(mut reply: Value, r: &DrivenResult) -> Value {
+    if let Some(numbers) = r.mode_numbers() {
+        reply["mode_numbers"] = json!(numbers);
+    }
+    reply
+}
+
 fn sparameters(s: &mut Session, p: &Value) -> Result<Value> {
     if ["path", "format"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null())) {
         return Err(EngineError::Params(
@@ -100,13 +133,14 @@ fn sparameters(s: &mut Session, p: &Value) -> Result<Value> {
             json!({"frequency": pt.frequency, "s": pt.s, "db": part(0), "phase": part(1)})
         })
         .collect();
-    Ok(json!({
+    let reply = json!({
         "step": step,
         "stale": !current,
         "ports": r.ports.iter().map(|m| m.port).collect::<Vec<_>>(),
         "modes": r.ports.iter().map(|m| &m.mode).collect::<Vec<_>>(),
         "points": points,
-    }))
+    });
+    Ok(with_mode_numbers(reply, r))
 }
 
 fn port_modes(s: &mut Session, p: &Value) -> Result<Value> {
@@ -120,14 +154,14 @@ fn port_modes(s: &mut Session, p: &Value) -> Result<Value> {
             json!({"frequency": pt.frequency, "beta": pt.beta, "guide_wavelength": wavelength})
         })
         .collect();
-    Ok(json!({"step": step, "stale": !current, "ports": r.ports, "points": points}))
+    Ok(with_mode_numbers(json!({"step": step, "stale": !current, "ports": r.ports, "points": points}), r))
 }
 
 fn far_field(s: &mut Session, p: &Value) -> Result<Value> {
     let (step, r, current) = driven(s, p, false)?;
-    let port = opt::<u32>(p, "port")?;
+    let (port, mode_number) = (opt::<u32>(p, "port")?, opt::<u32>(p, "mode_number")?);
     if r.ports.is_empty() {
-        if port.is_some() {
+        if port.is_some() || mode_number.is_some() {
             return Err(EngineError::Params(format!("step `{step}` is driven by sources and has no port to select")));
         }
         if r.points.iter().all(|pt| pt.far_field.is_none()) {
@@ -139,12 +173,7 @@ fn far_field(s: &mut Session, p: &Value) -> Result<Value> {
     let Some(port) = port else {
         return Err(EngineError::Params(format!("step `{step}` is driven by its ports; choose a port with `port`")));
     };
-    if !r.ports.iter().any(|p| p.port == port) {
-        return Err(EngineError::Params(format!(
-            "step `{step}` has no port {port}; choose one of {}",
-            r.ports.iter().map(|p| p.port.to_string()).collect::<Vec<_>>().join(", ")
-        )));
-    }
+    let row = row_of(&step, r, port, mode_number)?;
     if r.points.iter().all(|pt| pt.port_far_fields.is_none()) {
         return Err(EngineError::Params(format!("step `{step}` was solved without a far field; run solve.driven with `far_field`")));
     }
@@ -152,14 +181,19 @@ fn far_field(s: &mut Session, p: &Value) -> Result<Value> {
         .points
         .iter()
         .map(|pt| {
-            let far_field = pt.port_far_fields.as_ref().and_then(|fields| fields.iter().find(|f| f.port == port)).and_then(|f| f.far_field.as_ref());
+            let far_field = pt.port_far_fields.as_ref().and_then(|fields| fields.get(row)).and_then(|f| f.far_field.as_ref());
             match far_field {
                 Some(f) => far_field_point(pt.frequency, f, true),
                 None => json!({"frequency": pt.frequency, "power": null, "pattern": null, "peak": null}),
             }
         })
         .collect();
-    Ok(json!({"step": step, "stale": !current, "port": port, "points": points}))
+    let mut reply = json!({"step": step, "stale": !current, "port": port, "points": points});
+    if r.modes_of(port).len() > 1 {
+        reply["mode_number"] = json!(mode_number);
+        reply["mode"] = json!(r.ports.get(row).map(|m| &m.mode));
+    }
+    Ok(reply)
 }
 
 /// One frequency's far field as the reply gives it, with the gains when a `port` drove it.
@@ -356,6 +390,12 @@ mod tests {
         assert!(point["power"].is_null() && point["pattern"].is_null() && point["peak"].is_null(), "{below_cutoff}");
         let invalid = s.execute("results.far_field", &json!({"step": "Sweep", "port": 3})).unwrap_err().to_string();
         assert!(invalid.contains("has no port 3"), "{invalid}");
+        // A port of one mode is the same with and without its mode number, and has no second.
+        assert_eq!(s.execute("results.far_field", &json!({"step": "Sweep", "port": 1, "mode_number": 1})).unwrap(), selected);
+        for n in [0, 2, u32::MAX] {
+            let e = s.execute("results.far_field", &json!({"step": "Sweep", "port": 1, "mode_number": n})).unwrap_err().to_string();
+            assert!(e.contains(&format!("no mode number {n}; choose one of 1 (TE10)")), "{e}");
+        }
     }
 
     /// What does not fit is refused, and nothing panics: no driven result, another kind of step,
@@ -388,6 +428,8 @@ mod tests {
             ("results.far_field", json!({"step": "Sweep", "port": "1"})),
             ("results.far_field", json!({"step": "Sweep", "port": -1})),
             ("results.far_field", json!({"step": "Sweep", "port": 1.5})),
+            ("results.far_field", json!({"step": "Sweep", "port": 1, "mode_number": "2"})),
+            ("results.far_field", json!({"step": "Sweep", "port": 1, "mode_number": -1})),
         ];
         for (cmd, p) in &refused {
             let mut t = s.clone();

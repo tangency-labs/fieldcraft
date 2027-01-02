@@ -928,7 +928,7 @@ pub const BOUNDARY_CONDITION: &[Field] = &[
                 "Waveguide port",
                 &[
                     target("target", "Faces")
-                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle, whose TE₁₀ mode enters and leaves there, or across a coaxial line, a ring between two conductors, whose TEM mode does (driven steps).")
+                        .help("A set of element faces across a waveguide, in one coordinate plane and filling a rectangle, whose TE₁₀ mode enters and leaves there, or across a coaxial line, a ring between two conductors, whose TEM mode does, or across two strips inside a closed shield, whose even and odd TEM modes both do (driven steps).")
                         .req(),
                     int("port", "Port", 1, 64).help("The port's number in the S-matrix.").req().def("1"),
                 ],
@@ -4929,6 +4929,8 @@ pub const RESULTS_PORT_MODES: &[Field] = &[DRIVEN_STEP];
 pub const RESULTS_FAR_FIELD: &[Field] = &[
     DRIVEN_STEP,
     int("port", "Port", 1, 64).help("The port whose radiated field to read; required for a port-driven step. Below-cutoff fields are null."),
+    int("mode_number", "Mode number", 1, 64)
+        .help("Which of the port's modes is driven, from 1; required for a port of several modes, such as one on two strips (1 even, 2 odd)."),
 ];
 pub const REACTIONS: &[Field] = &[
     SOLVED,
