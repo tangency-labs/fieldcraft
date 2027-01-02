@@ -56,10 +56,37 @@ struct Curve {
     phase: Vec<f64>,
 }
 
+/// A port, or one of a port's several modes.
+#[derive(Debug, Clone, PartialEq)]
+struct Drive {
+    port: u64,
+    /// The mode's number and name, for a port of several.
+    mode: Option<(u64, String)>,
+}
+
+impl Drive {
+    /// `2`, or `2:1` for a port's first mode of several.
+    fn index(&self) -> String {
+        match &self.mode {
+            Some((n, _)) => format!("{}:{n}", self.port),
+            None => self.port.to_string(),
+        }
+    }
+
+    /// The rows of the reply `v`; `mode_numbers` is there when a port has several modes.
+    fn all(v: &Value) -> Option<Vec<Drive>> {
+        let ports: Vec<u64> = v["ports"].as_array()?.iter().filter_map(Value::as_u64).collect();
+        let several = |port: u64| ports.iter().filter(|p| **p == port).count() > 1;
+        let mode = |k: usize| Some((v["mode_numbers"].get(k)?.as_u64()?, v["modes"].get(k)?.as_str()?.to_string()));
+        Some(ports.iter().enumerate().map(|(k, &port)| Drive { port, mode: several(port).then(|| mode(k)).flatten() }).collect())
+    }
+}
+
 /// A reply's S-matrix over frequency.
 #[derive(Debug, Clone, PartialEq)]
 struct Sweep {
-    ports: Vec<u64>,
+    /// What drives each column of S, and each row's port: the port's number and, where it has several, its mode's.
+    ports: Vec<Drive>,
     /// The frequencies, in `unit`.
     frequency: Vec<f64>,
     unit: Option<String>,
@@ -70,7 +97,7 @@ struct Sweep {
 impl Sweep {
     /// The reply `v`, its frequencies in the unit `units` settles their largest to; `None` when it has no ports or points.
     fn of(v: &Value, units: &DisplaySystem) -> Option<Sweep> {
-        let ports: Vec<u64> = v["ports"].as_array()?.iter().filter_map(Value::as_u64).collect();
+        let ports = Drive::all(v)?;
         let points = v["points"].as_array()?;
         if ports.is_empty() || points.is_empty() {
             return None;
@@ -102,17 +129,21 @@ impl Sweep {
         let n = self.ports.len();
         let mut out = Vec::new();
         if (2..=MAX_LINES).contains(&n) {
-            out.extend(self.ports.iter().enumerate().map(|(p, port)| (format!("All from port {port}"), (0..n).map(|q| q * n + p).collect())));
+            let named = |d: &Drive| match &d.mode {
+                Some((_, mode)) => format!("All from port {} ({mode})", d.index()),
+                None => format!("All from port {}", d.index()),
+            };
+            out.extend(self.ports.iter().enumerate().map(|(p, d)| (named(d), (0..n).map(|q| q * n + p).collect())));
         }
         out.extend(self.curves.iter().enumerate().map(|(k, c)| (c.name.clone(), vec![k])));
         out
     }
 }
 
-/// S_qp by the ports' own numbers, a comma between them where one has two digits.
-fn name(ports: &[u64], q: usize, p: usize) -> String {
-    let port = |i: usize| ports.get(i).copied().unwrap_or_default();
-    let comma = if ports.iter().any(|&n| n > 9) { "," } else { "" };
+/// S_qp by the ports' own numbers, a comma between them where one has two digits or a mode number: S21, S12,1, S2:1,1:2.
+fn name(ports: &[Drive], q: usize, p: usize) -> String {
+    let port = |i: usize| ports.get(i).map(Drive::index).unwrap_or_default();
+    let comma = if ports.iter().any(|d| d.port > 9 || d.mode.is_some()) { "," } else { "" };
     format!("S{}{comma}{}", port(q), port(p))
 }
 
@@ -376,7 +407,26 @@ mod tests {
         assert_eq!(choices[0], ("All from port 1".to_string(), vec![0, 2]));
         assert_eq!(choices[1], ("All from port 2".to_string(), vec![1, 3]));
         assert_eq!(choices.len(), 6);
-        assert_eq!(name(&[1, 12], 1, 0), "S12,1");
+        let one = |port: u64| Drive { port, mode: None };
+        assert_eq!(name(&[one(1), one(12)], 1, 0), "S12,1");
+    }
+
+    /// A port of two modes beside one of one: every curve and choice has a name of its own, for both are found by it.
+    #[test]
+    fn two_modes_of_a_port_have_their_own_curves() {
+        let m = json!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
+        let v = json!({"ports": [1, 1, 2], "mode_numbers": [1, 2, 1], "modes": ["TEM even", "TEM odd", "TEM"],
+            "points": [{"frequency": 1.0e9, "db": m, "phase": m}]});
+        let s = Sweep::of(&v, &DisplaySystem::default()).unwrap();
+        let names: Vec<&str> = s.curves.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["S1:1,1:1", "S1:1,1:2", "S1:1,2", "S1:2,1:1", "S1:2,1:2", "S1:2,2", "S2,1:1", "S2,1:2", "S2,2"]);
+        assert_eq!(s.curves[3].db, [4.0]);
+        let choices = s.choices();
+        assert_eq!(choices[1], ("All from port 1:2 (TEM odd)".to_string(), vec![1, 4, 7]));
+        assert_eq!(choices[2].0, "All from port 2");
+        // A malformed reply without the numbers still draws.
+        let v = json!({"ports": [1, 1], "mode_numbers": "x", "points": [{"frequency": 1.0e9, "db": m}]});
+        assert_eq!(Sweep::of(&v, &DisplaySystem::default()).unwrap().curves[1].name, "S11");
     }
 
     /// The chart's plane: a matched load at the centre, a short and an open at its ends, an inductive load above, and the
