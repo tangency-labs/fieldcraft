@@ -201,9 +201,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use fieldcraft_model::{
-    BeamProfile, BeamTheory, BoundaryCondition, ConnectorKind, ContactSurfaces, CouplingKind, Elastic, Element, ElementEdge, ElementKind, Hardening,
-    Hyperelastic, InitialPenetration, Integration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved, Section, SectionKind, Step,
-    Target,
+    BeamProfile, BeamProperties, BeamTheory, BoundaryCondition, ConnectorKind, ContactSurfaces, CouplingKind, Elastic, Element, ElementEdge,
+    ElementKind, Hardening, Hyperelastic, InitialPenetration, Integration, Load, Material, Model, OutputVariable, Plastic, Procedure, Resolved,
+    Section, SectionKind, Step, Target,
 };
 
 use fieldcraft_model::units::Preset;
@@ -402,6 +402,11 @@ enum GeneralMaterial {
     NotIsotropic(String),
 }
 
+/// A profile written as a general beam section, in a refusal.
+fn by_properties(profile: BeamProfile) -> &'static str {
+    if matches!(profile, BeamProfile::Outline { .. }) { "an outline beam profile" } else { "a general beam profile" }
+}
+
 /// The material of a general beam section, which carries its E and G itself: one isotropic
 /// elastic material. [`check_expressible`] refuses the others by name, and the writer reads the
 /// constants through the same test, so the two cannot disagree. Its Young's modulus and Poisson's ratio come with it.
@@ -410,7 +415,8 @@ fn general_section_material<'m>(model: &'m Model, name: &str, section: &Section)
     match m.elastic {
         Some(Elastic::Isotropic { young, poisson }) => Ok((m, young, poisson)),
         _ => Err(GeneralMaterial::NotIsotropic(format!(
-            "section `{name}`: a general beam profile of material `{}`, which has no isotropic elastic constants (the general beam section takes E and G)",
+            "section `{name}`: {} of material `{}`, which has no isotropic elastic constants (the general beam section takes E and G)",
+            if let SectionKind::Beam { profile, .. } = section.kind { by_properties(profile) } else { "a section" },
             section.material
         ))),
     }
@@ -493,7 +499,10 @@ fn check_expressible(model: &Model) -> Result<()> {
         }
     }
     for (name, section) in model.sections() {
-        let SectionKind::Beam { profile: BeamProfile::General { .. }, .. } = section.kind else { continue };
+        let SectionKind::Beam { profile, .. } = section.kind else { continue };
+        if !profile.is_by_properties() {
+            continue;
+        }
         match general_section_material(model, name, section) {
             // A material that does not exist is the model check's to name.
             Err(GeneralMaterial::Missing) => {}
@@ -502,7 +511,8 @@ fn check_expressible(model: &Model) -> Result<()> {
             }
             Ok((m, ..)) if has_nonlinear_step(model) && (m.plastic.is_some() || m.hyperelastic.is_some()) => {
                 bad.insert(format!(
-                    "section `{name}`: a general beam profile of plastic or hyperelastic material `{}` in a deck with nonlinear steps (Abaqus's general beam section is linear elastic)",
+                    "section `{name}`: {} of plastic or hyperelastic material `{}` in a deck with nonlinear steps (Abaqus's general beam section is linear elastic)",
+                    by_properties(profile),
                     section.material
                 ));
             }
@@ -1566,6 +1576,9 @@ impl Deck {
                     push_number(&mut self.out, thickness)?;
                     let _ = writeln!(self.out, ", {points}");
                 }
+                SectionKind::Beam { profile, .. } if profile.is_asymmetric() => {
+                    return Err(Error::Unsupported { format: FORMAT, what: format!("section `{name}`: {}", fieldcraft_model::ASYMMETRIC) });
+                }
                 SectionKind::Beam { profile, orientation } => {
                     if let Some(resolved_set) = r.sets.get(set)
                         && resolved_set.elements.iter().any(|e| model.beam_orientation(*e).is_some_and(|o| o != orientation))
@@ -1589,8 +1602,8 @@ impl Deck {
                         BeamProfile::Pipe { radius, thickness } => ("PIPE", vec![radius, thickness]),
                         BeamProfile::I { height, width, web, flange } => ("I", vec![height / 2.0, height, width, width, flange, flange, web]),
                         BeamProfile::Box { width, height, thickness } => ("BOX", vec![width, height, thickness, thickness, thickness, thickness]),
-                        BeamProfile::General { area, iy, iz, torsion, shear_y, shear_z } => {
-                            self.general_beam_section(model, name, s, [area, iy, iz, torsion, shear_y, shear_z], axis)?;
+                        BeamProfile::General { .. } | BeamProfile::Outline { .. } => {
+                            self.general_beam_section(model, name, s, profile, axis)?;
                             continue;
                         }
                     };
@@ -1603,7 +1616,8 @@ impl Deck {
         Ok(())
     }
 
-    /// A general profile as `*BEAM GENERAL SECTION, SECTION=GENERAL`: A, I11, I12, I22, J (I11 =
+    /// A general profile, or an outline by its solved properties (its shape is not written), as
+    /// `*BEAM GENERAL SECTION, SECTION=GENERAL`: A, I11, I12, I22, J (I11 =
     /// ∫ x₂² dA is the model's I_y, I22 its I_z, the principal axes so I12 = 0), the first section
     /// axis (`axis`: the orientation, or (0, 0, −1) for a planar beam, as for the shapes), then E
     /// and G of the section's isotropic material, which the section carries in place of a material
@@ -1611,12 +1625,12 @@ impl Deck {
     /// shear areas follow as `*TRANSVERSE SHEAR STIFFNESS` K23 = G A_s,z and K13 = G A_s,y (shear
     /// along local 2 and local 1); without it Abaqus would take G A for both. An Euler–Bernoulli
     /// section is a B33, which has no transverse shear deformation and so takes none.
-    fn general_beam_section(&mut self, model: &Model, name: &str, s: &Section, values: [f64; 6], axis: [f64; 3]) -> Result<()> {
-        let [area, iy, iz, torsion, shear_y, shear_z] = values;
+    fn general_beam_section(&mut self, model: &Model, name: &str, s: &Section, profile: BeamProfile, axis: [f64; 3]) -> Result<()> {
         let (m, young, poisson) = general_section_material(model, name, s).map_err(|why| match why {
             GeneralMaterial::Missing => Error::Model(fieldcraft_model::Error::NotFound(format!("material `{}` of section `{name}`", s.material))),
             GeneralMaterial::NotIsotropic(what) => Error::Unsupported { format: FORMAT, what },
         })?;
+        let BeamProperties { area, iy, iz, torsion, shear_y, shear_z, asymmetry: _ } = profile.properties(poisson);
         let shear = young / (2.0 * (1.0 + poisson));
         let density = match m.density {
             Some(rho) => format!(", DENSITY={}", number(rho)?),
@@ -1997,7 +2011,7 @@ impl Deck {
         };
         let node = pick([(OutputVariable::Displacement, "U"), (OutputVariable::ReactionForce, "RF")]);
         let element = pick([(OutputVariable::Stress, "S"), (OutputVariable::Strain, "E")]);
-        let general = |s: &Section| matches!(s.kind, SectionKind::Beam { profile: BeamProfile::General { .. }, .. });
+        let general = |s: &Section| matches!(s.kind, SectionKind::Beam { profile, .. } if profile.is_by_properties());
         if node.is_empty() && element.is_empty() {
             self.line("*OUTPUT, FIELD, OP=NEW, FREQUENCY=0");
             return;

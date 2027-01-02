@@ -4,7 +4,7 @@ use crate::view::{Palette, Section, Show, Shown, Style};
 pub use fieldcraft_io::external::{Cell, Field, Frame, Grid, Series};
 use fieldcraft_model::ElementKind;
 use fieldcraft_render::contour::{Bands, banded, bands_color, split_triangle};
-use fieldcraft_render::{Aabb3, DisplayMesh, DisplayTri, Scene, SceneLine, ScenePoint, SceneTri, Vec3};
+use fieldcraft_render::{Aabb3, DisplayMesh, DisplayTri, Lighting, Scene, SceneLine, ScenePoint, SceneTri, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -348,7 +348,12 @@ fn triangle_capacity(tris: &[DisplayTri], bands: Option<&Bands>, values: impl Fn
 
 /// Visit exactly the colored segments used for allocation and drawing. An interval can
 /// span adjacent floats, so identify its band from its bounding levels.
-fn split_line(line: &fieldcraft_render::DisplayLine, values: [Option<f64>; 2], bands: &Bands, mut emit: impl FnMut(Vec3, Vec3, Option<u32>)) {
+pub(crate) fn split_line(
+    line: &fieldcraft_render::DisplayLine,
+    values: [Option<f64>; 2],
+    bands: &Bands,
+    mut emit: impl FnMut(Vec3, Vec3, Option<u32>),
+) {
     let [Some(first), Some(last)] = values else {
         emit(line.a, line.b, None);
         return;
@@ -499,7 +504,8 @@ pub fn scene(
     let Some(triangles) = triangle_capacity(filled, bands.as_ref(), tri_values, remaining / size_of::<SceneTri>()) else {
         return limited(xyz, palette, "contour or edge primitives");
     };
-    let mut scene = Scene { background: Some(palette.background), ..Default::default() };
+    let lighting = if shown.contour.is_some() { Lighting::Contour } else { Lighting::Lit };
+    let mut scene = Scene { background: Some(palette.background), lighting, ..Default::default() };
     // Reserve exact capacities before drawing so geometric Vec growth cannot overshoot the bound.
     if scene.lines.try_reserve_exact(lines).is_err()
         || scene.tris.try_reserve_exact(triangles).is_err()

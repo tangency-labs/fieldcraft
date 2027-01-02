@@ -13,6 +13,8 @@
 #![forbid(unsafe_code)]
 
 pub mod autosave;
+pub mod beam_plot;
+pub mod beam_shape;
 pub mod bug_report;
 pub mod catalogue;
 pub mod cmd;
@@ -954,6 +956,18 @@ impl Session {
             }
             Some(_) => {}
         }
+        // Beams that are gone, or have no section to draw a stress on, leave the view to what the result has.
+        if let Some(v) = self.results_view.as_mut().filter(|v| v.step == result.step())
+            && let Some(beams) = &v.beams
+            && !results::has_beams(&result, &self.model, beams.quantity.is_stress())
+        {
+            v.beams = None;
+            if v.contour.is_none() {
+                let fresh = results::ResultsView::for_result(&result, &self.model);
+                (v.contour, v.beams) = (fresh.contour, fresh.beams);
+                (v.range_min, v.range_max) = (fresh.range_min, fresh.range_max);
+            }
+        }
         let step = result.step().to_string();
         let changed = self.results.get(&step).is_none_or(|(_, old)| old.as_ref() != &result);
         // What a save writes changes when the new result is one files keep, or replaces one.
@@ -1331,6 +1345,10 @@ mod tests {
             json!({"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "holes": [[[1e308, 0], [0, 1], [1, 1]]], "size": 1e-300}),
             json!({"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "size": 1e-9, "max_elements": 4}),
             json!({"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "holes": [[[1, 1], [2, 1], [1, 2]]], "size": 2, "max_elements": 1000}),
+            // Beam sections of an outline or a sketch (model.section.outline.create).
+            json!({"name": "o", "set": "all", "material": "Steel", "orientation": [0, 0, 1], "outline": [[0, 0], [1e308, 0], [0, 1e-308]]}),
+            json!({"name": "o", "set": "all", "material": "Steel", "orientation": [0, 0, 0], "outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "max_elements": 1000}),
+            json!({"name": "o", "set": "all", "material": "Steel", "orientation": [0, 0, 1], "sketch": "nope", "curves": [], "chord_tolerance": 1e-300}),
             // Stress classification lines.
             json!({"step": "Bend", "from": [f64::NAN, 0, 0], "to": [1, 0, 0]}),
             json!({"step": "Bend", "from": [1e308, 0, 0], "to": [-1e308, 0, 0]}),

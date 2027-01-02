@@ -1949,6 +1949,17 @@ mod tests {
         assert_eq!(peak, Some(2), "{xy}");
         assert!(y[2] > 5.0 * y[0] && y[2] > 5.0 * y[4], "a resonance, not a slope: {xy}");
 
+        // The displacement fields are those of one moment, a small part of the amplitude here, and say so.
+        let contour = |s: &mut Session, field: &str| {
+            s.execute("results.frame", &json!({"step": "Shake", "frame": 2})).unwrap();
+            s.execute("results.contour", &json!({"step": "Shake", "field": field})).unwrap()["contour"].clone()
+        };
+        let (moment, amplitude) = (contour(&mut s, "displacement"), contour(&mut s, "amplitude"));
+        assert_eq!(moment["label"], "Displacement magnitude at phase 0, not the amplitude");
+        assert_eq!(amplitude["label"], "Displacement amplitude");
+        let largest = |c: &serde_json::Value| c["range"]["max"]["value"].as_f64().unwrap();
+        assert!(largest(&moment) < 0.2 * largest(&amplitude), "{moment} {amplitude}");
+
         // At f1 the bending mode lags the load by a quarter cycle: the load pushes along −z, so the
         // tip's z motion leads −z by −π/2, a phase of +π/2 (the other modes add a little in phase).
         let probe = s.execute("solve.probe", &json!({"step": "Shake", "nodes": [11], "frame": 2})).unwrap();

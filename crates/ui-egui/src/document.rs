@@ -177,6 +177,7 @@ impl ModelApp {
             hex_slot,
             hex_detect,
             mid_propose,
+            outline_previewed,
             hex_marks,
             face_words,
             auto_size,
@@ -184,6 +185,7 @@ impl ModelApp {
         *hex_slot = None;
         *hex_detect = Default::default();
         *mid_propose = Default::default();
+        *outline_previewed = Default::default();
         hex_marks.clear();
         *face_words = Default::default();
         *auto_size = Default::default();
