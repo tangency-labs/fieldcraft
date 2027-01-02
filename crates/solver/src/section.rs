@@ -81,13 +81,13 @@ use fieldcraft_mesh::planar::{Curve, mesh_region};
 use fieldcraft_mesh::quad::{QuadOptions, oriented_loops};
 use fieldcraft_mesh::size::{UniformSize, edge_divisions};
 use fieldcraft_model::ElementKind;
+use fieldcraft_model::outline::polygon_moments;
+pub use fieldcraft_model::outline::{Geometric, MAX_POINTS};
 
 use crate::cholesky::{Factor, FactorError, UpperColumns};
 use crate::ordering::fill_reducing_order;
 use crate::sparse::{Csr, NodeGraph, add_entry};
 
-/// The most points an outline (all its loops together) may have.
-pub const MAX_POINTS: usize = 100_000;
 /// The most holes an outline may have: the planar mesher's loops, less the outer one.
 pub const MAX_HOLES: usize = fieldcraft_mesh::quad::MAX_LOOPS - 1;
 
@@ -112,40 +112,6 @@ pub struct Options {
     pub max_elements: usize,
     /// The most entries of one Cholesky factor.
     pub max_factor_entries: usize,
-}
-
-/// The exact geometric properties of a polygonal region.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Geometric {
-    pub area: f64,
-    /// (y, z) of the centroid.
-    pub centroid: [f64; 2],
-    /// ∫ z² dA about the centroid.
-    pub iy: f64,
-    /// ∫ y² dA about the centroid.
-    pub iz: f64,
-    /// ∫ y z dA about the centroid.
-    pub iyz: f64,
-}
-
-impl Geometric {
-    /// The angle θ (radians, in (−π/2, π/2]) from local 1 to principal axis 1, and the principal
-    /// second moments I_11 ≥ I_22: I_11 = ∫ z′² dA about axis 1, the major axis.
-    pub fn principal(&self) -> (f64, f64, f64) {
-        let radius = 0.5 * libm::hypot(self.iy - self.iz, 2.0 * self.iyz);
-        let i11 = 0.5 * (self.iy + self.iz) + radius;
-        // I_22 = det / I_11, not mean − radius: the difference loses I_22 to rounding once it is
-        // below I_11 times machine epsilon (a thin strip), the product rule keeps it. The moments
-        // are scaled by the largest first, so the products neither underflow nor overflow.
-        let scale = self.iy.abs().max(self.iz.abs()).max(self.iyz.abs());
-        let i22 = if i11 > 0.0 && scale > 0.0 && scale.is_finite() {
-            let (y, z, yz) = (self.iy / scale, self.iz / scale, self.iyz / scale);
-            (y * z - yz * yz).max(0.0) / (i11 / scale) * scale
-        } else {
-            0.0
-        };
-        (0.5 * libm::atan2(-2.0 * self.iyz, self.iy - self.iz), i11, i22)
-    }
 }
 
 /// The shear flexibility of a section for any Poisson's ratio ν: A / A_s = c₀ + c₁ n + c₂ n² with
@@ -226,46 +192,7 @@ impl SectionProperties {
 /// The exact area, centroid and second moments of polygon loops: the outer loop first and
 /// counterclockwise, the holes clockwise (as [`oriented_loops`] gives them).
 pub fn polygon_properties(loops: &[Vec<[f64; 2]>]) -> Result<Geometric> {
-    // A reference point inside the outline's bounding box, so the first moments keep their digits.
-    let (lo, hi) = loops
-        .iter()
-        .flatten()
-        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), p| ([lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]));
-    let reference = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
-    let (mut area, mut qy, mut qz) = (0.0, 0.0, 0.0);
-    for_each_edge(loops, reference, [0.0; 2], |a, b, c| {
-        area += c;
-        qy += (a[0] + b[0]) * c;
-        qz += (a[1] + b[1]) * c;
-    });
-    let area = area / 2.0;
-    if !(area > 0.0 && area.is_finite()) {
-        return Err(crate::Error::Invalid("the outline encloses no area".into()).into());
-    }
-    // The centroid relative to the reference: the second moments are taken about it before the
-    // reference is added back, which would round it away from a far-off section.
-    let shift = [qy / (6.0 * area), qz / (6.0 * area)];
-    let (mut iyy, mut izz, mut iyz) = (0.0, 0.0, 0.0);
-    for_each_edge(loops, reference, shift, |a, b, c| {
-        izz += (a[0] * a[0] + a[0] * b[0] + b[0] * b[0]) * c;
-        iyy += (a[1] * a[1] + a[1] * b[1] + b[1] * b[1]) * c;
-        iyz += (a[0] * b[1] + 2.0 * a[0] * a[1] + 2.0 * b[0] * b[1] + b[0] * a[1]) * c;
-    });
-    let centroid = [reference[0] + shift[0], reference[1] + shift[1]];
-    Ok(Geometric { area, centroid, iy: iyy / 12.0, iz: izz / 12.0, iyz: iyz / 24.0 })
-}
-
-/// `f(a, b, c)` for every edge a → b of the loops, the points relative to `origin + shift`
-/// (subtracted in that order, so a small `shift` keeps its digits), with c = a_y b_z − b_y a_z.
-fn for_each_edge(loops: &[Vec<[f64; 2]>], origin: [f64; 2], shift: [f64; 2], mut f: impl FnMut([f64; 2], [f64; 2], f64)) {
-    let at = |p: &[f64; 2]| [(p[0] - origin[0]) - shift[0], (p[1] - origin[1]) - shift[1]];
-    for l in loops {
-        for (i, p) in l.iter().enumerate() {
-            let q = l.get((i + 1) % l.len()).unwrap_or(p);
-            let (a, b) = (at(p), at(q));
-            f(a, b, a[0] * b[1] - b[0] * a[1]);
-        }
-    }
+    polygon_moments(loops).ok_or_else(|| crate::Error::Invalid("the outline encloses no area".into()).into())
 }
 
 /// The properties of the section bounded by `loops` (the outer loop first, then the holes, each
