@@ -66,6 +66,17 @@
 //! are exact with the collapsed product rule of three points per direction
 //! ([`fieldcraft_fem::quadrature::Rule::TriConical`]).
 //!
+//! **Stresses** ([`solve`]). The unit shear stresses of both forces, and of the torque ((∂ω/∂y − z)/J,
+//! (∂ω/∂z + y)/J), are taken at every node of the six-node triangles, where the triangles' own values are averaged by
+//! their areas: the stress is continuous, the gradient of a quadratic interpolation is not. What is made of them, and
+//! what is left out at a sharp corner, is in [`fieldcraft_fem::section_field`].
+//!
+//! For ν = 0 the stress of a shear force has no torque about Trefftz's shear centre. Poisson's part n (∇φ₁ − h), whose mean
+//! twist is zero, has one where the force is not along an axis of symmetry. T is the whole torque about that centre, so the
+//! torsion stress of Poisson's torque is taken out: what is left has the torque of its force and no other. It matters in solid
+//! sections (6 % of the largest stress of a right triangle of 1 × 2 for ν = 0.3), in thin walls hardly. The shear areas keep the
+//! definition above.
+//!
 //! **Convergence.** The section is solved on the mesh of about twice the asked element size and
 //! again on that mesh refined once uniformly (every triangle split into four through its edge
 //! midpoints); the finer solution is reported, with the change from the coarser one as an
@@ -75,8 +86,10 @@
 //! any number of threads), so the same outline gives the same numbers bit for bit.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use fieldcraft_fem::quadrature::Rule;
+use fieldcraft_fem::quadrature::{Point, Rule};
+use fieldcraft_fem::section_field::{NodeStress, SectionField};
 use fieldcraft_mesh::planar::{Curve, mesh_region};
 use fieldcraft_mesh::quad::{QuadOptions, oriented_loops};
 use fieldcraft_mesh::size::{UniformSize, edge_divisions};
@@ -195,9 +208,59 @@ pub fn polygon_properties(loops: &[Vec<[f64; 2]>]) -> Result<Geometric> {
     polygon_moments(loops).ok_or_else(|| crate::Error::Invalid("the outline encloses no area".into()).into())
 }
 
+/// A section's properties and the stresses over it.
+#[derive(Debug, Clone)]
+pub struct Solved {
+    pub properties: SectionProperties,
+    /// The stresses on the finer mesh.
+    pub field: Arc<SectionField>,
+    coarse: Arc<SectionField>,
+}
+
+impl Solved {
+    /// How much the largest shear stress of a unit V_y, V_z and T (outside the zones at sharp corners) moved from the
+    /// coarser mesh to the finer one, relative to the finer one's.
+    pub fn peak_change(&self, poisson: f64) -> [f64; 3] {
+        let (fine, coarse) = (self.field.with_poisson(poisson).unit_peaks(), self.coarse.with_poisson(poisson).unit_peaks());
+        [0, 1, 2].map(|k| (coarse[k] - fine[k]).abs() / fine[k])
+    }
+}
+
 /// The properties of the section bounded by `loops` (the outer loop first, then the holes, each
 /// listing its points once in either orientation).
 pub fn compute(loops: &[Vec<[f64; 2]>], opts: &Options) -> Result<SectionProperties> {
+    Ok(on_both_meshes(loops, opts)?.properties)
+}
+
+/// [`compute`], with the stresses over the section.
+pub fn solve(loops: &[Vec<[f64; 2]>], opts: &Options) -> Result<Solved> {
+    let both = on_both_meshes(loops, opts)?;
+    let geometric = both.properties.geometric;
+    let c = geometric.centroid;
+    let loops: Vec<Vec<[f64; 2]>> = both.loops.iter().map(|l| l.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect()).collect();
+    let field = |stresses: Stresses| {
+        SectionField::new(Geometric { centroid: [0.0; 2], ..geometric }, &loops, stresses.nodes, stresses.triangles)
+            .map(Arc::new)
+            .map_err(|e| crate::Error::Invalid(e.to_string()))
+    };
+    Ok(Solved { properties: both.properties, field: field(both.fine)?, coarse: field(both.coarse)? })
+}
+
+/// The unit stresses at the nodes of a mesh, and its triangles with three nodes each.
+struct Stresses {
+    nodes: Vec<NodeStress>,
+    triangles: Vec<[u32; 3]>,
+}
+
+struct BothMeshes {
+    /// The outer loop counterclockwise, the holes clockwise, where they were given.
+    loops: Vec<Vec<[f64; 2]>>,
+    properties: SectionProperties,
+    fine: Stresses,
+    coarse: Stresses,
+}
+
+fn on_both_meshes(loops: &[Vec<[f64; 2]>], opts: &Options) -> Result<BothMeshes> {
     let points: usize = loops.iter().map(Vec::len).sum();
     if points > MAX_POINTS {
         return Err(crate::Error::Limit(format!("the outline has {points} points; the limit is {MAX_POINTS}")).into());
@@ -251,17 +314,21 @@ pub fn compute(loops: &[Vec<[f64; 2]>], opts: &Options) -> Result<SectionPropert
         })
         .collect::<std::result::Result<_, _>>()?;
     let (fine_nodes, fine_triangles) = refine(&mesh.nodes, &triangles)?;
-    let coarse = warping(&geometric, mesh.nodes, &triangles, opts.max_factor_entries)?;
-    let fine = warping(&geometric, fine_nodes, &fine_triangles, opts.max_factor_entries)?;
-    Ok(SectionProperties { geometric, fine, coarse })
+    let (coarse, coarse_stresses) = warping(&geometric, mesh.nodes, &triangles, opts.max_factor_entries)?;
+    let (fine, fine_stresses) = warping(&geometric, fine_nodes, &fine_triangles, opts.max_factor_entries)?;
+    Ok(BothMeshes { loops, properties: SectionProperties { geometric, fine, coarse }, fine: fine_stresses, coarse: coarse_stresses })
 }
 
 /// Each triangle split into four through its edge midpoints, the corners counterclockwise.
 fn refine(nodes: &[[f64; 2]], triangles: &[[u32; 3]]) -> Result<(Vec<[f64; 2]>, Vec<[u32; 3]>)> {
     let mut nodes = nodes.to_vec();
     let six = quadratic(&mut nodes, triangles)?;
-    let fine = six.iter().flat_map(|&[a, b, c, ab, bc, ca]| [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]).collect();
-    Ok((nodes, fine))
+    Ok((nodes, six.iter().flat_map(split).collect()))
+}
+
+/// The four triangles of a six-node one.
+fn split(&[a, b, c, ab, bc, ca]: &[u32; 6]) -> [[u32; 3]; 4] {
+    [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
 }
 
 /// Six-node triangles on `triangles`: the corners, then the midpoints of sides 1–2, 2–3 and 3–1,
@@ -303,8 +370,11 @@ struct At {
     grad: [[f64; 2]; 6],
 }
 
+/// The nodes of a six-node triangle in its own coordinates, as [`quadratic`] numbers them.
+const NODES: [[f64; 2]; 6] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.5, 0.0], [0.5, 0.5], [0.0, 0.5]];
+
 /// The quadrature points of the six-node triangle on corners `p` (counterclockwise).
-fn points_of(p: [[f64; 2]; 3], rule: &[fieldcraft_fem::quadrature::Point]) -> Result<Vec<At>> {
+fn points_of(p: [[f64; 2]; 3], rule: &[Point]) -> Result<Vec<At>> {
     let det = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
     if !(det > 0.0 && det.is_finite()) {
         return Err(crate::Error::Internal(format!("a section triangle is inverted or degenerate (2A = {det})")).into());
@@ -365,8 +435,8 @@ fn anticlastic(g: [f64; 2], [y, z]: [f64; 2]) -> [f64; 2] {
 
 /// The warping function and the flexure functions on the six-node mesh of `triangles` (nodes in
 /// centroidal coordinates), and what they give: J, the shear centre (moved back to the outline's
-/// coordinates), I_w and the shear flexibility.
-fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3]], max_factor_entries: usize) -> Result<Warping> {
+/// coordinates), I_w, the shear flexibility and the unit stresses.
+fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3]], max_factor_entries: usize) -> Result<(Warping, Stresses)> {
     let six = quadratic(&mut nodes, triangles)?;
     let n = nodes.len();
     let rule = Rule::TriConical(3).points();
@@ -444,22 +514,31 @@ fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3
     };
     let dot = |a: [f64; 2], b: [f64; 2]| a[0] * b[0] + a[1] * b[1];
     let (mut mean, mut torsion, mut iwy, mut iwz) = (0.0, 0.0, 0.0, 0.0);
+    // The torque of Poisson's part b of each unit force's stress; its force is zero, so about any point.
+    let mut own_torque = [0.0; 2];
     // ∫ τ_i · τ_j dA as coefficients of 1, n and n², for the forces (y, y), (z, z) and (y, z).
     let mut energy = [[0.0; 3]; 3];
+    // The stresses of each unit force at a point, as a + n b, and of the torque times J.
+    let shears = |t: &[u32; 6], q: &At| {
+        let forces = [0, 1].map(|k| {
+            let (h, b) = (anticlastic(gradients[k], q.yz), gradient(t, q, &flexure[k][1]));
+            (gradient(t, q, &flexure[k][0]), [b[0] - h[0], b[1] - h[1]])
+        });
+        let grad = gradient(t, q, &omega);
+        (forces, [grad[0] - q.yz[1], grad[1] + q.yz[0]])
+    };
     for t in &six {
         for q in &points_of(corners(t)?, &rule)? {
             let w = value(t, q, &omega);
-            let grad = gradient(t, q, &omega);
-            let (dy, dz) = (grad[0] - q.yz[1], grad[1] + q.yz[0]);
+            // τ = a + n b of each unit force.
+            let ([y, z], twist) = shears(t, q);
             mean += q.weight * w;
-            torsion += q.weight * (dy * dy + dz * dz);
+            torsion += q.weight * dot(twist, twist);
             iwy += q.weight * q.yz[0] * w;
             iwz += q.weight * q.yz[1] * w;
-            // τ = a + n b of each unit force.
-            let [y, z] = [0, 1].map(|k| {
-                let (h, b) = (anticlastic(gradients[k], q.yz), gradient(t, q, &flexure[k][1]));
-                (gradient(t, q, &flexure[k][0]), [b[0] - h[0], b[1] - h[1]])
-            });
+            for (sum, (_, b)) in own_torque.iter_mut().zip([y, z]) {
+                *sum += q.weight * (q.yz[0] * b[1] - q.yz[1] * b[0]);
+            }
             for (sum, (i, j)) in energy.iter_mut().zip([(y, y), (z, z), (y, z)]) {
                 sum[0] += q.weight * dot(i.0, j.0);
                 sum[1] += q.weight * (dot(i.0, j.1) + dot(i.1, j.0));
@@ -488,7 +567,35 @@ fn warping(geometric: &Geometric, mut nodes: Vec<[f64; 2]>, triangles: &[[u32; 3
     if !finite || !(torsion > 0.0 && shear.y[0] > 0.0 && shear.z[0] > 0.0) {
         return Err(crate::Error::Internal(format!("the warping solution is not usable: {result:?}")).into());
     }
-    Ok(result)
+
+    // At each node the mean of its triangles' stresses, weighted by their areas.
+    let own = NODES.map(|xi| Point { xi: [xi[0], xi[1], 0.0], weight: 1.0 });
+    let mut sums = vec![(0.0, [[0.0; 3]; 2], [[0.0; 2]; 2]); n];
+    for t in &six {
+        for (v, q) in t.iter().zip(&points_of(corners(t)?, &own)?) {
+            let Some((weight, base, anticlastic)) = sums.get_mut(*v as usize) else { continue };
+            let ([y, z], twist) = shears(t, q);
+            *weight += q.weight;
+            for d in 0..2 {
+                for (sum, term) in base[d].iter_mut().zip([y.0[d], z.0[d], twist[d] / torsion]) {
+                    *sum += q.weight * term;
+                }
+                for ((sum, term), torque) in anticlastic[d].iter_mut().zip([y.1[d], z.1[d]]).zip(own_torque) {
+                    *sum += q.weight * (term - torque * twist[d] / torsion);
+                }
+            }
+        }
+    }
+    let stresses = nodes
+        .iter()
+        .zip(&sums)
+        .map(|(at, (weight, base, anticlastic))| NodeStress {
+            at: *at,
+            base: base.map(|r| r.map(|v| v / weight)),
+            anticlastic: anticlastic.map(|r| r.map(|v| v / weight)),
+        })
+        .collect();
+    Ok((result, Stresses { nodes: stresses, triangles: six.iter().flat_map(split).collect() }))
 }
 
 #[cfg(test)]
