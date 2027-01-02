@@ -122,18 +122,25 @@ pub(in crate::cmd) fn partition_meetings(model: &Model, cells: &[String], tol: f
 }
 
 /// Where the faces of the meshed bodies `shapes` touch, each pair of bodies `apart` does not
-/// rule out (in the order of the bodies, then of their faces): the bodies tessellated within
-/// `chordal` (a length, the tolerance their meshes were made with), and each pair of touching
-/// faces with the element faces tagged with them.
+/// rule out (in the order of the bodies, then of their faces): each body tessellated within
+/// `chordal` (a length, the tolerance their meshes were made with) or a thousandth of its own
+/// diagonal if that is finer, and each pair of touching faces with the element faces tagged
+/// with them.
 pub(in crate::cmd) fn contact_meetings(model: &Model, shapes: &[&Shape], chordal: f64, apart: impl Fn(&str, &str) -> bool) -> Result<Vec<Meeting>> {
     if shapes.len() < 2 {
         return Ok(Vec::new());
     }
-    let reach = fieldcraft_fcm_step::bond_tolerance(chordal, chordal);
+    // Each body is searched within its own tolerance: the run's, but no coarser than
+    // [`fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE`] of the body's own diagonal. Faces within
+    // twice it count as touching, on either side, so a tolerance taken from a large assembly's
+    // extent (11 mm across 11 m) would join faces on the two sides of a 10 mm plate (#2037).
+    let mut own = Vec::with_capacity(shapes.len());
     let mut surfaces = Vec::with_capacity(shapes.len());
     let mut boxes = Vec::with_capacity(shapes.len());
     for shape in shapes {
-        let mesh = shape.tessellate(chordal)?;
+        let tolerance = chordal.min(fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * shape.size()?);
+        own.push(tolerance);
+        let mesh = shape.tessellate(tolerance)?;
         let options = SurfaceOptions { weld_distance: mesh.weld_distance, ..SurfaceOptions::default() };
         let surface = BoundarySurface::new(&mesh.positions, &mesh.triangles, &mesh.tri_face, &options)
             .map_err(|e| EngineError::context(format!("body `{}`", shape.name), e))?;
@@ -156,14 +163,21 @@ pub(in crate::cmd) fn contact_meetings(model: &Model, shapes: &[&Shape], chordal
         Ok(Some(Side::new(model, shape.name.clone(), name, faces)))
     };
     let mut out = Vec::new();
-    let bodies: Vec<(&Shape, &BoundarySurface, [f64; 3], [f64; 3])> =
-        shapes.iter().zip(&surfaces).zip(&boxes).map(|((shape, surface), &(lo, hi))| (*shape, surface, lo, hi)).collect();
-    for (i, &(first, sa, lo_a, hi_a)) in bodies.iter().enumerate() {
-        for &(second, sb, lo_b, hi_b) in bodies.iter().skip(i + 1) {
+    let bodies: Vec<(&Shape, &BoundarySurface, [f64; 3], [f64; 3], f64)> = shapes
+        .iter()
+        .zip(&surfaces)
+        .zip(&boxes)
+        .zip(&own)
+        .map(|(((shape, surface), &(lo, hi)), &tolerance)| (*shape, surface, lo, hi, tolerance))
+        .collect();
+    for (i, &(first, sa, lo_a, hi_a, ta)) in bodies.iter().enumerate() {
+        for &(second, sb, lo_b, hi_b, tb) in bodies.iter().skip(i + 1) {
+            let reach = fieldcraft_fcm_step::bond_tolerance(ta, tb);
             if apart(&first.name, &second.name) || (0..3).any(|k| lo_a[k] > hi_b[k] + reach || lo_b[k] > hi_a[k] + reach) {
                 continue;
             }
-            let touches = fieldcraft_fcm::touching(&[sa, sb], |_, _| reach, |_| chordal).map_err(fieldcraft_fcm_step::Error::from)?;
+            let chordal_of = |body: usize| if body == 0 { ta } else { tb };
+            let touches = fieldcraft_fcm::touching(&[sa, sb], |_, _| reach, chordal_of).map_err(fieldcraft_fcm_step::Error::from)?;
             for t in touches {
                 if let (Some(a), Some(b)) = (side(first, t.first.1)?, side(second, t.second.1)?) {
                     out.push(Meeting { partition: None, a, b });
@@ -305,6 +319,154 @@ pub(in crate::cmd) fn merge_matching(model: &mut Model, m: &Meeting, tol: f64) -
     })
 }
 
+/// How far apart the two sides of a contact meeting really lie, measured on the exact surfaces:
+/// the largest distance by which a node of either side's element faces stands off the other
+/// side's face (`gap`, outside the other body) or lies behind it (`overlap`, inside it). Each
+/// side's nodes are measured from their foot on their own exact face (a node on a curved face's
+/// tessellation lies up to a chord's sag inside it) and count past a thousandth of that side's
+/// own tessellation tolerance (`chordal`, or a thousandth of the body's diagonal if finer); a node
+/// on a face without an exact surface counts only past the whole tolerance (within it a node is
+/// on its face as tessellated),
+/// and only where they face the other side (their foot on its face lies on its element faces).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(in crate::cmd) struct Separation {
+    pub(in crate::cmd) gap: f64,
+    pub(in crate::cmd) overlap: f64,
+    /// Measured at a sample of the nodes (a large meeting, past [`MAX_SEPARATION_LOOKS`]): the
+    /// largest gap or overlap may lie at a node left out.
+    pub(in crate::cmd) sampled: bool,
+}
+
+/// The [`Separation`] of meeting `m` between bodies of `shapes`; `None` for a partition, or
+/// where neither side's face has a closed-form surface to measure against.
+pub(in crate::cmd) fn separation(model: &Model, shapes: &[&Shape], m: &Meeting, chordal: f64) -> Result<Option<Separation>> {
+    if m.partition.is_some() {
+        return Ok(None);
+    }
+    let shape = |body: &str| shapes.iter().copied().find(|s| s.name == body);
+    let mut out: Option<Separation> = None;
+    for (from, onto) in [(&m.a, &m.b), (&m.b, &m.a)] {
+        let (Some(own), Some(other)) = (shape(&from.body), shape(&onto.body)) else { continue };
+        let Some(index) = other.faces().iter().position(|f| f.name == onto.face) else { continue };
+        let Some(Some(surface)) = super::super::mesh::analytic_surfaces(other).into_iter().nth(index) else { continue };
+        // A node of this side's mesh lies on its own face's tessellation, up to a chord's sag
+        // inside a curved face: measured from its foot on its own exact face where it has one,
+        // so the sag is not taken for a gap or an overlap.
+        let mine = own.faces().iter().position(|f| f.name == from.face);
+        let own_surface = mine.and_then(|i| super::super::mesh::analytic_surfaces(own).into_iter().nth(i).flatten());
+        let tolerance = chordal.min(fieldcraft_mesh::DEFAULT_RELATIVE_TOLERANCE * own.size()?);
+        // The other side's element faces: centre, reach (centre to its farthest node), the
+        // outward normal (away from its element's centre) and its outline: the corners in their
+        // loop order, with a quadratic face's mid-side nodes between them (its edges bulge).
+        let pos = |n: u32| model.node(n).map(|n| n.xyz);
+        let mut targets: Vec<([f64; 3], f64, [f64; 3], Vec<[f64; 3]>)> = Vec::with_capacity(onto.faces.len());
+        for f in &onto.faces {
+            let (Some(nodes), Some(e)) = (model.face_nodes(*f), model.element(f.element)) else { continue };
+            let pts: Vec<[f64; 3]> = nodes.iter().filter_map(|&n| pos(n)).collect();
+            let all: Vec<[f64; 3]> = e.nodes.iter().filter_map(|&n| pos(n)).collect();
+            if pts.len() < 3 || all.is_empty() {
+                continue;
+            }
+            let mean = |p: &[[f64; 3]]| [0, 1, 2].map(|k| p.iter().map(|x| x[k]).sum::<f64>() / p.len() as f64);
+            let (c, ce) = (mean(&pts), mean(&all));
+            let reach = pts.iter().map(|p| dist(*p, c)).fold(0.0, f64::max);
+            let (u, w) = (sub(pts[2], pts[0]), sub(pts[pts.len() - 1], pts[1]));
+            let mut n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            if dot(n, sub(c, ce)) < 0.0 {
+                n = n.map(|x| -x);
+            }
+            targets.push((c, reach, n, outline(&pts)));
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        let nodes: BTreeSet<u32> = from.faces.iter().filter_map(|f| model.face_nodes(*f)).flatten().collect();
+        let stride = look_stride(nodes.len(), targets.len());
+        let sep = out.get_or_insert_with(Separation::default);
+        sep.sampled |= stride > 1;
+        for p in nodes.iter().step_by(stride).filter_map(|&n| pos(n)) {
+            let p = own_surface.as_ref().and_then(|s| s.project(p)).unwrap_or(p);
+            let Some(q) = surface.project(p) else { continue };
+            // The sphere round a face is the broad look; the foot must then lie on the face itself
+            // (within the tolerance), or the node overhangs the other side and is not measured.
+            let Some((_, _, normal, _)) = targets
+                .iter()
+                .filter(|(c, reach, _, _)| dist(q, *c) <= 1.01 * reach + tolerance)
+                .filter(|(_, reach, n, corners)| on_face(q, *n, corners, tolerance + 0.01 * reach))
+                .min_by(|x, y| dist(q, x.0).total_cmp(&dist(q, y.0)))
+            else {
+                continue;
+            };
+            let normal = *normal;
+            let d = dist(p, q);
+            // Both points on exact faces: only a skin of rounding is touching. A node left on its
+            // tessellation (no exact face of its own) is touching within the tolerance.
+            let touching = if own_surface.is_some() { tolerance * EXACT_SKIN } else { tolerance };
+            if d <= touching {
+                continue;
+            }
+            if dot(sub(p, q), normal) >= 0.0 {
+                sep.gap = sep.gap.max(d);
+            } else {
+                sep.overlap = sep.overlap.max(d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Bounded: the step through `nodes` source nodes that keeps their looks at `targets` faces
+/// within [`MAX_SEPARATION_LOOKS`] (a budget of nodes per target, the stride rounded up so the
+/// sample stays within it; one node per target at least).
+fn look_stride(nodes: usize, targets: usize) -> usize {
+    let budget = (MAX_SEPARATION_LOOKS / targets.max(1)).max(1);
+    nodes.div_ceil(budget).max(1)
+}
+
+/// A face's outline in loop order from its node list (corners first, three for a triangle and its
+/// six-node form, else four; then the mid-side nodes, the one after corner `k` between corners
+/// `k` and `k + 1`): the corners alone for a linear face, corner and mid-side node in turn for a
+/// quadratic one.
+fn outline(pts: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    let k = if matches!(pts.len(), 3 | 6) { 3 } else { 4 };
+    let (corners, mids) = (pts.get(..k).unwrap_or(pts), pts.get(k..).unwrap_or_default());
+    if mids.len() != corners.len() {
+        return corners.to_vec();
+    }
+    corners.iter().zip(mids).flat_map(|(&c, &m)| [c, m]).collect()
+}
+
+/// Whether `q` lies over the flat polygon of `corners` (in loop order, with normal `n`), allowing
+/// `slack` outside each edge.
+fn on_face(q: [f64; 3], n: [f64; 3], corners: &[[f64; 3]], slack: f64) -> bool {
+    let ln = dot(n, n).sqrt();
+    if !(ln > 0.0) || corners.len() < 3 {
+        return false;
+    }
+    corners.iter().zip(corners.iter().cycle().skip(1)).all(|(&a, &b)| {
+        let (e, v) = (sub(b, a), sub(q, a));
+        let c = [e[1] * v[2] - e[2] * v[1], e[2] * v[0] - e[0] * v[2], e[0] * v[1] - e[1] * v[0]];
+        // The signed distance of q inside the edge, in the face's plane.
+        let le = dot(e, e).sqrt();
+        !(le > 0.0) || dot(c, n) / (le * ln) >= -slack
+    })
+}
+
+/// Of the tessellation tolerance, what counts as touching between two exact faces: rounding,
+/// not geometry (a press fit of a few hundredths of a millimetre is far above it).
+const EXACT_SKIN: f64 = 1e-3; // unit-factors: a fraction of the tolerance, not a conversion
+
+/// The most node-to-face looks [`separation`] takes for one side of a meeting.
+const MAX_SEPARATION_LOOKS: usize = 1 << 22;
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    dot(sub(a, b), sub(a, b)).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use fieldcraft_model::ElementKind;
@@ -329,5 +491,40 @@ mod tests {
             Side::new(&m, format!("B{e}"), "F".into(), faces)
         };
         assert_eq!(matching(&m, &side(1), &side(2), 1e-9), Match::Apart);
+    }
+
+    /// The stride keeps the looks within the cap: 3000 nodes at 3000 faces take at most
+    /// MAX_SEPARATION_LOOKS, and a small meeting looks at every node.
+    #[test]
+    fn the_look_stride_keeps_the_cap() {
+        for (nodes, targets) in [(3000, 3000), (2100, 2000), (1 << 22, 1), (10, 1 << 23), (5, 5)] {
+            let stride = look_stride(nodes, targets);
+            assert!(nodes.div_ceil(stride) * targets <= MAX_SEPARATION_LOOKS.max(targets), "{nodes} × {targets}: stride {stride}");
+        }
+        assert_eq!(look_stride(5, 5), 1);
+    }
+
+    /// A foot inside a unit square is on it, one past an edge by more than the slack is not.
+    #[test]
+    fn a_foot_off_the_face_is_not_on_it() {
+        let square = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let up = [0.0, 0.0, 1.0];
+        assert!(on_face([0.5, 0.5, 0.0], up, &square, 1e-6));
+        assert!(on_face([1.0 + 1e-7, 0.5, 0.0], up, &square, 1e-6));
+        assert!(!on_face([1.1, 0.5, 0.0], up, &square, 1e-6));
+        assert!(!on_face([0.5, -0.1, 0.0], up, &square[..3], 1e-6));
+    }
+
+    /// A six-node face's outline runs corner, mid-side node, corner, …, so a foot on a mid-side
+    /// node bulging out past the straight edge is on the face.
+    #[test]
+    fn a_quadratic_faces_bulge_is_on_it() {
+        let tri6 = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.5, -0.2, 0.0], [0.5, 0.5, 0.0], [0.0, 0.5, 0.0]];
+        let loop6 = outline(&tri6);
+        assert_eq!(loop6.len(), 6);
+        assert_eq!(loop6[1], [0.5, -0.2, 0.0]);
+        let up = [0.0, 0.0, 1.0];
+        assert!(on_face([0.5, -0.15, 0.0], up, &loop6, 1e-6), "inside the bulge");
+        assert!(!on_face([0.5, -0.15, 0.0], up, &outline(&tri6[..3]), 1e-6), "outside the straight edge");
     }
 }

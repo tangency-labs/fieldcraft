@@ -42,7 +42,7 @@ use crate::{CommandKind, CommandSpec, EngineError, Result, Session};
 pub const CELLS: CommandSpec = CommandSpec {
     id: "mesh.cells",
     label: "Partitioned Mesh",
-    params: r#"{"methods": {"Body1/a": "tet", "Body1/b": "swept"} (per cell; default `default`), "default": "auto", "bodies": ["Body1/a", "Body1/b"] (default: every body of the open design), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal of all of them), "order": 1 | 2 (hex8 and tet4, or hex20 and tet10), "tolerance": 0.05 (chordal tolerance, a length), "transition": "pyramid" | "tie" (how a tet cell meets hex cells; default pyramid)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one mesh of the cells, each with its method: "auto" (structured hex where a method fits, else tet), "hex" (any structured hex method), "swept", "extrude", "sweep", "revolve", "mapped", "decompose" or "tet"; or "default": "blocks" (with no `methods`): every cell a mapped block, division counts assigned over all cells together, exactly mesh.hex.blocks with the same parameters. Cells on either side of a partition (faces `partition:<name>:a` and `:b`), and cells of different design bodies whose faces touch (found on their tessellations, as interaction.bond.find finds them; the interface names the two faces as `contact`), are joined: where their element faces match node for node (or one face's mesh is part of the other's) the nodes are merged (conforming); between a tet cell and the hex cells across its partitions, with "transition": "pyramid", the tet cell is meshed after them with a pyramid (pyramid5 for order 1, pyramid13 for order 2) on every hex element face of the cut, its tetrahedra sharing the pyramids' sides, so the mesh is conforming there (`joined`: `pyramids`, with their count); where that cannot be built (a cut the hex faces do not cover exactly, an invalid transition, a pyramid that would reach through a thin cell) the cell says why in `no_pyramids` and is tied; otherwise, as between a hex and a tet cell with "transition": "tie", they are tied: each cell's tied cut faces make one tie, `tie_<cell>` (`/` as `_`; sets `<tie>_main`, the facing cells' cut faces, and `<tie>_secondary`, the cell's own), hex cells main to tet cells and otherwise by name, so a node is a secondary node of one such tie only; the ties an earlier run made on these cells are replaced. The cells of one design body that may sweep (auto, hex, swept, extrude, revolve) are swept together first: one cross-section and one set of layers for all of them, so they share their nodes across every cut, T-junctions included, with no edge seeds (`swept_together` names the body; `not_swept_together` says why not, and those cells are meshed one by one; the hex cells meshed one by one divide the edges on the faces they touch alike, one interval assignment over them as mesh.hex.generate's bodies). Reports each cell's method (and why auto fell back to tet), its `quality` (volume, smallest and mean scaled Jacobian, largest edge ratio), and each interface: `merged` with the nodes merged or shared, or `tied` (with `why` when both cells are of one design body: the tet cell and why auto fell back, or why the body's cells were not swept together)"#,
+    params: r#"{"methods": {"Body1/a": "tet", "Body1/b": "swept"} (per cell; default `default`), "default": "auto", "bodies": ["Body1/a", "Body1/b"] (default: every body of the open design), "size": 2.0 (element size, a length; default the global size (mesh.size.global), else 1/25 of the bounding-box diagonal of all of them), "order": 1 | 2 (hex8 and tet4, or hex20 and tet10), "tolerance": 0.05 (chordal tolerance, a length), "transition": "pyramid" | "tie" (how a tet cell meets hex cells; default pyramid)} — replaces the cells' meshes (as mesh.tet.generate; other bodies keep theirs) with one mesh of the cells, each with its method: "auto" (structured hex where a method fits, else tet), "hex" (any structured hex method), "swept", "extrude", "sweep", "revolve", "mapped", "decompose" or "tet"; or "default": "blocks" (with no `methods`): every cell a mapped block, division counts assigned over all cells together, exactly mesh.hex.blocks with the same parameters. Cells on either side of a partition (faces `partition:<name>:a` and `:b`), and cells of different design bodies whose faces touch (found on their tessellations, as interaction.bond.find finds them; the interface names the two faces as `contact`), are joined: where their element faces match node for node (or one face's mesh is part of the other's) the nodes are merged (conforming); between a tet cell and the hex cells across its partitions, with "transition": "pyramid", the tet cell is meshed after them with a pyramid (pyramid5 for order 1, pyramid13 for order 2) on every hex element face of the cut, its tetrahedra sharing the pyramids' sides, so the mesh is conforming there (`joined`: `pyramids`, with their count); where that cannot be built (a cut the hex faces do not cover exactly, an invalid transition, a pyramid that would reach through a thin cell) the cell says why in `no_pyramids` and is tied; otherwise, as between a hex and a tet cell with "transition": "tie", they are tied: each cell's tied cut faces make one tie, `tie_<cell>` (`/` as `_`; sets `<tie>_main`, the facing cells' cut faces, and `<tie>_secondary`, the cell's own), hex cells main to tet cells and otherwise by name, so a node is a secondary node of one such tie only; the ties an earlier run made on these cells are replaced. The cells of one design body that may sweep (auto, hex, swept, extrude, revolve) are swept together first: one cross-section and one set of layers for all of them, so they share their nodes across every cut, T-junctions included, with no edge seeds (`swept_together` names the body; `not_swept_together` says why not, and those cells are meshed one by one; the hex cells meshed one by one divide the edges on the faces they touch alike, one interval assignment over them as mesh.hex.generate's bodies). Reports each cell's method (and why auto fell back to tet), its `quality` (volume, smallest and mean scaled Jacobian, largest edge ratio), and each interface: `merged` with the nodes merged or shared, or `tied` (with `why` when both cells are of one design body: the tet cell and why auto fell back, or why the body's cells were not swept together; between design bodies, `gap` and `overlap`: how far the tied faces really stand apart or reach into each other, measured on their exact faces (each node from its foot on its own exact face) past a thousandth of each body's tessellation tolerance (the whole of it where a face has no exact surface), which `warnings` tells of, as the tie bonds them as if they touched; `separation_sampled` when a very large meeting was measured at a sample of its nodes, so the largest may be more)"#,
     form: Some(super::forms::CELLS),
     kind: CommandKind::Model,
     requires: &[Requirement::Design],
@@ -371,9 +371,33 @@ fn cells(s: &mut Session, p: &Value) -> Result<Value> {
     interfaces.extend(join(model, &design, &shapes, &names, &tet, tolerance, interfaces::COINCIDENT * diagonal)?);
     explain_ties(&design, &report, &mut interfaces);
     let (nodes, elements) = (model.nodes().len(), model.elements().len());
+    // Faces tied across a gap or an overlap the tessellations do not explain: said, not hidden.
+    let mut warnings: Vec<String> = shared_note.into_iter().collect();
+    for i in &interfaces {
+        let (Some(main), Some(secondary)) = (i["main"].as_str(), i["secondary"].as_str()) else { continue };
+        // A large meeting is measured at a sample of its nodes: what was found is a lower bound.
+        let sampled = if i["separation_sampled"] == true { " (measured at a sample of the nodes: it may be more)" } else { "" };
+        if !sampled.is_empty() && i["gap"].is_null() && i["overlap"].is_null() {
+            warnings.push(format!("`{main}` and `{secondary}` are tied over too many nodes to measure every one: no gap or overlap was found at a sample of them, which does not rule one out"));
+        }
+        let faces = i["contact"].as_array().map(|f| f.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("` and `")).unwrap_or_default();
+        let tie = i["tie"].as_str().unwrap_or("");
+        if let Some(gap) = i["gap"].as_f64() {
+            warnings.push(format!(
+                "`{main}` and `{secondary}` are tied across a gap of up to {}{sampled} (faces `{faces}`): the tie bonds them as if they touched; close the gap in the geometry if they should touch, or, if they should not, take these faces out of tie `{tie}` (interaction.tie.edit, or interaction.tie.delete for all of `{secondary}`'s tied faces) and add contact (interaction.contact.pair)",
+                crate::units::shown_length(s, gap)
+            ));
+        }
+        if let Some(overlap) = i["overlap"].as_f64() {
+            warnings.push(format!(
+                "`{main}` and `{secondary}` overlap by up to {}{sampled} where they are tied (faces `{faces}`): the overlap is counted in both, stiffer and heavier than the parts; take it out of one of them in the geometry",
+                crate::units::shown_length(s, overlap)
+            ));
+        }
+    }
     let mut reply = json!({"cells": report, "interfaces": interfaces, "nodes": nodes, "elements": elements, "size": size});
-    if let Some(note) = shared_note {
-        reply["warnings"] = json!([note]);
+    if !warnings.is_empty() {
+        reply["warnings"] = json!(warnings);
     }
     Ok(cleared.report(s, reply))
 }
@@ -512,7 +536,24 @@ fn join(
     let one_body = |a: &str, b: &str| design.source_of(a).is_some_and(|s| design.source_of(b) == Some(s));
     let mut meetings = interfaces::partition_meetings(model, cells, tol);
     meetings.extend(interfaces::contact_meetings(model, shapes, chordal, one_body)?);
-    let rank = |cell: &str| (tet.contains(cell), cell.to_string());
+    // Which of two tied cells follows the other: a tet cell follows a hex cell; between design
+    // bodies the smaller follows the larger (by volume), so a small part between two larger ones
+    // (a bolt through a cover and a base) follows both, and no larger part follows a smaller one
+    // that itself follows a third. The cover following the bolt that follows the base would tie
+    // the cover to the base twice over, nearly the same constraint twice, and the elimination
+    // divides by round-off (#2422). The size is the design body's as opened, so the cells of one
+    // body rank together, in their order by name: one order over every cell, in which no ring of
+    // ties can close (a cell ranked by its own size could follow a bolt that follows a larger cell
+    // of its own body, which follows it by name).
+    let source_volume =
+        |cell: &str| design.source_of(cell).and_then(|s| design.source_body(s)).and_then(|b| b.measure().ok()).map_or(0.0, |m| m.volume);
+    let order = |a: &str, b: &str| {
+        tet.contains(a)
+            .cmp(&tet.contains(b))
+            .then_with(|| source_volume(b).total_cmp(&source_volume(a)))
+            .then_with(|| design.source_of(a).cmp(&design.source_of(b)))
+            .then_with(|| a.cmp(b))
+    };
     let mut out = Vec::new();
     // Per secondary cell: its tied faces and the facing cells' ones, as (body, face).
     let mut tied: BTreeMap<String, (BTreeSet<(String, String)>, BTreeSet<(String, String)>)> = BTreeMap::new();
@@ -538,7 +579,7 @@ fn join(
             }
             interfaces::Joined::Differ => {}
         }
-        let (main, secondary) = if rank(&a.body) <= rank(&b.body) { (a, b) } else { (b, a) };
+        let (main, secondary) = if order(&a.body, &b.body).is_le() { (a, b) } else { (b, a) };
         let held = tied.entry(secondary.body.clone()).or_default();
         held.0.insert((secondary.body.clone(), secondary.face.clone()));
         held.1.insert((main.body.clone(), main.face.clone()));
@@ -548,6 +589,18 @@ fn join(
         entry["faces"] = json!([a.faces.len(), b.faces.len()]);
         if m.partition.is_none() {
             entry["why"] = json!(format!("the element faces of `{}` and `{}` do not match node for node", a.body, b.body));
+        }
+        // How far apart the tied faces really are: a tie bonds them as if they touched.
+        if let Some(sep) = interfaces::separation(model, shapes, m, chordal)? {
+            if sep.gap > 0.0 {
+                entry["gap"] = json!(sep.gap);
+            }
+            if sep.overlap > 0.0 {
+                entry["overlap"] = json!(sep.overlap);
+            }
+            if sep.sampled {
+                entry["separation_sampled"] = json!(true);
+            }
         }
         tied_pairs.push(entry);
     }
@@ -1076,5 +1129,134 @@ mod tests {
         assert!(s.model.ties().is_empty(), "{r}");
         let d = s.execute("mesh.check.duplicates", &json!({})).unwrap();
         assert_eq!((d["counts"]["coincident"].as_u64(), d["counts"]["cracks"].as_u64()), (Some(0), Some(0)), "{d}");
+    }
+
+    /// Touching faces are found within each body's own tolerance, so a run that reaches far (a
+    /// body 12 m away makes the run's tolerance 12 mm) does not take the two outer faces of two
+    /// stacked 10 mm plates, 20 mm apart, for faces that touch (#2037): the plates meet on their
+    /// one shared face only.
+    #[test]
+    fn a_far_body_does_not_join_faces_across_a_plate() {
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 100, "width": 100, "height": 10, "body_name": "Lower"}},
+            {"command": "solid.box", "params": {"length": 100, "width": 100, "height": 10, "corner": [0, 0, 10], "operation": "new_body", "body_name": "Upper"}},
+            {"command": "solid.box", "params": {"length": 10, "width": 10, "height": 10, "corner": [12000, 0, 0], "operation": "new_body", "body_name": "Far"}}
+        ]));
+        let r = s.execute("mesh.cells", &json!({"size": 10, "default": "tet"})).unwrap();
+        let interfaces = r["interfaces"].as_array().unwrap();
+        assert_eq!(interfaces.len(), 1, "{r}");
+        assert_eq!(interfaces[0]["cells"], json!(["Lower", "Upper"]), "{r}");
+        assert_ne!(interfaces[0]["joined"], "apart", "{r}");
+    }
+
+    /// Faces tied across a real gap or overlap are said to be (the assembly round of 29 Dec): a
+    /// block 0.2 mm above a plate, or 0.1 mm into it, is tied as touching within the
+    /// tessellations' reach, and the interface measures how far, on the exact faces, and warns;
+    /// a block that sits on the plate, and a shaft in its hub's bore, measure nothing.
+    #[test]
+    fn faces_tied_across_a_gap_or_an_overlap_say_how_far() {
+        let block_at = |z: f64| {
+            super::super::datum::tests::scripted(json!([
+                {"command": "solid.box", "params": {"length": 100, "width": 60, "height": 8, "body_name": "Plate"}},
+                {"command": "solid.box", "params": {"length": 40, "width": 40, "height": 20, "corner": [30, 10, z], "operation": "new_body", "body_name": "Block"}}
+            ]))
+        };
+        let tied = |s: &mut Session| -> Value {
+            let r = s.execute("mesh.cells", &json!({"size": 4, "default": "auto"})).unwrap();
+            let i = r["interfaces"].as_array().unwrap().iter().find(|i| i["cells"] == json!(["Plate", "Block"])).cloned();
+            json!({"interface": i, "warnings": r["warnings"]})
+        };
+        let near = |v: &Value, x: f64| v.as_f64().is_some_and(|v| (v - x).abs() < 1e-9);
+        let (_d, mut gap) = block_at(8.2);
+        let r = tied(&mut gap);
+        assert!(near(&r["interface"]["gap"], 0.2) && r["interface"]["overlap"].is_null(), "{r}");
+        assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("gap of up to 0.2 mm") && w.contains("tie `tie_")), "{r}");
+        let (_d, mut overlap) = block_at(7.9);
+        let r = tied(&mut overlap);
+        assert!(near(&r["interface"]["overlap"], 0.1) && r["interface"]["gap"].is_null(), "{r}");
+        assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("overlap by up to 0.1 mm")), "{r}");
+        let (_d, mut on) = block_at(8.0);
+        let r = tied(&mut on);
+        assert!(
+            matches!(r["interface"]["joined"].as_str(), Some("merged" | "tied"))
+                && r["interface"]["gap"].is_null()
+                && r["interface"]["overlap"].is_null(),
+            "{r}"
+        );
+        assert!(r["warnings"].is_null(), "{r}");
+        let (_d, mut hub) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.cylinder", "params": {"base": [0, 0, 0], "radius": 30, "height": 40, "body_name": "Hub"}},
+            {"command": "solid.cylinder", "params": {"base": [0, 0, -1], "radius": 10, "height": 42, "operation": "cut", "targets": ["Hub"]}},
+            {"command": "solid.cylinder", "params": {"base": [0, 0, -30], "radius": 10, "height": 100, "operation": "new_body", "body_name": "Shaft"}}
+        ]));
+        let r = hub.execute("mesh.cells", &json!({"size": 4, "default": "auto"})).unwrap();
+        assert_eq!(r["interfaces"].as_array().map(Vec::len), Some(1), "{r}");
+        assert!(r["interfaces"][0]["gap"].is_null() && r["interfaces"][0]["overlap"].is_null() && r["warnings"].is_null(), "{r}");
+        // A pin 0.025 mm over its hole's radius overlaps by that much, not by the sag of the
+        // hole's chords as well (the assembly round of 30 Dec read 0.113 mm).
+        let (_d, mut press) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"length": 60, "width": 60, "height": 10, "body_name": "Plate"}},
+            {"command": "solid.cylinder", "params": {"base": [30, 30, -1], "radius": 5, "height": 12, "operation": "cut", "targets": ["Plate"]}},
+            {"command": "solid.cylinder", "params": {"base": [30, 30, -10], "radius": 5.025, "height": 30, "operation": "new_body", "body_name": "Pin"}}
+        ]));
+        let r = press.execute("mesh.cells", &json!({"size": 3, "default": "auto"})).unwrap();
+        let overlap = r["interfaces"][0]["overlap"].as_f64().unwrap_or_else(|| panic!("{r}"));
+        assert!((overlap - 0.025).abs() < 2e-3, "{overlap}: {r}");
+    }
+
+    /// #2422: a bolt through a cover plate and a base plate, shank touching both holes and head on
+    /// the cover. By name the cover ("I2c") followed the bolt ("I2"), which follows the base, and
+    /// the solve was singular at the hole's rim; the smaller body now follows: the bolt follows
+    /// both plates, the cover the base, and it solves, the reactions carrying the weight.
+    #[test]
+    fn a_bolt_through_two_plates_follows_both_and_solves() {
+        let cyl = |base: [f64; 3], r: f64, h: f64, op: &str, target: &str| {
+            if op == "new" {
+                json!({"command": "solid.cylinder", "params": {"base": base, "axis": "Z", "radius": r, "height": h, "body_name": target, "operation": "new"}})
+            } else {
+                json!({"command": "solid.cylinder", "params": {"base": base, "axis": "Z", "radius": r, "height": h, "operation": op, "targets": [target]}})
+            }
+        };
+        let (x, y) = (47.75, 76.875);
+        let (_d, mut s) = super::super::datum::tests::scripted(json!([
+            {"command": "solid.box", "params": {"body_name": "Base", "corner": [0, 0, 0], "length": 191, "width": 102.5, "height": 9.5}},
+            {"command": "solid.box", "params": {"body_name": "I2c", "corner": [27.25, 56.375, 9.5], "length": 41, "width": 41, "height": 9.5}},
+            cyl([x, y, 8.5], 6.0, 11.5, "cut", "I2c"),
+            cyl([x, y, -1.0], 6.0, 11.5, "cut", "Base"),
+            cyl([x, y, 0.0], 6.0, 19.0, "new", "I2"),
+            cyl([x, y, 19.0], 10.8, 6.5, "join", "I2"),
+        ]));
+        s.execute("model.units", &json!({"system": "mm-t-s-N-MPa"})).unwrap();
+        let r = s.execute("mesh.cells", &json!({"default": "auto", "size": 7.74, "order": 1})).unwrap();
+        let tied: Vec<(String, String)> = r["interfaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["joined"] == "tied")
+            .map(|i| (i["secondary"].as_str().unwrap().to_string(), i["main"].as_str().unwrap().to_string()))
+            .collect();
+        assert!(tied.iter().all(|(sec, main)| !(sec == "I2c" && main == "I2")), "the cover does not follow the bolt: {tied:?}");
+        let under: Vec<serde_json::Value> = {
+            let b = s.design.as_ref().unwrap().body("Base").unwrap();
+            let surfaces = b.face_surfaces().unwrap();
+            b.faces()
+                .iter()
+                .zip(surfaces)
+                .filter(|(_, x)| matches!(x, Some(fieldcraft_geometry::FaceSurface::Plane { normal, point }) if normal[2] < -0.9 && point[2].abs() < 1e-9))
+                .map(|(f, _)| json!({"body": "Base", "face": f.name}))
+                .collect()
+        };
+        for (cmd, p) in [
+            ("model.material.create", json!({"name": "S", "density": 7.85e-9, "elastic": {"type": "isotropic", "young": 210000, "poisson": 0.3}})),
+            ("model.set.create", json!({"name": "all", "geometry": [{"body": "Base"}, {"body": "I2c"}, {"body": "I2"}]})),
+            ("model.section.create", json!({"name": "sec", "set": "all", "material": "S", "kind": {"type": "solid"}})),
+            ("model.set.create", json!({"name": "under", "geometry": under})),
+            ("model.boundary_condition.create", json!({"name": "h", "type": "fixed", "target": {"set": "under"}})),
+            ("model.load.create", json!({"name": "g", "type": "gravity", "acceleration": [0, 0, -9810]})),
+            ("model.step.create", json!({"name": "s", "procedure": {"type": "static"}, "boundary_conditions": ["h"], "loads": ["g"]})),
+        ] {
+            s.execute(cmd, &p).unwrap();
+        }
+        s.execute("solve.static", &json!({"step": "s"})).unwrap();
     }
 }
