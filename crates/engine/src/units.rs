@@ -649,6 +649,36 @@ pub const REPLIES: &[(&str, &[(&str, Dim)])] = &[
         ],
     ),
     (
+        "model.section.outline.create",
+        &[
+            ("/area", Dim::Area),
+            ("/iy", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/iz", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/torsion", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/warping", Dim::Of(Quantity::WarpingConstant)),
+            ("/shear_y", Dim::Area),
+            ("/shear_z", Dim::Area),
+            ("/centroid", Dim::Length),
+            ("/shear_centre", Dim::Length),
+            ("/mesh/size", Dim::Length),
+        ],
+    ),
+    (
+        "model.section.outline.edit",
+        &[
+            ("/area", Dim::Area),
+            ("/iy", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/iz", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/torsion", Dim::Of(Quantity::SecondMomentOfArea)),
+            ("/warping", Dim::Of(Quantity::WarpingConstant)),
+            ("/shear_y", Dim::Area),
+            ("/shear_z", Dim::Area),
+            ("/centroid", Dim::Length),
+            ("/shear_centre", Dim::Length),
+            ("/mesh/size", Dim::Length),
+        ],
+    ),
+    (
         "model.material.specific_volume",
         &[
             ("/temperature", Dim::Temperature),

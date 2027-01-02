@@ -13,7 +13,7 @@ from the published literature, and the deck writers map each element to each sol
 
 | | |
 |---|---|
-| **Commands** | `model.section.create`, `model.section.edit`; `model.section.compute` (a beam section's properties from its outline); `model.mass.create`, `model.spring.create` (discrete elements) |
+| **Commands** | `model.section.create`, `model.section.edit`; `model.section.compute` (a beam section's properties from its outline); `model.section.outline.create`, `model.section.outline.edit` (a beam section of any shape); `model.mass.create`, `model.spring.create` (discrete elements) |
 | **Step procedure** | every structural procedure; which elements each accepts is in [Availability by procedure](#availability-by-procedure) |
 | **Solver** | `crates/fem` kernels, assembled by `crates/solver` (implicit, CPU, f64) and `crates/explicit` |
 | **Method** | isoparametric displacement elements (Zienkiewicz, Taylor & Zhu 2013; Hughes 2000), incompatible modes (Wilson et al. 1973; Taylor, Beresford & Wilson 1976), mixed u–p (Hughes 2000 §4.3–4.5), MITC shells (Dvorkin & Bathe 1984; Lee & Bathe 2004), the shear-deformable axisymmetric shell frustum (Zienkiewicz, Bauer, Morgan & Oñate 1977), interdependent Timoshenko beam (Friedman & Kosmatka 1993), three-node curved Timoshenko beam with assumed strains (Bathe 2014 §5.4.1; MacNeal 1978; Stolarski & Belytschko 1982), pipes under pressure (Lamé in Timoshenko & Goodier 1970; Sparks 1984), beam section properties from an outline (Green's theorem; Saint-Venant's warping function, Herrmann 1965, Pilkey 2002; Trefftz 1935) |
@@ -460,8 +460,8 @@ z = x × y (its `height` direction).
 
 `model.section.compute` gives the properties of any section drawn as polygons (an outer loop and
 holes) in the section's local axes, y along local 1 (the width) and z along local 2 (the height).
-It changes nothing in the model; a doubly symmetric section's numbers can be entered as a
-`general` profile.
+It changes nothing in the model; `model.section.outline.create` below makes a beam section of the
+same outline.
 
 ```json
 {"command": "model.section.compute", "params": {"outline": [[0, 0], [20, 0], [20, 60], [0, 60]],
@@ -490,6 +490,16 @@ It changes nothing in the model; a doubly symmetric section's numbers can be ent
   I_ωz = ∫ z ω dA about the centroid, y_s = (I_yz I_ωy − I_z I_ωz)/D and
   z_s = (I_y I_ωy − I_yz I_ωz)/D, D = I_y I_z − I_yz².
 - **Warping constant** I_w = ∫ ω_s² dA, referred to the shear centre with ∫ ω_s dA = 0.
+- **Shear areas.** A shear force's stresses come from Saint-Venant's flexure (Timoshenko & Goodier
+  1970, ch. 12), on the same mesh and matrix as ω: with the bending gradient p y + q z of a unit
+  force, τ = ∇φ₀ + n (∇φ₁ − h), n = ν/(2(1 + ν)), h = (p (y² − z²)/2 + q y z, p y z + q (z² − y²)/2),
+  ∫ ∇v · ∇φ₀ dA = ∫ v (p y + q z) dA and ∫ ∇v · ∇φ₁ dA = ∫ ∇v · h dA. Neither function depends on
+  the material. The shear area has the same strain energy, 1/A_s = ∫ τ · τ dA (Gruttmann & Wagner
+  2001), so A/A_s = c₀ + c₁ n + c₂ n²: `shear_flexibility` gives the three coefficients along local
+  1 (`y`), local 2 (`z`) and for their coupling (`yz`). A rectangle has c₀ = 6/5 both ways; a circle
+  7/6 + 2n²/3. This is another definition than Cowper's, which the `rectangle`, `circle` and
+  `pipe` profiles use, so the same bar typed as a rectangle and as an outline differs slightly
+  in its shear stiffness.
 - **Convergence.** The section is solved on the mesh of twice `size` and again on that mesh split
   uniformly (each triangle into four), and the finer solution is reported. `convergence` gives the
   change between the two: J relative, I_w and the shear centre absolute (an angle's I_w is nearly
@@ -499,10 +509,36 @@ It changes nothing in the model; a doubly symmetric section's numbers can be ent
   coordinates beyond the model limit, a repeated point or zero-length edge, crossing, touching or
   overlapping edges, a loop with no area, a hole outside the outline or inside another hole; more
   than 100 000 points; a mesh that would exceed `max_elements` (the finer one, default 400 000).
-- Not yet: shear areas and shear-stress coefficients (they wait for one definition of the shear
-  coefficient for the closed-form and computed profiles alike), curved boundaries (a circle is
+- Not yet: shear stresses over the section, curved boundaries (a circle is
   entered as a polygon, so its numbers are the polygon's), plastic moduli, several materials in one
-  section, and an `outline` profile that stores the result in a section.
+  section.
+
+### Beam sections of any shape
+
+`model.section.outline.create` makes a beam section from an outline: typed points, or a closed
+sketch of the open design (its largest loop the outer one, the others holes; arcs and splines become
+straight sides within `chord_tolerance`).
+
+```json
+{"command": "model.section.outline.create", "params": {"name": "rail", "set": "rails", "material": "Steel",
+  "orientation": [0, 1, 0], "sketch": "Profile"}}
+```
+
+- The beams' nodes are at the centroid, wherever the outline is drawn. A sketch's x is local 1, its
+  y local 2.
+- The outline and its solved properties, but for the warping constant, are kept in the model (an
+  `outline` profile). Neither a later change of the design nor a later version of the solver changes
+  a saved section; edit it to read the sketch again. Changing its material changes its shear areas with Poisson's ratio.
+- **Refused by name: shapes that bend or twist a beam sideways**, which the beam elements do not take
+  yet. The principal axes must be the local axes: the product of inertia may deflect the beam
+  sideways by at most 10⁻⁶ of its deflection, room for rounded coordinates only. The shear centre
+  must be at the centroid, within 10⁻³ of the walls' thickness √(3J/A), room for the error of the
+  solved shear centre: the torque left out changes the shear stress by at most 0.3 %. Angles, channels and
+  tees are refused. So is a skew shape, as a parallelogram on its principal axes, where a shear force along one
+  axis also shears the section along the other, by more than 10⁻⁴ of the two shear flexibilities' mean.
+- Decks: Abaqus (`*BEAM GENERAL SECTION`) and Nastran (`PBEAM`, `PBAR`) carry the properties, not the
+  shape. LS-DYNA's resultant beam takes one shear area, so an outline whose two differ
+  by more than the solution's error (10⁻⁴) is refused.
 
 ### Three-node beams
 
