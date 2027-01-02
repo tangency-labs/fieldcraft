@@ -782,7 +782,7 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
     }
 
     // Output sizes: the inelastic fields only with a material that flows.
-    let inelastic = sys.materials.iter().any(|m| m.j2.as_ref().is_some_and(|j| j.flow.is_some()));
+    let inelastic = sys.materials.iter().any(|m| m.j2.as_ref().is_some_and(|j| j.flow.is_some() || j.concrete.is_some()));
     let output = Output {
         displacement: step.output.contains(&OutputVariable::Displacement),
         stress: step.output.contains(&OutputVariable::Stress),
@@ -803,7 +803,9 @@ pub fn solve_explicit(model: &Model, step: Option<&str>, limits: &Limits) -> Res
         + 31 * sys.beams.len()
         + (if output.stress { sys.shells.iter().map(|s| 10 + 26 * s.node_count).sum::<usize>() } else { 0 })
         + 6 * elements * (usize::from(output.stress) + usize::from(output.strain))
-        + elements * usize::from(output.plastic && inelastic);
+        + 3 * elements * usize::from(output.plastic && inelastic)
+        // Damage and temperature come with every inelastic frame.
+        + 2 * elements * usize::from(inelastic);
     let per_sample = 16 + 6 * sys.history_nodes.len() + if rotational { 3 + 6 * sys.history_nodes.len() } else { 0 };
     let values = frames * per_frame as f64 + samples * per_sample as f64;
     if values > limits.max_output_values as f64 {

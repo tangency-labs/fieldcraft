@@ -439,8 +439,15 @@ impl<'m> Deck<'m> {
                         self.problems
                             .insert(format!("material `{name}`: Johnson–Cook plasticity (MATS1 has no rate- and temperature-dependent flow stress)"));
                     }
+                    Some(Plastic::Concrete(_)) => {
+                        self.problems
+                            .insert(format!("material `{name}`: concrete that cracks and crushes (this writer writes metal plasticity only)"));
+                    }
                     Some(Plastic::Table { .. }) => ids.table = Some(next_id(&mut self.next_sid)?),
                     _ => {}
+                }
+                if m.rate_dependence.is_some() {
+                    self.problems.insert(format!("material `{name}`: its rate dependence (MATS1 has no rate-dependent flow stress)"));
                 }
                 if m.damage.is_some() || m.erosion.is_some() {
                     self.problems
@@ -1358,7 +1365,7 @@ fn plasticity(out: &mut String, name: &str, mid: u32, young: f64, plastic: &Plas
             let curve = std::iter::once([0.0, 0.0]).chain(points.iter().map(|p| [p.stress / young + p.strain, p.stress])).flatten();
             write_named(out, &format!("stress-strain curve of {name}"), tid, Card::new("TABLES1").int(tid).end_line().reals(curve).text("ENDT"))
         }
-        (Plastic::Table { .. }, None) | (Plastic::JohnsonCook { .. }, _) => {
+        (Plastic::Table { .. }, None) | (Plastic::JohnsonCook { .. } | Plastic::Concrete(_), _) => {
             Err(Error::Model(fieldcraft_model::Error::Invalid(format!("material `{name}`: its plasticity was not planned for MATS1"))))
         }
     }

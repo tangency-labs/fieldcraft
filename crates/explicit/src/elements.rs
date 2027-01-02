@@ -15,7 +15,7 @@
 //! the Cayley transform of the spin increment (Jaumann rate, Hughes & Winget 1980) or the
 //! increment of the polar rotation (Green–Naghdi rate, D. P. Flanagan, L. M. Taylor, CMAME
 //! 62(3):305–320, 1987), see [`fieldcraft_fem::rotation`] — then the constitutive increment is
-//! added: hypoelastic, or J2 radial return with Johnson–Cook damage
+//! added: hypoelastic, or J2 radial return with Johnson–Cook or Lemaitre damage
 //! ([`fieldcraft_fem::plasticity`]). Orthotropic elasticity is updated in the polar frame (its
 //! axes turn with the material) whichever rate the step names.
 //!
@@ -74,7 +74,7 @@
 //! moduli of plastic flow, so the bound holds for the inelastic materials too.
 //!
 //! **Erosion** (G. R. Johnson, R. A. Stryk, Int. J. Impact Eng. 5:411–421, 1987; T. Belytschko,
-//! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (damage 1) or
+//! J. I. Lin, ibid. 5:111–127, 1987): an element whose material point fails (its critical damage) or
 //! reaches its material's erosion plastic strain is removed: it carries no stress from then on,
 //! its nodes keep their mass and momentum, and its internal energy at that moment is reported.
 
@@ -156,7 +156,7 @@ pub struct ElementState {
     pub thickness: f64,
     /// Work of the stress on the element (its internal energy, hourglass apart).
     pub energy: f64,
-    /// Plastic work on the element.
+    /// Plastic work on the element (signed: concrete that widens against pressure counts below 0).
     pub plastic_work: f64,
     pub failed: Option<Failure>,
     /// Whether its material follows a temperature (Johnson–Cook): the others have none to
@@ -181,6 +181,23 @@ pub struct State {
 
 impl State {
     pub fn new(sys: &System) -> State {
+        // The size a crack's opening is spread over: the edge of the cube, or in a plane the square, as large as the element.
+        let mut sizes = vec![0.0f64; sys.elements.len()];
+        let solids = sys.hexes.iter().map(|h| (h.index, h.kinematics.volume)).chain(sys.tets.iter().map(|t| (t.index, t.kinematics.volume)));
+        let section = |theory: Theory, thickness: f64, around: f64| if theory == Theory::Axisymmetric { around } else { thickness };
+        let quads = sys.quads.iter().map(|q| {
+            let k = &q.kinematics;
+            (q.index, k.volume / section(q.theory, q.thickness, k.axisym_effective_thickness()))
+        });
+        let tris = sys.tris.iter().map(|t| {
+            let k = &t.kinematics;
+            (t.index, k.volume / section(t.theory, t.thickness, k.axisym_effective_thickness()))
+        });
+        for (index, size) in solids.map(|(i, v)| (i, libm::cbrt(v))).chain(quads.chain(tris).map(|(i, a)| (i, a.sqrt()))) {
+            if let Some(slot) = sizes.get_mut(index) {
+                *slot = size;
+            }
+        }
         let mut info = vec![(usize::MAX, 1.0f64); sys.elements.len()];
         for (index, m, t) in sys
             .hexes
@@ -197,12 +214,13 @@ impl State {
         }
         let elements = info
             .into_iter()
-            .map(|(m, thickness)| {
+            .zip(sizes)
+            .map(|((m, thickness), size)| {
                 let j2 = sys.materials.get(m).and_then(|m| m.j2.as_ref());
                 let temperature = j2.map_or(0.0, |j| j.initial_temperature());
                 ElementState {
                     has_temperature: j2.is_some_and(|j| j.is_temperature_dependent()),
-                    point: PointState::new(temperature),
+                    point: PointState { size, ..PointState::new(temperature) },
                     strain: [0.0; 6],
                     polar: Polar::default(),
                     hourglass: [[0.0; 3]; 4],
@@ -363,7 +381,7 @@ fn rotate_state(es: &mut ElementState, q: &Mat3) {
 
 fn check_erosion(mat: &Material, es: &mut ElementState) {
     if es.failed.is_none() {
-        if es.point.damage >= 1.0 {
+        if es.point.damage >= mat.j2.as_ref().map_or(1.0, |j| j.critical_damage()) {
             es.failed = Some(Failure::Damage);
         } else if mat.erosion.is_some_and(|e| es.point.plastic_strain >= e) {
             es.failed = Some(Failure::PlasticStrain);
@@ -376,12 +394,12 @@ fn check_erosion(mat: &Material, es: &mut ElementState) {
 /// one; the trace of `d` for the hexahedron), track its energy at the midpoint volume `volume`,
 /// and check for erosion.
 #[allow(clippy::too_many_arguments)]
-fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f64, dt: f64, density: f64, volume: f64) {
+fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f64, dt: f64, density: f64, volume: f64) -> fieldcraft_fem::Result<()> {
     rotate_state(es, q);
     let p = &mut es.point;
     let before = p.stress;
     let inc = match &mat.j2 {
-        Some(j2) => j2.update(p, d, vol, dt, density),
+        Some(j2) => j2.update(p, d, vol, dt, density)?,
         None => {
             // Orthotropic: in the polar frame, σ̂ += D d̂.
             let r = es.polar.rotation;
@@ -410,6 +428,7 @@ fn update(mat: &Material, es: &mut ElementState, q: &Mat3, d: &[f64; 6], vol: f6
     es.energy += work * volume;
     es.plastic_work += inc.plastic_work * volume;
     check_erosion(mat, es);
+    Ok(())
 }
 
 /// Relative stress residual tolerance for scalar plane-stress root finding (`~1e3 * f64::EPSILON`).
@@ -443,12 +462,12 @@ fn j2_plane_stress(
     dt: f64,
     density: f64,
 ) -> Result<(f64, Increment)> {
-    let eval = |x: f64| -> (PointState, Increment) {
+    let eval = |x: f64| -> Result<(PointState, Increment)> {
         let mut s = *point;
-        let inc = j2.update(&mut s, &[d_xx, d_yy, x, g_xy, 0.0, 0.0], d_xx + d_yy + x, dt, density);
-        (s, inc)
+        let inc = j2.update(&mut s, &[d_xx, d_yy, x, g_xy, 0.0, 0.0], d_xx + d_yy + x, dt, density).map_err(|e| Error::Invalid(e.to_string()))?;
+        Ok((s, inc))
     };
-    let (mut s0, inc0) = eval(d_zz_elastic);
+    let (mut s0, inc0) = eval(d_zz_elastic)?;
     if inc0.plastic_strain == 0.0 {
         s0.stress[2] = 0.0;
         *point = s0;
@@ -465,7 +484,7 @@ fn j2_plane_stress(
     }
     let step_k = j2.bulk.max(PLANE_STRESS_K_FLOOR * d33);
     let mut xb = xa - fa / step_k;
-    let (mut sb, mut incb) = eval(xb);
+    let (mut sb, mut incb) = eval(xb)?;
     let mut fb = sb.stress[2];
     let mut span = (xb - xa).abs().max(PLANE_STRESS_MIN_SPAN);
     for _ in 0..PLANE_STRESS_MAX_BRACKET {
@@ -474,7 +493,7 @@ fn j2_plane_stress(
         }
         span *= 2.0;
         xb = if fa > 0.0 { xa - span } else { xa + span };
-        let res = eval(xb);
+        let res = eval(xb)?;
         sb = res.0;
         incb = res.1;
         fb = sb.stress[2];
@@ -495,7 +514,7 @@ fn j2_plane_stress(
         }
         let secant = if (fb - fa).abs() > 0.0 { xa - fa * (xb - xa) / (fb - fa) } else { 0.5 * (xa + xb) };
         let xm = if secant > xa && secant < xb { secant } else { 0.5 * (xa + xb) };
-        let (sm, incm) = eval(xm);
+        let (sm, incm) = eval(xm)?;
         let fm = sm.stress[2];
         if fm.abs() < best_s.stress[2].abs() {
             best_x = xm;
@@ -542,7 +561,9 @@ fn plane_stress_update(
         Some(j2) => {
             let d_zz_el = -(d3d[2][0] * d_xx + d3d[2][1] * d_yy + d3d[2][3] * g_xy) / d3d[2][2];
             if j2.flow.is_none() {
-                let inc = j2.update(&mut es.point, &[d_xx, d_yy, d_zz_el, g_xy, 0.0, 0.0], d_xx + d_yy + d_zz_el, dt, density);
+                let inc = j2
+                    .update(&mut es.point, &[d_xx, d_yy, d_zz_el, g_xy, 0.0, 0.0], d_xx + d_yy + d_zz_el, dt, density)
+                    .map_err(|e| Error::Invalid(e.to_string()))?;
                 es.point.stress[2] = 0.0;
                 (d_zz_el, inc)
             } else {
@@ -975,7 +996,7 @@ fn hexahedron(sys: &System, h: &crate::system::Hex, m: &Motion, es: &mut Element
             hyperelastic(model, mat, es, &f, j, None, &d, mid.volume).map_err(|_| inverted(h.label, m.time))?
         }
         None => {
-            update(mat, es, &q, &d, d[0] + d[1] + d[2], m.dt, rho, mid.volume);
+            update(mat, es, &q, &d, d[0] + d[1] + d[2], m.dt, rho, mid.volume).map_err(|e| Error::element(h.label, e))?;
             1.0
         }
     };
@@ -1078,7 +1099,7 @@ fn tetrahedron(
             hyperelastic(model, mat, es, &f, j, pressure, &d, inc.mid.volume).map_err(|_| inverted(t.label, m.time))?
         }
         None => {
-            update(mat, es, &q, &d, averaged - 3.0 * thermal, m.dt, rho, inc.mid.volume);
+            update(mat, es, &q, &d, averaged - 3.0 * thermal, m.dt, rho, inc.mid.volume).map_err(|e| Error::element(t.label, e))?;
             1.0
         }
     };
@@ -1189,7 +1210,7 @@ fn plane_step<const N: usize>(
                 t_next
             } else {
                 let d_mech = mechanical(d, thermal);
-                update(mat, es, &q, &d_mech, d_mech[0] + d_mech[1] + d_mech[2], m.dt, rho, mid.volume);
+                update(mat, es, &q, &d_mech, d_mech[0] + d_mech[1] + d_mech[2], m.dt, rho, mid.volume).map_err(|e| Error::element(p.label, e))?;
                 p.rest_thickness
             };
             (1.0, t_now)
@@ -1529,6 +1550,9 @@ pub fn internal_forces(sys: &System, m: &Motion, state: &mut State, ws: &mut Wor
                 Ok(())
             },
         )?;
+    }
+    if let Some(averages) = &sys.averages {
+        averages.apply(sys, &mut state.elements);
     }
     for r in &sys.rods {
         let (sigma, strain) = r.forces(&sys.xyz, m.u, sys.nonlinear, &mut ws.stress_force);

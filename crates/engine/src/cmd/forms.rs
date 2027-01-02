@@ -210,8 +210,38 @@ const PLASTIC: Field = variants(
                 range("taylor_quinney", "Taylor–Quinney", D::None, 0.0, 1.0).help("Fraction of plastic work turned into heat, 0 to 1; usually 0.9.").def("0.9"),
             ],
         ),
+        variant(
+            "concrete",
+            "Concrete",
+            &[
+                above_zero("tensile_strength", "Tensile strength", D::Stress).help("The stress at which it cracks in tension. Ordinary concrete ≈ 2–4 MPa.").req(),
+                above_zero("compressive_strength", "Compressive strength", D::Stress).help("The peak stress of a slowly pressed cylinder. Ordinary concrete ≈ 20–50 MPa.").req(),
+                above_zero("compressive_yield", "Compressive yield stress", D::Stress).help("The compressive stress at which the curve leaves its straight line, often 0.4 to 0.5 of the strength.").req(),
+                above_zero("fracture_energy", "Fracture energy", D::Of(Quantity::ForcePerLength)).help("The energy a crack takes per area until it bears nothing. Ordinary concrete ≈ 70–150 N/m.").req(),
+                above_zero("crushing_energy", "Crushing energy", D::Of(Quantity::ForcePerLength)).help("The energy a crushed band takes per area, from the yield on; some hundred times the fracture energy. Fit it to the falling branch of a pressed cylinder.").req(),
+                range("biaxial_ratio", "Biaxial ratio", D::None, 1.0, 2.0).help("The strength pressed equally from two sides over the strength pressed from one.").def("1.16"),
+                above("dilatancy", "Dilatancy", D::None, 0.0, 0.5).help("How much it swells as it cracks and crushes; 0.2 to 0.3 for concrete.").def("0.2"),
+                range("tensile_damage", "Tensile damage", D::None, 0.0, 0.5).help("The share of the stiffness lost once the tensile strength has fallen by half. 0: it unloads with its first stiffness.").def("0"),
+                range("compressive_damage", "Compressive damage", D::None, 0.0, 0.5).help("The share of the stiffness lost at the compressive peak. The two compressive stresses set its limit, always below 0.5.").def("0"),
+                range("tensile_damage_kept", "Damage kept", D::None, 0.0, 1.0).help("The share of the tensile damage that stays when cracks close under compression. 0: closed cracks carry as if whole.").def("0"),
+            ],
+        ),
     ],
-).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, or Johnson–Cook.");
+).help("Permanent deformation once the stress passes the yield stress: bilinear, a table of points, Johnson–Cook, or concrete that cracks and crushes.");
+
+const RATE_DEPENDENCE: Field = group(
+    "rate_dependence",
+    "Rate Dependence",
+    &[
+        above_zero("reference_strain_rate", "Reference strain rate D", D::StrainRate)
+            .help("The plastic strain rate that doubles the yield stress. Mild steel ≈ 40 1/s, aluminium ≈ 6500 1/s.")
+            .req(),
+        range("exponent", "Exponent n", D::None, 1.0, 100.0)
+            .help("The yield stress rises by the factor 1 + (rate/D)^(1/n). Mild steel ≈ 5, aluminium ≈ 4.")
+            .req(),
+    ],
+)
+.help("How the yield stress of a bilinear or tabulated metal rises with the strain rate, in explicit dynamics (Cowper–Symonds). The hardening curve is that of a slow test.");
 
 const DAMAGE: Field = variants(
     "damage",
@@ -226,9 +256,63 @@ const DAMAGE: Field = variants(
             num("d4", "D4", D::None).help("Johnson–Cook strain-rate constant; 0 when empty."),
             num("d5", "D5", D::None).help("Johnson–Cook temperature constant; 0 when empty."),
         ],
+    ),
+    variant(
+        "lemaitre",
+        "Lemaitre (ductile)",
+        &[
+            above_zero("strength", "Damage strength S", D::Stress).help("The energy release rate at which the damage grows as fast as the plastic strain; the larger, the tougher. Fit it to the fall of the unloading stiffness, E (1 − D), of a bar pulled in steps.").req(),
+            above("exponent", "Exponent s", D::None, 0.0, 100.0).help("How strongly the growth follows the energy release rate; often 1.").def("1"),
+            positive("threshold", "Threshold strain", D::None).help("The plastic strain at which the damage starts.").def("0"),
+            above("critical", "Critical damage", D::None, 0.0, 0.99).help("The damage at which the metal breaks and its element is removed; often 0.2 to 0.5.").req(),
+        ],
+    ),
+    variant(
+        "fracture_table",
+        "Fracture strain table",
+        &[
+            rows_up_to(
+                "points",
+                "Fracture strains",
+                &[
+                    num("triaxiality", "Triaxiality", D::None).help("The mean stress over the von Mises stress: −1/3 in compression, 0 in shear, 1/3 in tension.").req(),
+                    above_zero("strain", "Fracture strain", D::None).help("The equivalent plastic strain at which the metal breaks at that triaxiality.").req(),
+                ],
+                fieldcraft_model::Damage::MAX_POINTS,
+            )
+            .help("1 to 64 points, triaxiality rising, joined by straight lines; the first and last strains hold beyond the ends.")
+            .req(),
+            num("cutoff", "Cut-off triaxiality", D::None).help("No damage at or below this triaxiality; near −1/3 for many metals. Empty: damage at every triaxiality."),
+            group(
+                "shear",
+                "Shear fracture",
+                &[
+                    rows_up_to(
+                        "points",
+                        "Shear fracture strains",
+                        &[
+                            num("ratio", "Stress ratio θ", D::None).help("(q − k σm)/τmax: von Mises stress q, mean stress σm, largest shear stress τmax. Without k, 1.73 in shear and 2 in a bar.").req(),
+                            above_zero("strain", "Fracture strain", D::None).help("The equivalent plastic strain at which the metal breaks by shear at that ratio.").req(),
+                        ],
+                        fieldcraft_model::Damage::MAX_POINTS,
+                    )
+                    .help("1 to 64 points, the ratio rising, joined by straight lines; the first and last strains hold beyond the ends.")
+                    .req(),
+                    num("pressure_factor", "Pressure factor k", D::None).help("How much the mean stress counts in the ratio.").def("0"),
+                ],
+            )
+            .help("Fracture along bands of shear, with a damage of its own: the metal breaks when either damage reaches 1."),
+        ],
     )],
 )
-.help("When the material fails: Johnson–Cook failure strain built from D1–D5.");
+.help("When the material fails: Johnson–Cook failure strain built from D1–D5, a table of fracture strains against the triaxiality, or Lemaitre's ductile damage, which also softens it on the way.");
+const FRACTURE_ENERGY: Field = above_zero("fracture_energy", "Fracture energy", D::Of(Quantity::ForcePerLength))
+    .help("The energy a crack takes per area, with Johnson–Cook or tabulated damage: past the damage 1 the strength falls over the opening that takes it, so the energy of a crack does not depend on the element size. Empty: the element breaks at once.")
+    .hint("breaks at once").nullable();
+const NONLOCAL_RADIUS: Field = above_zero("nonlocal_radius", "Averaging radius", D::Length)
+    .help("Averages the damage of each increment over the elements within this distance, so that the band a softening metal breaks along does not get thinner with the elements. Use elements of a third of it or less, and no fracture energy. Empty: each element is damaged by its own strain alone.")
+    .hint("no averaging")
+    .nullable();
 const EROSION: Field = group(
     "erosion",
     "Erosion",
@@ -421,8 +505,11 @@ pub const MATERIAL: &[Field] = &[
     positive("density", "Density", D::Density)
         .help("Mass per volume; needed for dynamics, frequencies and gravity. Steel ≈ 7850 kg/m³, aluminium ≈ 2700 kg/m³. Type a value with its unit (7850 kg/m³) to give it in another unit than the field's."),
     PLASTIC.adds(BEHAVIOUR),
+    RATE_DEPENDENCE.adds(BEHAVIOUR),
     HYPERELASTIC.adds(BEHAVIOUR),
     DAMAGE.adds(BEHAVIOUR),
+    FRACTURE_ENERGY,
+    NONLOCAL_RADIUS,
     EROSION.adds(BEHAVIOUR),
     THERMAL.adds(BEHAVIOUR),
     ELECTROMAGNETIC.adds(BEHAVIOUR),
@@ -495,6 +582,8 @@ pub const MATERIAL: &[Field] = &[
 
 pub const MATERIAL_PLASTICITY: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PLASTIC.req().def(r#"{"type": "bilinear"}"#)];
+pub const MATERIAL_RATE_DEPENDENCE: &[Field] =
+    &[reference("name", "Material", C::Material).help("The material to change.").req(), RATE_DEPENDENCE.req().nullable()];
 pub const MATERIAL_PVT: &[Field] =
     &[reference("name", "Material", C::Material).help("The material to change.").req(), PVT.req().def(r#"{"type": "tait"}"#)];
 pub const MATERIAL_SPECIFIC_VOLUME: &[Field] = &[
@@ -563,6 +652,8 @@ pub const FATIGUE_DELETE: &[Field] = &[reference("step", "Step", C::Step).help("
 pub const MATERIAL_DAMAGE: &[Field] = &[
     reference("name", "Material", C::Material).help("The material to change.").req(),
     DAMAGE.def(r#"{"type": "johnson_cook"}"#).hint("give damage, erosion or both"),
+    FRACTURE_ENERGY,
+    NONLOCAL_RADIUS,
     EROSION,
 ];
 

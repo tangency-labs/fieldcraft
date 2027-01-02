@@ -1595,6 +1595,9 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
         .collect();
     for name in used {
         let Some(m) = model.material(name) else { continue };
+        if let Some(Plastic::Concrete(_)) = &m.plastic {
+            return Err(at(format!("the cracking and crushing of concrete `{name}`: use explicit dynamics, or remove its plasticity")));
+        }
         if let Some(Plastic::JohnsonCook { c, specific_heat, .. }) = &m.plastic {
             if *c != 0.0 {
                 return Err(at(format!(
@@ -1606,6 +1609,11 @@ fn plasticity(model: &Model, step: &Step, warnings: &mut Vec<String>) -> Result<
                     "material `{name}`: a static step is isothermal, so plastic work does not heat it (adiabatic heating acts in explicit dynamics)"
                 ));
             }
+        }
+        if m.rate_dependence.is_some() {
+            warnings.push(format!(
+                "material `{name}`: a static step has no time, so its yield stress is that of the slow curve (its rate dependence acts in explicit dynamics)"
+            ));
         }
         if m.plastic.is_some() && (m.damage.is_some() || m.erosion.is_some()) {
             warnings.push(format!("material `{name}`: damage and erosion act in explicit dynamics; this static step leaves them out"));

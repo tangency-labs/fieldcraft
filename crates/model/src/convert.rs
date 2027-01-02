@@ -31,7 +31,10 @@ impl Quantities for Material {
             density,
             fluid,
             plastic,
+            rate_dependence,
             damage,
+            fracture_energy,
+            nonlocal_radius,
             erosion,
             thermal,
             pvt,
@@ -99,6 +102,24 @@ impl Quantities for Material {
                 f(Q::Pressure, yield_stress);
                 f(Q::Pressure, hardening_modulus);
             }
+            Some(Plastic::Concrete(crate::Concrete {
+                tensile_strength,
+                compressive_strength,
+                compressive_yield,
+                fracture_energy,
+                crushing_energy,
+                biaxial_ratio: _,
+                dilatancy: _,
+                tensile_damage: _,
+                compressive_damage: _,
+                tensile_damage_kept: _,
+            })) => {
+                f(Q::Pressure, tensile_strength);
+                f(Q::Pressure, compressive_strength);
+                f(Q::Pressure, compressive_yield);
+                f(Q::ForcePerLength, fracture_energy);
+                f(Q::ForcePerLength, crushing_energy);
+            }
             Some(Plastic::Table { points }) => {
                 for HardeningPoint { strain: _, stress } in points {
                     f(Q::Pressure, stress);
@@ -127,8 +148,21 @@ impl Quantities for Material {
             }
             None => {}
         }
-        // Johnson–Cook damage constants and the erosion strain are dimensionless.
-        let _: (&mut Option<Damage>, &mut Option<Erosion>) = (damage, erosion);
+        if let Some(RateDependence { reference_strain_rate, exponent: _ }) = rate_dependence {
+            f(Q::StrainRate, reference_strain_rate);
+        }
+        // Johnson–Cook damage constants, a fracture strain table and the erosion strain are dimensionless.
+        let _: &mut Option<Erosion> = erosion;
+        // An energy per area is a force per length.
+        if let Some(g) = fracture_energy {
+            f(Q::ForcePerLength, g);
+        }
+        if let Some(r) = nonlocal_radius {
+            f(Q::Length, r);
+        }
+        if let Some(Damage::Lemaitre { strength, exponent: _, threshold: _, critical: _ }) = damage {
+            f(Q::Pressure, strength);
+        }
         if let Some(Thermal { conductivity, specific_heat, expansion, reference_temperature }) = thermal {
             directional(conductivity, Q::ThermalConductivity, f);
             if let Some(c) = specific_heat {
